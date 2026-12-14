@@ -1793,12 +1793,51 @@ async function viewSettings(ctx) {
       row('Keep watch history', null, toggle('watchHistory')),
       row('Keep search history', null, toggle('searchHistory')),
       row('Search suggestions from YouTube', null, toggle('remoteSuggestions'))),
+    macShell ? updatesSection(row) : null,
     h('section', {},
       h('h2', { text: 'About' }),
       row('NewPipe Desktop ' + st.version, 'An unofficial desktop app built on NewPipe Extractor (the engine inside NewPipe). Free software under the GNU GPL v3. Video player: Shaka Player (Apache 2.0).', null),
       row('Library file', null, h('span', { class: 'code', text: st.database })),
       row('Java runtime', null, h('span', { class: 'code', text: st.java }))));
   mount(ctx, view);
+}
+
+// ---------------------------------------------------------------- updates (Mac app)
+
+// The Mac app's window answers through this; it is not there in the Linux app.
+const macShell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.npdMac;
+const mac = (action, value) => macShell.postMessage({ action, value });
+
+// The Mac app calls these with news about an update and when its state changes.
+window.npdMacNews = (n) => toast(n.text, n.restart ? 15000 : 6000, n.restart ? { label: 'Restart now', run: () => mac('restart') } : undefined);
+window.npdMacUpdate = (st) => showUpdateState(st);
+
+let updateUi = null;
+function updatesSection(row) {
+  const auto = h('input', { type: 'checkbox', onchange: async (e) => showUpdateState(await mac('setAutomatic', e.target.checked)) });
+  const label = h('div');
+  const status = h('div', { class: 'd' });
+  const btn = h('button', { class: 'btn', onclick: async () => {
+    btn.disabled = true;
+    try { showUpdateState(await mac(updateUi.ready ? 'restart' : 'check')); } catch (e) { toast(e.message || String(e)); } finally { btn.disabled = false; }
+  } }, 'Check now');
+  updateUi = { auto, label, status, btn, ready: false };
+  mac('state').then(showUpdateState).catch(() => {});
+  return h('section', {},
+    h('h2', { text: 'Updates' }),
+    row('Update NewPipe automatically', 'Looks for a new version when NewPipe opens and every few hours, downloads it in the background and installs it when you quit NewPipe.', auto),
+    h('div', { class: 'set-row' }, h('div', { class: 'l' }, label, status), btn));
+}
+
+function showUpdateState(st) {
+  if (!st || !updateUi || !updateUi.btn.isConnected) return;
+  updateUi.ready = !!st.ready;
+  updateUi.auto.checked = !!st.automatic;
+  updateUi.label.textContent = 'NewPipe ' + st.version;
+  updateUi.status.textContent = st.status || '';
+  updateUi.status.hidden = !st.status;
+  updateUi.btn.textContent = st.ready ? 'Restart now' : 'Check now';
+  updateUi.btn.className = st.ready ? 'btn red' : 'btn';
 }
 
 const COUNTRIES = [['US', 'United States'], ['GB', 'United Kingdom'], ['CA', 'Canada'], ['AU', 'Australia'], ['IE', 'Ireland'], ['NZ', 'New Zealand'], ['IN', 'India'], ['DE', 'Germany'], ['FR', 'France'], ['ES', 'Spain'], ['IT', 'Italy'], ['NL', 'Netherlands'], ['BR', 'Brazil'], ['MX', 'Mexico'], ['JP', 'Japan'], ['KR', 'South Korea'], ['PH', 'Philippines'], ['ZA', 'South Africa']];

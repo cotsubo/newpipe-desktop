@@ -59,12 +59,53 @@ final class Captions {
     static String toVtt(final String text) throws Exception {
         final String t = text.stripLeading();
         if (t.startsWith("WEBVTT")) {
-            return t;
+            return tidy(t);
         }
         if (t.startsWith("<")) {
-            return ttmlToVtt(t);
+            return tidy(ttmlToVtt(t));
         }
         throw new IllegalArgumentException("unknown caption format");
+    }
+
+    /**
+     * YouTube's hand-made captions often list every cue twice and pad the text with zero-width
+     * spaces; the player then shows each line twice. Drops repeated cues and the invisible padding.
+     */
+    static String tidy(final String vtt) {
+        final String[] blocks = vtt.replace("\r\n", "\n").split("\n[ \t]*\n");
+        final StringBuilder out = new StringBuilder();
+        final java.util.Set<String> seen = new java.util.HashSet<>();
+        for (final String raw : blocks) {
+            final String block = raw.strip();
+            if (block.isEmpty()) {
+                continue;
+            }
+            final String[] lines = block.split("\n");
+            int t = 0;
+            while (t < lines.length && !lines[t].contains("-->")) {
+                t++;
+            }
+            if (t == lines.length) {
+                out.append(block).append("\n\n");   // the header, a NOTE or a STYLE block
+                continue;
+            }
+            final StringBuilder text = new StringBuilder();
+            for (int i = t + 1; i < lines.length; i++) {
+                final String line = lines[i].replaceAll("[\u200B\u200C\u200D\u2060\uFEFF]", "")
+                        .replaceAll("[ \t]{2,}", " ").strip();
+                if (!line.isEmpty()) {
+                    text.append(text.length() > 0 ? "\n" : "").append(line);
+                }
+            }
+            if (text.length() == 0 || !seen.add(lines[t].strip() + "\n" + text)) {
+                continue;   // nothing to show, or the same cue again
+            }
+            for (int i = 0; i <= t; i++) {
+                out.append(lines[i]).append('\n');
+            }
+            out.append(text).append("\n\n");
+        }
+        return out.toString();
     }
 
     static String ttmlToVtt(final String xml) throws Exception {

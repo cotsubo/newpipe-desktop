@@ -471,7 +471,7 @@ public final class Db implements AutoCloseable {
 
     /** NewPipe's FeedDAO.getStreams, including its rule for what counts as played. */
     public synchronized List<Map<String, Object>> feed(final Long groupId, final boolean hideWatched,
-                                                       final int limit, final int offset)
+                                                       final boolean hideShorts, final int limit, final int offset)
             throws SQLException {
         final StringBuilder sql = new StringBuilder("SELECT " + STREAM_COLS
                 + " FROM streams s WHERE s.uid IN (SELECT f.stream_id FROM feed f");
@@ -488,6 +488,10 @@ public final class Db implements AutoCloseable {
                     + " AND s.duration > 0"
                     + " AND st.progress_time >= s.duration * 1000 - " + FINISHED_END_MS
                     + " AND st.progress_time >= s.duration * 1000 * 3 / 4))");
+        }
+        if (hideShorts) {
+            // YouTube's channel feeds link Shorts as youtube.com/shorts/…
+            sql.append(" AND s.url NOT LIKE '%/shorts/%'");
         }
         sql.append(" ORDER BY s.upload_date IS NULL, s.upload_date DESC, s.uploader LIMIT ? OFFSET ?");
         args.add(limit);

@@ -3,6 +3,7 @@ package npd;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
 import org.schabi.newpipe.extractor.stream.AudioStream;
+import org.schabi.newpipe.extractor.stream.AudioTrackType;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.Stream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -88,7 +89,12 @@ final class Dash {
                 }
             }
         }
-        for (final AudioStream a : info.getAudioStreams()) {
+        // the original track first: YouTube lists dubs alphabetically (Arabic first), and a
+        // player with no language to go by takes the first track
+        final List<AudioStream> audios = new ArrayList<>(info.getAudioStreams());
+        audios.sort(java.util.Comparator.comparingInt(a ->
+                a.getAudioTrackType() == null || a.getAudioTrackType() == AudioTrackType.ORIGINAL ? 0 : 1));
+        for (final AudioStream a : audios) {
             if (usable(a)) {
                 final String track = a.getAudioTrackId() == null ? "" : a.getAudioTrackId();
                 sets.computeIfAbsent("a|" + mime(a.getFormat(), true) + "|" + track,

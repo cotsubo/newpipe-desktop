@@ -22,6 +22,7 @@ import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
+import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
@@ -50,6 +51,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -71,6 +73,9 @@ final class Server {
     static final String VERSION = "1.0.0";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
+    // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"
+    private static final java.util.regex.Pattern YT_REASON =
+            java.util.regex.Pattern.compile("Got error ([A-Z_]+): \"(.*)\"", java.util.regex.Pattern.DOTALL);
 
     private final Db db;
     private final Settings settings;
@@ -262,11 +267,27 @@ final class Server {
             msg = "This video is only for paying members.";
         } else if (e instanceof ContentNotAvailableException) {
             code = 404;
+            final java.util.regex.Matcher m = YT_REASON.matcher(msg);
+            if (m.matches()) {
+                // a live stream or premiere that has not started yet exists, it just cannot play
+                code = "LIVE_STREAM_OFFLINE".equals(m.group(1)) ? 403 : 404;
+                msg = m.group(2).isBlank() ? "YouTube does not offer this video right now." : m.group(2);
+            }
         } else if (e instanceof IllegalArgumentException) {
             code = 400;
+        } else if (e instanceof ParsingException && msg.startsWith("URL not accepted")) {
+            code = 400;
+            msg = "That is not a YouTube address this app can open.";
+        } else if (e instanceof HttpTimeoutException || e instanceof Net.StalledException) {
+            code = 504;
+            msg = "YouTube is taking too long to answer. Check your connection (a VPN can slow it"
+                    + " down) and try again.";
         } else if (e instanceof IOException) {
             code = 502;
             msg = "Network problem: " + msg;
+        }
+        if (r.path.equals("/proxy") && Net.clientGone(e)) {
+            return; // the player stopped reading (seek or a new video): nothing went wrong
         }
         if (code >= 500) {
             System.err.println("error on " + r.path + ": " + t);
@@ -427,6 +448,11 @@ final class Server {
                 db.addToPlaylist(j.getLong("uid"), Items.fromJson(j.getObject("item")));
                 ok(r, obj("ok", true));
             }
+            case "/api/playlists/thumbnail" -> {
+                final JsonObject j = r.json();
+                db.setPlaylistThumbnail(j.getLong("uid"), j.getLong("stream"));
+                ok(r, obj("ok", true));
+            }
             case "/api/playlists/order" -> {
                 final JsonObject j = r.json();
                 final List<Long> ids = new ArrayList<>();
@@ -442,7 +468,9 @@ final class Server {
                 if (pl == null) {
                     throw new ContentNotAvailableException("That playlist no longer exists.");
                 }
-                ok(r, obj("uid", uid, "name", pl.get("name"), "items", Items.rows(db.playlistItems(uid))));
+                ok(r, obj("uid", uid, "name", pl.get("name"), "thumbnail", db.playlistThumbnail(uid),
+                        "thumbnailStream", pl.get("thumbnail_stream_id"),
+                        "items", Items.rows(db.playlistItems(uid))));
             }
             case "/api/bookmark" -> {
                 final JsonObject j = r.json();
@@ -605,15 +633,20 @@ final class Server {
         ok(r, obj("kind", kind, "url", canonical, "t", t));
     }
 
-    private static long parseTime(final String s) {
-        final String v = s.replace("s", "");
-        if (v.matches("\\d+")) {
-            return Long.parseLong(v);
+    /** A YouTube start time: "95", "95s", "1m35s" or "1h2m3s". */
+    static long parseTime(final String s) {
+        if (s.matches("\\d+s?")) {
+            return Long.parseLong(s.replace("s", ""));
         }
         long total = 0;
-        final var m = java.util.regex.Pattern.compile("(\\d+)([hm])").matcher(s);
+        final var m = java.util.regex.Pattern.compile("(\\d+)([hms])").matcher(s);
         while (m.find()) {
-            total += Long.parseLong(m.group(1)) * (m.group(2).equals("h") ? 3600 : 60);
+            final long n = Long.parseLong(m.group(1));
+            total += switch (m.group(2)) {
+                case "h" -> n * 3600;
+                case "m" -> n * 60;
+                default -> n;
+            };
         }
         return total;
     }
@@ -671,12 +704,10 @@ final class Server {
         o.put("segments", segs);
         final JsonArray subs = new JsonArray();
         final List<SubtitlesStream> all = i.getSubtitles();
-        for (int n = 0; n < all.size(); n++) {
+        for (final int n : Captions.pick(all)) {
             final SubtitlesStream s = all.get(n);
-            if (s.getFormat() == MediaFormat.VTT) {
-                subs.add(obj("index", n, "lang", s.getLanguageTag(), "name", s.getDisplayLanguageName(),
-                        "auto", s.isAutoGenerated()));
-            }
+            subs.add(obj("index", n, "lang", s.getLanguageTag(), "name", s.getDisplayLanguageName(),
+                    "auto", s.isAutoGenerated()));
         }
         o.put("subtitles", subs);
         final boolean live = i.getStreamType() == StreamType.LIVE_STREAM
@@ -758,8 +789,12 @@ final class Server {
 
     private void subtitle(final Req r) throws Exception {
         final StreamInfo i = info(r.need("url"), false);
-        final SubtitlesStream s = i.getSubtitles().get(Integer.parseInt(r.need("i")));
-        final String text = downloader.get(s.getContent()).responseBody();
+        final int n = Integer.parseInt(r.need("i"));
+        if (n < 0 || n >= i.getSubtitles().size()) {
+            throw new IllegalArgumentException("no such captions");
+        }
+        final SubtitlesStream s = i.getSubtitles().get(n);
+        final String text = Captions.toVtt(downloader.get(s.getContent()).responseBody());
         send(r.ex, 200, "text/vtt; charset=utf-8", text.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -822,8 +857,19 @@ final class Server {
         }
         final boolean head = "HEAD".equals(r.ex.getRequestMethod());
         b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
-        final HttpResponse<InputStream> up = downloader.client().send(b.build(),
-                HttpResponse.BodyHandlers.ofInputStream());
+        final HttpRequest req = b.build();
+        HttpResponse<InputStream> up = null;
+        // Nothing has gone to the player yet, so a dropped connection can simply be tried again.
+        for (int attempt = 1; up == null; attempt++) {
+            try {
+                up = downloader.client().send(req, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (final IOException e) {
+                if (attempt >= 3 || !Net.retryable(e)) {
+                    throw e;
+                }
+                Net.pause(attempt);
+            }
+        }
         final Headers h = r.ex.getResponseHeaders();
         for (final String name : new String[]{"content-type", "content-range", "accept-ranges", "last-modified"}) {
             up.headers().firstValue(name).ifPresent(v -> h.set(name, v));
@@ -841,7 +887,8 @@ final class Server {
             r.ex.sendResponseHeaders(up.statusCode(), len < 0 ? 0 : (len == 0 ? -1 : len));
             if (len != 0) {
                 try (OutputStream o = r.ex.getResponseBody()) {
-                    in.transferTo(o);
+                    // a stalled connection ends the answer early; the player then asks again
+                    Net.copy(in, o);
                 }
             }
         }

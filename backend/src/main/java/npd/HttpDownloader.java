@@ -27,9 +27,11 @@ public final class HttpDownloader extends Downloader {
     private static final Set<String> RESTRICTED =
             Set.of("connection", "content-length", "expect", "host", "upgrade");
 
+    private static final int ATTEMPTS = 3;
+
     private final HttpClient client = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
-            .connectTimeout(Duration.ofSeconds(20))
+            .connectTimeout(Duration.ofSeconds(10))
             .build();
 
     private volatile String restrictedModeCookie;
@@ -69,9 +71,25 @@ public final class HttpDownloader extends Downloader {
                 }
             }
         }
+        // A dropped or stale connection (common on VPNs) fails at once with "connection reset"
+        // or never answers; try again like NewPipe's own HTTP client does.
+        final HttpRequest req = b.build();
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return once(req, request);
+            } catch (final IOException e) {
+                if (attempt >= ATTEMPTS || !Net.retryable(e)) {
+                    throw e;
+                }
+                Net.pause(attempt);
+            }
+        }
+    }
+
+    private Response once(final HttpRequest req, final Request request) throws IOException, ReCaptchaException {
         final HttpResponse<InputStream> r;
         try {
-            r = client.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+            r = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted", e);
@@ -80,15 +98,17 @@ public final class HttpDownloader extends Downloader {
             r.body().close();
             throw new ReCaptchaException("reCaptcha Challenge requested", request.url());
         }
-        InputStream in = r.body();
+        final ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (InputStream s = r.body()) {
+            Net.copy(s, raw);
+        }
+        InputStream in = new java.io.ByteArrayInputStream(raw.toByteArray());
         if ("gzip".equalsIgnoreCase(r.headers().firstValue("Content-Encoding").orElse(""))) {
             in = new GZIPInputStream(in);
         }
         final String text;
         try (InputStream s = in) {
-            final ByteArrayOutputStream out = new ByteArrayOutputStream();
-            s.transferTo(out);
-            text = out.toString(java.nio.charset.StandardCharsets.UTF_8);
+            text = new String(s.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
         return new Response(r.statusCode(), "", r.headers().map(), text, r.uri().toString());
     }

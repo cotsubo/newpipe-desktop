@@ -180,6 +180,8 @@ function parseTime(t) {
 }
 
 const isLive = (it) => it.streamType === 'LIVE_STREAM' || it.streamType === 'AUDIO_LIVE_STREAM';
+// A scheduled premiere or live stream: YouTube lists it with its start time, before it can be played.
+const isUpcoming = (it) => it.uploadDate > Date.now() + 60000;
 function isFinished(it) {
   const d = (it.duration || 0) * 1000, p = it.progressMs || 0;
   return d > 0 && p >= d - 60000 && p >= d * 3 / 4;
@@ -187,8 +189,9 @@ function isFinished(it) {
 
 // ==================================================================== UI primitives
 
-function toast(msg, ms = 3500) {
-  const t = h('div', { class: 'toast', text: msg });
+function toast(msg, ms = 3500, action) {
+  const t = h('div', { class: 'toast' }, msg,
+    action ? h('button', { class: 'toast-act', type: 'button', onclick: () => { t.remove(); action.run(); } }, action.label) : null);
   $('#toast-root').append(t);
   setTimeout(() => t.remove(), ms);
 }
@@ -197,13 +200,21 @@ let modalCount = 0;
 function modal({ title, body, buttons = [], wide = false, onclose }) {
   const back = h('div', { class: 'modal-back' });
   const box = h('div', { class: 'modal' + (wide ? ' wide' : ''), role: 'dialog' });
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     back.remove();
     modalCount--;
     document.removeEventListener('keydown', onKey, true);
     onclose && onclose();
   };
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  // Escape closes only the top dialog (a prompt opened from another dialog leaves that one open)
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || $('#modal-root').lastElementChild !== back) return;
+    e.stopImmediatePropagation();
+    close();
+  };
   const foot = h('div', { class: 'mfoot' }, buttons.map((b) =>
     h('button', { class: 'btn ' + (b.cls || ''), type: 'button', onclick: () => b.onclick ? b.onclick(close) : close() }, b.label)));
   box.append(h('h2', { text: title }), h('div', { class: 'mbody' }, body), foot);
@@ -418,7 +429,8 @@ function verifiedMark() { return icon('verified', 'verified'); }
 
 function thumbEl(it) {
   const t = h('div', { class: 'thumb' }, it.thumbnail ? h('img', { src: it.thumbnail, loading: 'lazy', alt: '' }) : null);
-  if (isLive(it)) t.append(h('span', { class: 'dur live', text: 'LIVE' }));
+  if (isUpcoming(it)) t.append(h('span', { class: 'dur', text: 'UPCOMING' }));
+  else if (isLive(it)) t.append(h('span', { class: 'dur live', text: 'LIVE' }));
   else if (it.duration > 0) t.append(h('span', { class: 'dur', text: fmtDuration(it.duration) }));
   else if (it.isShort) t.append(h('span', { class: 'dur', text: 'SHORT' }));
   if (it.progressMs > 0 && it.duration > 0) {
@@ -430,7 +442,11 @@ function thumbEl(it) {
 
 function metaLine(it) {
   const parts = [];
-  if (isLive(it)) parts.push(it.viewCount > 0 ? fmtCount(it.viewCount, 'watching', 'watching') : 'Live');
+  if (isUpcoming(it)) {
+    const when = new Date(it.uploadDate);
+    parts.push((isLive(it) ? 'Live ' : 'Premieres ') + fmtAgo(it.uploadDate) + ' · ' +
+      when.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+  } else if (isLive(it)) parts.push(it.viewCount > 0 ? fmtCount(it.viewCount, 'watching', 'watching') : 'Live');
   else {
     if (it.viewCount >= 0 && it.viewCount != null) parts.push(fmtViews(it.viewCount));
     const ago = fmtAgo(it.uploadDate, it.textualUploadDate);
@@ -456,7 +472,7 @@ function streamCard(it, ctx = {}) {
   return h('div', { class: 'card' + (isFinished(it) ? ' watched' : '') },
     h('a', { href, onclick: open }, thumbEl(it)),
     h('div', { class: 'info' },
-      it.uploaderAvatar && !ctx.noAvatar ? h('a', { href: channelHref(it.uploaderUrl) }, h('img', { class: 'avatar', src: it.uploaderAvatar, loading: 'lazy', alt: '' })) : null,
+      it.uploaderAvatar && it.uploaderUrl && !ctx.noAvatar ? h('a', { href: channelHref(it.uploaderUrl) }, h('img', { class: 'avatar', src: it.uploaderAvatar, loading: 'lazy', alt: '' })) : null,
       h('div', { class: 'text' },
         h('a', { href, class: 'title', title: it.title, onclick: open }, it.title),
         ctx.noUploader ? null : h('div', { class: 'meta' }, uploaderLink(it), it.verified ? verifiedMark() : null),
@@ -572,6 +588,8 @@ async function groupEditor(group) {
   let subs;
   try { subs = await api('subscriptions'); } catch (e) { toast(e.message); return; }
   const chosen = new Set(group ? group.subscriptions : []);
+  // "Add to a new group" passes a group without an id: that is a new group, not one to edit
+  const existing = group && group.uid != null;
   const name = h('input', { type: 'text', value: group ? group.name : '', placeholder: 'Group name' });
   const filter = h('input', { type: 'text', placeholder: 'Find a channel', style: { marginTop: '10px' } });
   const list = h('div', { style: { marginTop: '8px' } });
@@ -587,19 +605,19 @@ async function groupEditor(group) {
   filter.addEventListener('input', draw);
   draw();
   const buttons = [];
-  if (group) buttons.push({ label: 'Delete group', cls: 'ghost', onclick: async (close) => {
+  if (existing) buttons.push({ label: 'Delete group', cls: 'ghost', onclick: async (close) => {
     if (!await confirmBox('Delete group', `Delete the group “${group.name}”? The channels stay subscribed.`, 'Delete', true)) return;
-    await post('feed/groups/delete', { uid: group.uid });
+    try { await post('feed/groups/delete', { uid: group.uid }); } catch (e) { toast(e.message); return; }
     close(); await refreshNav(); go('#/subscriptions');
   } });
   buttons.push({ label: 'Cancel', cls: 'ghost' }, { label: 'Save', cls: 'primary', onclick: async (close) => {
     if (!name.value.trim()) { name.focus(); return; }
     try {
-      await post('feed/groups/save', { uid: group ? group.uid : null, name: name.value.trim(), subscriptions: [...chosen] });
+      await post('feed/groups/save', { uid: existing ? group.uid : null, name: name.value.trim(), subscriptions: [...chosen] });
       close(); await refreshNav(); render();
     } catch (e) { toast(e.message); }
   } });
-  modal({ title: group ? 'Edit group' : 'New feed group', wide: true, body: [name, filter, count, list], buttons });
+  modal({ title: existing ? 'Edit group' : 'New feed group', wide: true, body: [name, filter, count, list], buttons });
 }
 
 // ==================================================================== settings & navigation
@@ -682,8 +700,16 @@ async function ensurePlayer() {
   v.addEventListener('timeupdate', onTime);
   v.addEventListener('ended', onEnded);
   let volTimer;
-  v.addEventListener('volumechange', () => { clearTimeout(volTimer); volTimer = setTimeout(() => setSetting('volume', v.volume), 800); });
-  v.addEventListener('ratechange', () => { if (v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); });
+  v.addEventListener('volumechange', () => {
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => { if (v.volume !== S.volume) setSetting('volume', v.volume); }, 800);
+  });
+  // The player sets the speed to 0 while it waits for data; only a real speed is a choice to keep.
+  let rateTimer;
+  v.addEventListener('ratechange', () => {
+    clearTimeout(rateTimer);
+    rateTimer = setTimeout(() => { if (v.playbackRate > 0 && v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); }, 500);
+  });
 }
 
 function playerMsg(content) {
@@ -692,13 +718,37 @@ function playerMsg(content) {
   if (content) box.append(h('div', { class: 'player-msg' }, content));
 }
 
+// Which picture format to load. The player keeps one format per resolution and has to be told
+// before loading (version 1.0.0 picked H.264 afterwards, but by then the player had already
+// dropped it). The format chosen in Settings comes first; on "Automatic" the player takes the
+// most compact format this Mac decodes in hardware (least data and least power: on Apple
+// silicon that is VP9 or AV1, on older Intel Macs H.264).
+function preferredCodecs() {
+  const order = S.codec === 'avc1' ? ['avc1', 'vp09', 'vp9'] : S.codec === 'vp9' ? ['vp09', 'vp9', 'avc1'] : [''];
+  return order.map((codec) => ({ label: '', role: '', language: '', codec, hdrLevel: 'AUTO', layout: '' }));
+}
+
+// The "p" number people know a picture by, as the player's quality menu shows it: the short
+// side for upright videos (a 1080×1920 Short is 1080p, not 1920p) and the 16:9 equivalent for
+// very wide ones.
+function resClass(t) {
+  if (!t.width || !t.height) return t.height || 0;
+  return Math.max(Math.min(t.width, t.height), Math.round(Math.max(t.width, t.height) * 9 / 16));
+}
+
 function configurePlayer() {
   const fixed = S.quality !== 'auto';
   const maxH = parseInt(S.quality, 10) || 1080;
   P.player.configure({
     // A fixed default resolution (as in NewPipe): start straight at the best picture up to it.
-    abr: { enabled: true, defaultBandwidthEstimate: fixed ? 1e9 : 4e6, restrictions: { maxHeight: fixed ? maxH : Infinity } },
-    preferredVideoCodecs: S.codec === 'avc1' ? ['avc1'] : S.codec === 'vp9' ? ['vp09', 'vp9'] : [],
+    // The limit is in pixels, not height, so upright videos get the same resolution as wide ones.
+    abr: {
+      enabled: true, defaultBandwidthEstimate: fixed ? 1e9 : 4e6,
+      restrictions: { maxPixels: fixed ? Math.ceil(maxH * maxH * 16 / 9 * 1.05) : Infinity },
+    },
+    preferredVideo: preferredCodecs(),
+    // (only with a picture: Shaka 5.3 fails on sound-only streams when these are set)
+    preferredDecodingAttributes: P.audioOnly || (P.info && P.info.player.live) ? [] : ['smooth', 'powerEfficient'],
     streaming: {
       bufferingGoal: 60, rebufferingGoal: 2, bufferBehind: 30,
       retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000 },
@@ -731,6 +781,7 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly } = 
   await ensurePlayer();
   const seq = ++P.loadSeq;
   if (P.info && !sameVideo(P.info.url, info.url)) saveProgress();
+  autoNext = null;
   P.info = info;
   P.active = true;
   P.viewed = false;
@@ -769,23 +820,13 @@ function applyQuality(info) {
   const maxH = parseInt(S.quality, 10) || 1080;
   const all = P.player.getVariantTracks();
   const active = all.find((t) => t.active);
-  let pool = all.filter((t) => t.height && t.height <= maxH);
-  if (!pool.length) pool = all.filter((t) => t.height).sort((a, b) => a.height - b.height).slice(0, 1);
+  let pool = all.filter((t) => t.height && resClass(t) <= maxH);
+  if (!pool.length) pool = all.filter((t) => t.height).sort((a, b) => resClass(a) - resClass(b)).slice(0, 1);
   if (!pool.length) return;
   if (active) { const same = pool.filter((t) => t.audioId === active.audioId); if (same.length) pool = same; }
-  const top = Math.max(...pool.map((t) => t.height));
-  pool = pool.filter((t) => t.height === top);
-  // Format order: the one chosen in Settings, else H.264 (light on power) up to 1080p,
-  // then VP9, and AV1 last (it often has no decoder without hardware support).
-  const rank = (t) => {
-    const c = t.videoCodec || '';
-    if (S.codec === 'avc1' && /^avc1/.test(c)) return 0;
-    if (S.codec === 'vp9' && /^vp0?9/.test(c)) return 0;
-    if (/^avc1/.test(c)) return top <= 1080 ? 1 : 2;
-    if (/^vp0?9/.test(c)) return top <= 1080 ? 2 : 1;
-    return 3;
-  };
-  pool.sort((a, b) => rank(a) - rank(b) || b.bandwidth - a.bandwidth);
+  const top = Math.max(...pool.map(resClass));
+  // (the format was chosen before loading: see preferredCodecs)
+  pool = pool.filter((t) => resClass(t) === top).sort((a, b) => b.bandwidth - a.bandwidth);
   P.player.configure({ abr: { enabled: false } });
   if (!pool[0].active) P.player.selectVariantTrack(pool[0], true);
 }
@@ -944,13 +985,34 @@ function nextItem() {
   return null;
 }
 
-async function playNext(auto) {
+// The video that opened by itself because the one before it ended. If it cannot play (a live
+// stream that has not started yet, a removed or private video), the queue moves on to the next
+// one instead of stopping on an error.
+let autoNext = null;
+
+async function playNext(auto, skipping) {
   const n = nextItem();
   if (!n) { if (!auto) toast('Nothing up next'); return; }
   if (n.fromQueue) Q.index++;
   else { Q.items = []; Q.index = -1; Q.name = ''; }
-  if (location.hash.startsWith('#/watch')) go(watchHref(n.item.url));
-  else await playInBackground(n.item, P.audioOnly, true);
+  autoNext = auto ? n.item : null;
+  if (location.hash.startsWith('#/watch')) {
+    const href = watchHref(n.item.url);
+    // a skipped video leaves no page behind for Back to return to
+    if (skipping && location.hash !== href) location.replace(href);
+    else go(href);
+  } else await playInBackground(n.item, P.audioOnly, true);
+}
+
+function skipUnplayable(url, e) {
+  const it = autoNext && sameVideo(autoNext.url, url) ? autoNext : null;
+  autoNext = null;
+  if (!it || !(e.status === 403 || e.status === 404)) return false;
+  playedThisSession.add(it.url); // so autoplay does not pick it again
+  if (!nextItem()) return false;
+  toast(`Skipped “${it.title || 'a video'}”: ${e.message}`, 6000);
+  playNext(true, true);
+  return true;
 }
 
 function playPrevious() {
@@ -985,6 +1047,7 @@ async function playInBackground(item, audioOnly, keepQueue) {
     const info = await api('stream', { url: item.url });
     await startPlayback(info, { startAt: resumePoint(info), audioOnly });
   } catch (e) {
+    if (skipUnplayable(item.url, e)) return;
     toast(e.message);
     playerMsg(h('div', { text: e.message }));
   }
@@ -1008,15 +1071,25 @@ const routes = [
 
 let renderSeq = 0;
 const scrollMemory = new Map();
-let currentHash = null;
+let currentEntry = null;
+let entryCount = 0;
 
-async function render() {
+// Each history entry gets an id in its state: an entry seen before (Back, Forward, or the same
+// page drawn again) gets its scroll position back, a new one starts at the top. (The browser's
+// popstate event fires for every link click as well, so it cannot tell the two apart.)
+async function render(opts = {}) {
   const seq = ++renderSeq;
   closeMenu();
   hideSuggest();
-  if (currentHash) scrollMemory.set(currentHash, $('#main').scrollTop);
+  if (currentEntry) scrollMemory.set(currentEntry, $('#main').scrollTop);
   const hash = location.hash && location.hash !== '#' && location.hash !== '#/' ? location.hash : '#/feed';
-  currentHash = hash;
+  let entry = history.state && history.state.npd;
+  const returning = !!entry && !opts.top;
+  if (!entry) {
+    entry = `${Date.now().toString(36)}-${++entryCount}`;
+    history.replaceState({ npd: entry }, '');
+  }
+  currentEntry = entry;
   const [path, qs] = hash.split('?');
   const q = new URLSearchParams(qs || '');
   if (path !== '#/watch') undockPlayer();
@@ -1041,14 +1114,11 @@ async function render() {
   }
   if (ctx.alive()) {
     $$(':scope > .loading', view).forEach((x) => x.remove());
-    const y = scrollMemory.get(hash);
-    if (y && navType === 'pop') $('#main').scrollTop = y;
+    const y = scrollMemory.get(entry);
+    if (y && returning) $('#main').scrollTop = y;
   }
-  navType = 'push';
 }
-let navType = 'push';
-window.addEventListener('popstate', () => { navType = 'pop'; });
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => render());
 
 function mount(ctx, ...els) {
   if (!ctx.alive()) return false;
@@ -1108,20 +1178,29 @@ async function refreshFeed(groupId) {
   } catch (e) { toast(e.message); }
 }
 
+const onFeedPage = () => location.hash.startsWith('#/feed') || location.hash === '' || location.hash === '#/';
+
 function watchFeed() {
   if (feedPoll) return;
+  feedPoll = true; // set before the first answer, so a second call does not start a second watcher
   const el = $('#feed-progress');
+  let sawRunning = false;
   const tick = async () => {
     let st;
     try { st = await api('feed/status'); } catch { st = { running: false }; }
     if (st.running) {
+      sawRunning = true;
       el.hidden = false;
       el.textContent = st.total ? `Updating feed ${st.done}/${st.total}` : 'Updating feed…';
       feedPoll = setTimeout(tick, 1000);
     } else {
       el.hidden = true;
       feedPoll = null;
-      if (location.hash.startsWith('#/feed') || location.hash === '' || location.hash === '#/') render();
+      // Show the new videos only when a refresh actually ran, and do not yank someone who has
+      // scrolled down the list back to the top: offer it instead.
+      if (!sawRunning || !onFeedPage()) return;
+      if ($('#main').scrollTop < 200 && !modalCount) render();
+      else toast('New videos are in', 8000, { label: 'Show', run: () => { if (onFeedPage()) render({ top: true }); } });
     }
   };
   tick();
@@ -1155,10 +1234,11 @@ async function viewTrending(ctx, id) {
   $$('.loading', ctx.view).forEach((x) => x.remove());
   const grid = h('div', { class: 'grid' });
   const list = data.items.slice();
-  for (const it of data.items) grid.append(anyItem(it, { grid: true, list, queueName: KIOSK_NAMES[chosen] }));
+  const itemCtx = { grid: true, list, queueName: KIOSK_NAMES[chosen] };
+  for (const it of data.items) grid.append(anyItem(it, itemCtx));
   ctx.view.append(data.items.length ? grid : h('div', { class: 'empty', text: 'YouTube shows nothing in this list right now. Try another one.' }));
   pager(grid, grid, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }),
-    (it) => anyItem(it, { grid: true, list }));
+    (it) => anyItem(it, itemCtx));
 }
 
 // ---------------------------------------------------------------- Subscriptions
@@ -1267,8 +1347,11 @@ async function viewLocalPlaylist(ctx, uid) {
       const r = streamRow(it, {
         list: items, queueName: data.name,
         lead: [h('span', { class: 'handle', title: 'Drag to reorder' }, icon('drag', 'i sm')), h('span', { class: 'idx', text: String(i + 1) })],
-        extra: () => [{ icon: 'delete', label: 'Remove from this playlist', run: async () => { items.splice(i, 1); draw(); await saveOrder(); } },
-          { icon: 'bookmark', label: 'Use as playlist picture', run: () => toast('The first video is used as the picture.') }],
+        // redraw the whole page after a removal so the count, length, picture and "Play all" follow
+        extra: () => [{ icon: 'delete', label: 'Remove from this playlist', run: async () => { items.splice(i, 1); draw(); await saveOrder(); ctx.rerender(); } },
+          { icon: 'bookmark', label: 'Use as playlist picture', run: async () => {
+            try { await post('playlists/thumbnail', { uid, stream: it.uid }); toast('Playlist picture changed'); ctx.rerender(); } catch (e) { toast(e.message); }
+          } }],
       });
       r.draggable = true;
       r.addEventListener('dragstart', (e) => { dragFrom = i; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); });
@@ -1288,7 +1371,7 @@ async function viewLocalPlaylist(ctx, uid) {
   };
   draw();
   const head = h('div', { class: 'pl-head' },
-    playlistThumb(items[0] && items[0].thumbnail, items.length),
+    playlistThumb(data.thumbnail || (items[0] && items[0].thumbnail), items.length),
     h('div', {},
       h('h1', { text: data.name }),
       h('div', { class: 'muted', text: `${items.length} video${items.length === 1 ? '' : 's'}` + (totalSec ? ` · ${fmtDuration(totalSec)}` : '') }),
@@ -1470,8 +1553,9 @@ async function viewWatch(ctx, url, t) {
       info = await api('stream', { url });
     } catch (e) {
       if (!ctx.alive()) return;
-      playerMsg(h('div', { text: e.message }));
       P.active = false;
+      if (skipUnplayable(url, e)) return;
+      playerMsg(h('div', { text: e.message }));
       throw e;
     }
     if (!ctx.alive()) return;
@@ -1504,10 +1588,13 @@ function drawWatchDetails(main, info) {
       toast(subscribed ? `Subscribed to ${info.uploader}` : `Unsubscribed from ${info.uploader}`);
     } catch (e) { toast(e.message); } finally { subBtn.disabled = false; }
   } }, subscribed ? 'Subscribed' : 'Subscribe');
-  const audioBtn = h('button', { class: 'btn', title: 'Keep the sound, drop the picture (uses less data)', onclick: () => {
+  const audioBtn = h('button', { class: 'btn', title: 'Keep the sound, drop the picture (uses less data)', onclick: async () => {
     if (!P.info) return;
-    startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: !P.audioOnly });
-    audioBtn.classList.toggle('red', !P.audioOnly);
+    const want = !P.audioOnly;
+    if (want && !P.info.player.dashAudio) { toast('This video has no separate sound to play on its own.'); return; }
+    audioBtn.classList.toggle('red', want);
+    await startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: want });
+    audioBtn.classList.toggle('red', P.audioOnly);
   } }, icon('headphones', 'i sm'), 'Audio only');
   if (P.audioOnly) audioBtn.classList.add('red');
   const bar = h('div', { class: 'w-bar' },
@@ -1632,7 +1719,8 @@ async function viewSettings(ctx) {
   S = await api('settings');
   const row = (label, desc, control) => h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { text: label }), desc ? h('div', { class: 'd', text: desc }) : null), control);
   const toggle = (key) => h('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => setSetting(key, e.target.checked) });
-  const select = (key, options) => h('select', { onchange: (e) => setSetting(key, e.target.value) },
+  // keep numbers as numbers (the refresh interval came back as text and was read as 0)
+  const select = (key, options) => h('select', { onchange: (e) => setSetting(key, typeof options[0][0] === 'number' ? +e.target.value : e.target.value) },
     options.map(([v, l]) => { const o = h('option', { value: v }, l); if (String(S[key]) === String(v)) o.selected = true; return o; }));
 
   const result = h('div', { class: 'muted', style: { padding: '0 0 12px' } });
@@ -1682,7 +1770,7 @@ async function viewSettings(ctx) {
       h('h2', { text: 'Video and audio' }),
       row('Default resolution', 'The highest picture quality picked on its own. You can still choose any quality from the player’s ⋮ menu.',
         select('quality', [['auto', 'Automatic (adapts to your connection)'], ['2160', '2160p (4K)'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p'], ['240', '240p']])),
-      row('Preferred video format', 'H.264 uses the least power on most laptops. VP9 looks a little better at the same size.',
+      row('Preferred video format', 'Automatic picks the most compact format your computer decodes in hardware: the least data and power. H.264 uses more data for the same picture and stops at 1080p.',
         select('codec', [['auto', 'Automatic'], ['avc1', 'H.264 (most compatible)'], ['vp9', 'VP9']])),
       row('Start videos as audio only', 'Like NewPipe’s background player: sound without the picture.', toggle('audioOnly')),
       row('Autoplay', 'Play a related video when one ends (only when no queue is playing).', toggle('autoplay')),
@@ -1740,7 +1828,9 @@ async function showSuggest() {
 function moveSuggest(d) {
   const box = $('#suggest');
   if (box.hidden || !sugItems.length) return;
-  sugIndex = (sugIndex + d + sugItems.length + 1) % (sugItems.length + 1) - 1;
+  // positions -1 (the typed text) .. n-1, wrapping around in both directions
+  const n = sugItems.length + 1;
+  sugIndex = ((sugIndex + 1 + d) % n + n) % n - 1;
   $$('.sug', box).forEach((el, i) => el.classList.toggle('on', i === sugIndex));
   if (sugIndex >= 0) $('#search-input').value = sugItems[sugIndex].t;
 }

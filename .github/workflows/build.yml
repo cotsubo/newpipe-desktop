@@ -21,7 +21,7 @@ jobs:
           path: dist/*.deb
 
   mac:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: bash packaging/mac/build-mac.sh

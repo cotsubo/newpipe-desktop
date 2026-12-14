@@ -299,6 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     /** News about an update: a message in the page (with "Restart now"), or a dialog if the page is not there. */
     private func showUpdateNews(_ event: Updater.Event) {
+        if event.restart && !NSApp.isActive {
+            NSApp.requestUserAttention(.informationalRequest)   // bounce the Dock icon once
+        }
         let news = json(["text": event.text, "restart": event.restart])
         let script = "typeof npdMacNews === 'function' ? (npdMacNews(\(news)), true) : false"
         webView.evaluateJavaScript(script) { [weak self] result, _ in

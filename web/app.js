@@ -1989,7 +1989,30 @@ const macShell = window.webkit && window.webkit.messageHandlers && window.webkit
 const mac = (action, value) => macShell.postMessage({ action, value });
 
 // The Mac app calls these with news about an update and when its state changes.
-window.npdMacNews = (n) => toast(n.text, n.restart ? 15000 : 6000, n.restart ? { label: 'Restart now', run: () => mac('restart') } : undefined);
+window.npdMacNews = (n) => (n.restart ? updatePrompt(n.text) : toast(n.text, 6000));
+
+// "NewPipe x is ready": stays until answered. Later leaves it to install when NewPipe quits (and
+// keeps it away for the rest of this run, also when the page reloads).
+let updatePromptBox = null;
+function updatePrompt(text) {
+  if (updatePromptBox) updatePromptBox.remove();
+  const close = () => { box.remove(); if (updatePromptBox === box) updatePromptBox = null; };
+  const box = h('div', { class: 'toast update-prompt', role: 'alertdialog' },
+    h('span', { text }),
+    h('button', { class: 'toast-act', type: 'button', onclick: () => { close(); mac('restart').catch((e) => toast(e.message || String(e))); } }, 'Restart now'),
+    h('button', { class: 'toast-act later', type: 'button', onclick: () => { close(); sessionStorage.setItem('npdUpdateLater', '1'); } }, 'Later'));
+  updatePromptBox = box;
+  $('#toast-root').append(box);
+}
+
+// An update that became ready before this page loaded (the page was reloaded): ask again.
+async function askIfUpdateReady() {
+  if (!macShell || sessionStorage.getItem('npdUpdateLater')) return;
+  try {
+    const st = await mac('state');
+    if (st && st.ready) updatePrompt(st.status || 'A new version of NewPipe is ready. It installs when you quit NewPipe.');
+  } catch { /* an older Mac app */ }
+}
 window.npdMacUpdate = (st) => showUpdateState(st);
 
 let updateUi = null;
@@ -2146,6 +2169,7 @@ async function boot() {
   watchFeed();
   if (!location.hash) history.replaceState(null, '', '#/feed');
   render();
+  askIfUpdateReady();
 }
 
 boot();

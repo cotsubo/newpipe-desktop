@@ -1,0 +1,25 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: newpipe-desktop
+
+Files: *
+Copyright: NewPipe Desktop contributors
+License: GPL-3.0-or-later
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version. On Debian systems the full text is in /usr/share/common-licenses/GPL-3.
+
+Files: newpipe-desktop.jar (org/schabi/newpipe/*)
+Copyright: NewPipe e.V. and NewPipe Extractor contributors
+License: GPL-3.0-or-later
+
+Files: newpipe-desktop.jar (web/vendor/shaka-player.ui.js, web/vendor/mux.min.js)
+Copyright: Google LLC (Shaka Player); Brightcove, Inc. (mux.js)
+License: Apache-2.0
+ On Debian systems the full text is in /usr/share/common-licenses/Apache-2.0.
+
+Files: newpipe-desktop.jar (org/sqlite/*, org/mozilla/*, org/jsoup/*, com/grack/*)
+Copyright: Xerial project (sqlite-jdbc, Apache-2.0); Mozilla (Rhino, MPL-2.0);
+ Jonathan Hedley (jsoup, MIT); nanojson authors (MIT/Apache-2.0)
+License: various-permissive
+ See each project for its license text.

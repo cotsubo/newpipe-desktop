@@ -1,0 +1,1134 @@
+package npd;
+
+import com.grack.nanojson.JsonArray;
+import com.grack.nanojson.JsonObject;
+import com.grack.nanojson.JsonParser;
+import com.grack.nanojson.JsonWriter;
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.ListExtractor.InfoItemsPage;
+import org.schabi.newpipe.extractor.MediaFormat;
+import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.Page;
+import org.schabi.newpipe.extractor.ServiceList;
+import org.schabi.newpipe.extractor.StreamingService;
+import org.schabi.newpipe.extractor.channel.ChannelInfo;
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo;
+import org.schabi.newpipe.extractor.comments.CommentsInfo;
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem;
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
+import org.schabi.newpipe.extractor.exceptions.PaidContentException;
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
+import org.schabi.newpipe.extractor.kiosk.KioskInfo;
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
+import org.schabi.newpipe.extractor.localization.ContentCountry;
+import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
+import org.schabi.newpipe.extractor.stream.AudioStream;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
+import org.schabi.newpipe.extractor.stream.StreamInfoItem;
+import org.schabi.newpipe.extractor.stream.StreamSegment;
+import org.schabi.newpipe.extractor.stream.StreamType;
+import org.schabi.newpipe.extractor.stream.SubtitlesStream;
+import org.schabi.newpipe.extractor.stream.VideoStream;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.concurrent.Executors;
+
+/** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
+final class Server {
+    static final String VERSION = "1.0.0";
+    private static final StreamingService YT = ServiceList.YouTube;
+    private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
+
+    private final Db db;
+    private final Settings settings;
+    private final HttpDownloader downloader;
+    private final FeedUpdater feed;
+    private final BackupIO backups;
+    private final Path dataDir;
+    private final Path devWebDir;
+    private final String token = HexFormat.of().formatHex(new SecureRandom().generateSeed(16));
+    private HttpServer http;
+    private int port;
+
+    private record Cached<T>(T value, long at) {
+    }
+
+    private final Map<String, Cached<StreamInfo>> streams = lru(48);
+    private final Map<String, Cached<ChannelInfo>> channels = lru(32);
+    private final Map<String, Object> pages = lru(2000);
+
+    private record SearchPage(SearchQueryHandler query, Page page) {
+    }
+
+    private record TabPage(ListLinkHandler tab, Page page) {
+    }
+
+    private record UrlPage(String kind, String url, Page page) {
+    }
+
+    private static <V> Map<String, V> lru(final int max) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<String, V> e) {
+                return size() > max;
+            }
+        });
+    }
+
+    Server(final Db db, final Settings settings, final HttpDownloader downloader,
+           final Path dataDir, final Path devWebDir) {
+        this.db = db;
+        this.settings = settings;
+        this.downloader = downloader;
+        this.dataDir = dataDir;
+        this.devWebDir = devWebDir;
+        this.feed = new FeedUpdater(db);
+        this.backups = new BackupIO(db, dataDir);
+    }
+
+    String start(final int preferredPort) throws IOException {
+        final InetAddress lo = InetAddress.getLoopbackAddress();
+        try {
+            http = HttpServer.create(new InetSocketAddress(lo, preferredPort), 64);
+        } catch (final IOException busy) {
+            http = HttpServer.create(new InetSocketAddress(lo, 0), 64);
+        }
+        http.setExecutor(Executors.newCachedThreadPool(r -> {
+            final Thread t = new Thread(r, "http");
+            t.setDaemon(true);
+            return t;
+        }));
+        http.createContext("/", this::handle);
+        http.start();
+        port = http.getAddress().getPort();
+        maybeAutoRefresh();
+        return "http://127.0.0.1:" + port + "/" + token + "/";
+    }
+
+    private void maybeAutoRefresh() {
+        if (!settings.bool("feedAutoRefresh")) {
+            return;
+        }
+        try {
+            final long age = System.currentTimeMillis() - db.lastFeedUpdate();
+            if (age > settings.num("feedAutoRefreshMinutes") * 60_000 && !db.subscriptions().isEmpty()) {
+                feed.start(null);
+            }
+        } catch (final Exception e) {
+            System.err.println("auto refresh skipped: " + e);
+        }
+    }
+
+    // ================================================================== plumbing
+
+    private static final class Req {
+        final HttpExchange ex;
+        final String path;
+        final Map<String, String> q = new HashMap<>();
+        private byte[] body;
+
+        Req(final HttpExchange ex, final String path) {
+            this.ex = ex;
+            this.path = path;
+            final String raw = ex.getRequestURI().getRawQuery();
+            if (raw != null) {
+                for (final String kv : raw.split("&")) {
+                    final int i = kv.indexOf('=');
+                    final String k = URLDecoder.decode(i < 0 ? kv : kv.substring(0, i), StandardCharsets.UTF_8);
+                    final String v = i < 0 ? "" : URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
+                    q.put(k, v);
+                }
+            }
+        }
+
+        String p(final String k) {
+            return q.get(k);
+        }
+
+        String need(final String k) {
+            final String v = q.get(k);
+            if (v == null || v.isEmpty()) {
+                throw new IllegalArgumentException("missing " + k);
+            }
+            return v;
+        }
+
+        int i(final String k, final int d) {
+            try {
+                return Integer.parseInt(q.getOrDefault(k, String.valueOf(d)));
+            } catch (final NumberFormatException e) {
+                return d;
+            }
+        }
+
+        boolean b(final String k) {
+            return "1".equals(q.get(k)) || "true".equals(q.get(k));
+        }
+
+        byte[] bytes() throws IOException {
+            if (body == null) {
+                body = ex.getRequestBody().readAllBytes();
+            }
+            return body;
+        }
+
+        JsonObject json() throws Exception {
+            final byte[] b = bytes();
+            return b.length == 0 ? new JsonObject()
+                    : JsonParser.object().from(new String(b, StandardCharsets.UTF_8));
+        }
+    }
+
+    private void handle(final HttpExchange ex) {
+        try (ex) {
+            final String host = ex.getRequestHeaders().getFirst("Host");
+            if (host == null || !(host.equals("127.0.0.1:" + port) || host.equals("localhost:" + port))) {
+                send(ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            final String full = ex.getRequestURI().getRawPath();
+            final String prefix = "/" + token;
+            if (!full.startsWith(prefix + "/") && !full.equals(prefix)) {
+                send(ex, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            final String path = full.length() <= prefix.length() ? "/" : full.substring(prefix.length());
+            final Req r = new Req(ex, path);
+            try {
+                route(r);
+            } catch (final Throwable t) {
+                fail(r, t);
+            }
+        } catch (final Exception ignored) {
+            // the window went away mid-answer
+        }
+    }
+
+    private void fail(final Req r, final Throwable t) throws IOException {
+        Throwable e = t;
+        while ((e instanceof RuntimeException) && e.getCause() != null && e.getMessage() == null) {
+            e = e.getCause();
+        }
+        int code = 500;
+        String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        if (e instanceof ReCaptchaException || e instanceof SignInConfirmNotBotException) {
+            code = 429;
+            msg = "YouTube is asking this connection to prove it is not a robot. Wait a few"
+                    + " minutes and try again.";
+        } else if (e instanceof AgeRestrictedContentException) {
+            code = 403;
+            msg = "This video is age-restricted, and YouTube only shows it to signed-in accounts.";
+        } else if (e instanceof PrivateContentException) {
+            code = 403;
+            msg = "This video is private.";
+        } else if (e instanceof GeographicRestrictionException) {
+            code = 403;
+            msg = "This video is not available in your country.";
+        } else if (e instanceof PaidContentException) {
+            code = 403;
+            msg = "This video is only for paying members.";
+        } else if (e instanceof ContentNotAvailableException) {
+            code = 404;
+        } else if (e instanceof IllegalArgumentException) {
+            code = 400;
+        } else if (e instanceof IOException) {
+            code = 502;
+            msg = "Network problem: " + msg;
+        }
+        if (code >= 500) {
+            System.err.println("error on " + r.path + ": " + t);
+            if (!(e instanceof IOException)) {
+                t.printStackTrace();
+            }
+        }
+        final JsonObject o = new JsonObject();
+        o.put("error", msg);
+        o.put("kind", e.getClass().getSimpleName());
+        try {
+            sendJson(r.ex, code, o);
+        } catch (final IOException ignored) {
+            // headers already sent (a proxied stream broke off)
+        }
+    }
+
+    private static void send(final HttpExchange ex, final int code, final String type, final byte[] b)
+            throws IOException {
+        ex.getResponseHeaders().set("Content-Type", type);
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        if ("HEAD".equals(ex.getRequestMethod())) {
+            ex.sendResponseHeaders(code, -1);
+            return;
+        }
+        ex.sendResponseHeaders(code, b.length == 0 ? -1 : b.length);
+        try (OutputStream o = ex.getResponseBody()) {
+            o.write(b);
+        }
+    }
+
+    private static void sendJson(final HttpExchange ex, final int code, final Object o) throws IOException {
+        send(ex, code, "application/json; charset=utf-8",
+                JsonWriter.string(o).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void ok(final Req r, final Object o) throws IOException {
+        sendJson(r.ex, 200, o);
+    }
+
+    private static JsonObject obj(final Object... kv) {
+        final JsonObject o = new JsonObject();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            o.put((String) kv[i], kv[i + 1]);
+        }
+        return o;
+    }
+
+    private String pageToken(final Object ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        final String id = HexFormat.of().formatHex(new SecureRandom().generateSeed(8));
+        pages.put(id, ctx);
+        return id;
+    }
+
+    private Object page(final Req r) {
+        final Object ctx = pages.get(r.need("page"));
+        if (ctx == null) {
+            throw new IllegalArgumentException("That list has expired. Reload the page.");
+        }
+        return ctx;
+    }
+
+    private static boolean hasPage(final Page p) {
+        return Page.isValid(p);
+    }
+
+    // ================================================================== routes
+
+    private void route(final Req r) throws Exception {
+        final String p = r.path;
+        switch (p) {
+            case "/", "/index.html" -> staticFile(r, "index.html");
+            case "/api/ping" -> ok(r, obj("ok", true, "version", VERSION));
+            case "/api/settings" -> settingsRoute(r);
+            case "/api/suggest" -> suggest(r);
+            case "/api/search" -> search(r);
+            case "/api/search/more" -> searchMore(r);
+            case "/api/stream" -> stream(r);
+            case "/api/manifest.mpd" -> manifest(r);
+            case "/api/hls.m3u8" -> hls(r);
+            case "/api/subtitle.vtt" -> subtitle(r);
+            case "/api/chapters.vtt" -> chaptersVtt(r);
+            case "/proxy" -> proxy(r);
+            case "/api/comments" -> comments(r);
+            case "/api/comments/more" -> commentsMore(r);
+            case "/api/channel" -> channel(r);
+            case "/api/channel/tab" -> channelTab(r);
+            case "/api/more" -> more(r);
+            case "/api/playlist" -> playlist(r);
+            case "/api/kiosks" -> kiosks(r);
+            case "/api/kiosk" -> kiosk(r);
+            case "/api/resolve" -> resolve(r);
+            case "/api/subscriptions" -> ok(r, subscriptionsJson());
+            case "/api/subscribe" -> subscribe(r);
+            case "/api/unsubscribe" -> {
+                db.unsubscribe(r.json().getString("url"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/feed" -> feedList(r);
+            case "/api/feed/refresh" -> {
+                final String g = r.json().getString("group");
+                feed.start(g == null || g.isEmpty() ? null : Long.parseLong(g));
+                ok(r, feed.status());
+            }
+            case "/api/feed/status" -> ok(r, feed.status());
+            case "/api/feed/groups" -> ok(r, db.feedGroups());
+            case "/api/feed/groups/save" -> saveGroup(r);
+            case "/api/feed/groups/delete" -> {
+                db.deleteFeedGroup(r.json().getLong("uid"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/history" -> ok(r, obj("items", Items.rows(db.history(r.i("limit", 60),
+                    r.i("offset", 0), r.p("q")))));
+            case "/api/history/viewed" -> viewed(r);
+            case "/api/history/progress" -> progress(r);
+            case "/api/history/delete" -> {
+                final JsonObject j = r.json();
+                if (j.getBoolean("all", false)) {
+                    db.clearWatchHistory();
+                } else {
+                    db.deleteHistoryFor(j.getLong("uid"));
+                }
+                ok(r, obj("ok", true));
+            }
+            case "/api/search-history" -> ok(r, db.searchHistory(r.p("q"), r.i("limit", 50)));
+            case "/api/search-history/delete" -> {
+                final JsonObject j = r.json();
+                if (j.getBoolean("all", false)) {
+                    db.clearSearchHistory();
+                } else {
+                    db.deleteSearch(j.getString("search"));
+                }
+                ok(r, obj("ok", true));
+            }
+            case "/api/playlists" -> ok(r, obj("local", playlistsJson(), "remote", db.remotePlaylists()));
+            case "/api/playlists/create" -> {
+                final JsonObject j = r.json();
+                final long id = db.createPlaylist(j.getString("name", "Playlist"));
+                if (j.has("item") && j.getObject("item") != null) {
+                    db.addToPlaylist(id, Items.fromJson(j.getObject("item")));
+                }
+                ok(r, obj("uid", id));
+            }
+            case "/api/playlists/rename" -> {
+                final JsonObject j = r.json();
+                db.renamePlaylist(j.getLong("uid"), j.getString("name"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/playlists/delete" -> {
+                db.deletePlaylist(r.json().getLong("uid"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/playlists/add" -> {
+                final JsonObject j = r.json();
+                db.addToPlaylist(j.getLong("uid"), Items.fromJson(j.getObject("item")));
+                ok(r, obj("ok", true));
+            }
+            case "/api/playlists/order" -> {
+                final JsonObject j = r.json();
+                final List<Long> ids = new ArrayList<>();
+                for (final Object o : j.getArray("streams")) {
+                    ids.add(((Number) o).longValue());
+                }
+                db.setPlaylistOrder(j.getLong("uid"), ids);
+                ok(r, obj("ok", true));
+            }
+            case "/api/local-playlist" -> {
+                final long uid = Long.parseLong(r.need("uid"));
+                final Map<String, Object> pl = db.playlist(uid);
+                if (pl == null) {
+                    throw new ContentNotAvailableException("That playlist no longer exists.");
+                }
+                ok(r, obj("uid", uid, "name", pl.get("name"), "items", Items.rows(db.playlistItems(uid))));
+            }
+            case "/api/bookmark" -> {
+                final JsonObject j = r.json();
+                db.bookmark(j.getString("url"), j.getString("name"), j.getString("thumbnail"),
+                        j.getString("uploader"), j.get("streamCount") == null ? null : j.getLong("streamCount"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/unbookmark" -> {
+                db.unbookmark(r.json().getString("url"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/import" -> importBackup(r);
+            case "/api/export" -> exportBackup(r);
+            case "/api/stats" -> ok(r, statsJson());
+            case "/api/open" -> openExternal(r);
+            default -> {
+                if (p.startsWith("/api/")) {
+                    send(r.ex, 404, "text/plain", "no such call".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    staticFile(r, p.substring(1));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ static files
+
+    private static final Map<String, String> TYPES = Map.of(
+            "html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8",
+            "css", "text/css; charset=utf-8", "svg", "image/svg+xml", "png", "image/png",
+            "json", "application/json", "woff2", "font/woff2", "map", "application/json");
+
+    private void staticFile(final Req r, final String name) throws IOException {
+        if (name.contains("..") || name.contains("\\")) {
+            send(r.ex, 404, "text/plain", new byte[0]);
+            return;
+        }
+        byte[] data = null;
+        if (devWebDir != null) {
+            final Path f = devWebDir.resolve(name);
+            if (Files.isRegularFile(f)) {
+                data = Files.readAllBytes(f);
+            }
+        } else {
+            try (InputStream in = Server.class.getResourceAsStream("/web/" + name)) {
+                if (in != null) {
+                    data = in.readAllBytes();
+                }
+            }
+        }
+        if (data == null) {
+            send(r.ex, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        final String ext = name.substring(name.lastIndexOf('.') + 1);
+        send(r.ex, 200, TYPES.getOrDefault(ext, "application/octet-stream"), data);
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    private void settingsRoute(final Req r) throws Exception {
+        if ("POST".equals(r.ex.getRequestMethod())) {
+            final JsonObject changes = r.json();
+            settings.update(changes);
+            if (changes.containsKey("restricted")) {
+                downloader.setRestrictedMode(settings.bool("restricted"));
+                streams.clear();
+            }
+            if (changes.containsKey("country") || changes.containsKey("language")) {
+                applyLocalization(settings);
+                streams.clear();
+                channels.clear();
+            }
+        }
+        final JsonObject all = settings.all();
+        all.put("version", VERSION);
+        all.put("dataDir", dataDir.toString());
+        all.put("platform", System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac") ? "mac" : "linux");
+        ok(r, all);
+    }
+
+    static void applyLocalization(final Settings s) {
+        final String lang = s.str("language").isEmpty() ? "en" : s.str("language");
+        final String country = s.str("country").isEmpty() ? "US" : s.str("country");
+        NewPipe.setupLocalization(new Localization(lang, country), new ContentCountry(country));
+    }
+
+    // ------------------------------------------------------------------ search
+
+    private void suggest(final Req r) throws Exception {
+        final String q = r.p("q") == null ? "" : r.p("q");
+        final JsonArray local = new JsonArray();
+        if (settings.bool("searchHistory")) {
+            local.addAll(db.searchHistory(q, q.isEmpty() ? 12 : 4));
+        }
+        final JsonArray remote = new JsonArray();
+        if (!q.isBlank() && settings.bool("remoteSuggestions")) {
+            try {
+                remote.addAll(YT.getSuggestionExtractor().suggestionList(q));
+            } catch (final Exception e) {
+                // suggestions are optional
+            }
+        }
+        ok(r, obj("local", local, "remote", remote));
+    }
+
+    private void search(final Req r) throws Exception {
+        final String q = r.need("q").trim();
+        final String filter = r.p("filter") == null || r.p("filter").isEmpty() ? "all" : r.p("filter");
+        if (settings.bool("searchHistory")) {
+            db.onSearched(q);
+        }
+        final SearchQueryHandler h = YT.getSearchQHFactory().fromQuery(q, List.of(filter), "");
+        final var info = org.schabi.newpipe.extractor.search.SearchInfo.getInfo(YT, h);
+        ok(r, obj("items", Items.items(info.getRelatedItems()),
+                "next", hasPage(info.getNextPage()) ? pageToken(new SearchPage(h, info.getNextPage())) : null,
+                "suggestion", info.getSearchSuggestion(),
+                "corrected", info.isCorrectedSearch()));
+    }
+
+    private void searchMore(final Req r) throws Exception {
+        final SearchPage sp = (SearchPage) page(r);
+        final InfoItemsPage<InfoItem> pg = org.schabi.newpipe.extractor.search.SearchInfo
+                .getMoreItems(YT, sp.query(), sp.page());
+        ok(r, obj("items", Items.items(pg.getItems()),
+                "next", hasPage(pg.getNextPage()) ? pageToken(new SearchPage(sp.query(), pg.getNextPage())) : null));
+    }
+
+    /** Work out what a pasted YouTube link points to. */
+    private void resolve(final Req r) throws Exception {
+        final String url = r.need("url").trim();
+        final String kind;
+        final String canonical;
+        if (YT.getStreamLHFactory().acceptUrl(url)) {
+            kind = "stream";
+            canonical = YT.getStreamLHFactory().fromUrl(url).getUrl();
+        } else if (YT.getPlaylistLHFactory().acceptUrl(url)) {
+            kind = "playlist";
+            canonical = YT.getPlaylistLHFactory().fromUrl(url).getUrl();
+        } else if (YT.getChannelLHFactory().acceptUrl(url)) {
+            kind = "channel";
+            canonical = YT.getChannelLHFactory().fromUrl(url).getUrl();
+        } else {
+            kind = "none";
+            canonical = url;
+        }
+        long t = 0;
+        try {
+            final String query = URI.create(url).getRawQuery();
+            if (query != null) {
+                for (final String kv : query.split("&")) {
+                    if (kv.startsWith("t=")) {
+                        t = parseTime(kv.substring(2));
+                    }
+                }
+            }
+        } catch (final Exception ignored) {
+            // no start time
+        }
+        ok(r, obj("kind", kind, "url", canonical, "t", t));
+    }
+
+    private static long parseTime(final String s) {
+        final String v = s.replace("s", "");
+        if (v.matches("\\d+")) {
+            return Long.parseLong(v);
+        }
+        long total = 0;
+        final var m = java.util.regex.Pattern.compile("(\\d+)([hm])").matcher(s);
+        while (m.find()) {
+            total += Long.parseLong(m.group(1)) * (m.group(2).equals("h") ? 3600 : 60);
+        }
+        return total;
+    }
+
+    // ------------------------------------------------------------------ videos
+
+    private String streamUrl(final String url) throws Exception {
+        return YT.getStreamLHFactory().fromUrl(url).getUrl();
+    }
+
+    private StreamInfo info(final String url, final boolean fresh) throws Exception {
+        final String key = streamUrl(url);
+        final Cached<StreamInfo> c = streams.get(key);
+        if (!fresh && c != null && System.currentTimeMillis() - c.at() < INFO_TTL_MS) {
+            return c.value();
+        }
+        final StreamInfo i = StreamInfo.getInfo(YT, key);
+        streams.put(key, new Cached<>(i, System.currentTimeMillis()));
+        return i;
+    }
+
+    private void stream(final Req r) throws Exception {
+        final StreamInfo i = info(r.need("url"), r.b("fresh"));
+        final String enc = URLEncoder.encode(i.getUrl(), StandardCharsets.UTF_8);
+        final long stamp = streams.get(i.getUrl()) == null ? 0 : streams.get(i.getUrl()).at();
+        final JsonObject o = new JsonObject();
+        o.put("url", i.getUrl());
+        o.put("id", i.getId());
+        o.put("title", i.getName());
+        o.put("description", Items.description(i.getDescription()));
+        o.put("descriptionType", Items.descriptionType(i.getDescription()));
+        o.put("duration", i.getDuration());
+        o.put("viewCount", i.getViewCount());
+        o.put("likeCount", i.getLikeCount());
+        o.put("dislikeCount", i.getDislikeCount());
+        o.put("uploadDate", Items.millis(i.getUploadDate()));
+        o.put("textualUploadDate", i.getTextualUploadDate());
+        o.put("uploader", i.getUploaderName());
+        o.put("uploaderUrl", i.getUploaderUrl());
+        o.put("uploaderAvatar", Items.image(i.getUploaderAvatars(), 88));
+        o.put("uploaderSubscriberCount", i.getUploaderSubscriberCount());
+        o.put("uploaderVerified", i.isUploaderVerified());
+        o.put("thumbnail", Items.image(i.getThumbnails(), 720));
+        o.put("streamType", i.getStreamType().name());
+        o.put("category", i.getCategory());
+        o.put("license", i.getLicence());
+        o.put("tags", new JsonArray(i.getTags()));
+        o.put("ageLimit", i.getAgeLimit());
+        o.put("startPosition", i.getStartPosition());
+        o.put("related", Items.items(i.getRelatedItems()));
+        final JsonArray segs = new JsonArray();
+        for (final StreamSegment s : i.getStreamSegments()) {
+            segs.add(obj("title", s.getTitle(), "start", s.getStartTimeSeconds(), "preview", s.getPreviewUrl()));
+        }
+        o.put("segments", segs);
+        final JsonArray subs = new JsonArray();
+        final List<SubtitlesStream> all = i.getSubtitles();
+        for (int n = 0; n < all.size(); n++) {
+            final SubtitlesStream s = all.get(n);
+            if (s.getFormat() == MediaFormat.VTT) {
+                subs.add(obj("index", n, "lang", s.getLanguageTag(), "name", s.getDisplayLanguageName(),
+                        "auto", s.isAutoGenerated()));
+            }
+        }
+        o.put("subtitles", subs);
+        final boolean live = i.getStreamType() == StreamType.LIVE_STREAM
+                || i.getStreamType() == StreamType.AUDIO_LIVE_STREAM;
+        final JsonObject player = new JsonObject();
+        player.put("live", live);
+        if (!live && Dash.available(i)) {
+            player.put("dash", "api/manifest.mpd?url=" + enc + "&s=" + stamp);
+            player.put("dashAudio", "api/manifest.mpd?audio=1&url=" + enc + "&s=" + stamp);
+        }
+        if (i.getHlsUrl() != null && !i.getHlsUrl().isEmpty()) {
+            player.put("hls", "api/hls.m3u8?u=" + URLEncoder.encode(i.getHlsUrl(), StandardCharsets.UTF_8));
+        }
+        if (i.getDashMpdUrl() != null && !i.getDashMpdUrl().isEmpty()) {
+            player.put("dashLive", proxyPath() + URLEncoder.encode(i.getDashMpdUrl(), StandardCharsets.UTF_8));
+        }
+        final JsonArray progressive = new JsonArray();
+        for (final VideoStream v : i.getVideoStreams()) {
+            if (v.getContent() != null && v.getFormat() != null) {
+                progressive.add(obj("url", "proxy?u=" + URLEncoder.encode(v.getContent(), StandardCharsets.UTF_8),
+                        "quality", v.getResolution(), "mime", v.getFormat().getMimeType()));
+            }
+        }
+        player.put("progressive", progressive);
+        if (!i.getStreamSegments().isEmpty()) {
+            player.put("chapters", "api/chapters.vtt?url=" + enc);
+        }
+        final TreeSet<Integer> heights = new TreeSet<>(Collections.reverseOrder());
+        for (final VideoStream v : i.getVideoOnlyStreams()) {
+            if (Dash.usable(v)) {
+                heights.add(v.getHeight());
+            }
+        }
+        player.put("heights", new JsonArray(new ArrayList<>(heights)));
+        final JsonArray tracks = new JsonArray();
+        final java.util.Set<String> seen = new java.util.HashSet<>();
+        for (final AudioStream a : i.getAudioStreams()) {
+            if (a.getAudioTrackId() != null && seen.add(a.getAudioTrackId())) {
+                tracks.add(obj("id", a.getAudioTrackId(), "name", a.getAudioTrackName(),
+                        "lang", a.getAudioLocale() == null ? null : a.getAudioLocale().toLanguageTag(),
+                        "type", a.getAudioTrackType() == null ? null : a.getAudioTrackType().name()));
+            }
+        }
+        player.put("audioTracks", tracks);
+        o.put("player", player);
+        o.put("progressMs", settings.bool("resumePlayback") ? db.progressOf(i.getUrl()) : 0);
+        o.put("subscribed", db.isSubscribed(i.getUploaderUrl()));
+        o.put("item", Items.stream(toItem(i)));
+        ok(r, o);
+    }
+
+    private static StreamInfoItem toItem(final StreamInfo i) {
+        final StreamInfoItem s = new StreamInfoItem(i.getServiceId(), i.getUrl(), i.getName(), i.getStreamType());
+        s.setThumbnails(i.getThumbnails());
+        s.setDuration(i.getDuration());
+        s.setUploaderName(i.getUploaderName());
+        s.setUploaderUrl(i.getUploaderUrl());
+        s.setUploaderAvatars(i.getUploaderAvatars());
+        s.setViewCount(i.getViewCount());
+        s.setTextualUploadDate(i.getTextualUploadDate());
+        s.setUploadDate(i.getUploadDate());
+        return s;
+    }
+
+    private String proxyPath() {
+        return "/" + token + "/proxy?u=";
+    }
+
+    private void manifest(final Req r) throws Exception {
+        final StreamInfo i = info(r.need("url"), false);
+        send(r.ex, 200, "application/dash+xml",
+                Dash.build(i, proxyPath(), r.b("audio")).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void chaptersVtt(final Req r) throws Exception {
+        send(r.ex, 200, "text/vtt; charset=utf-8",
+                Dash.chapters(info(r.need("url"), false)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void subtitle(final Req r) throws Exception {
+        final StreamInfo i = info(r.need("url"), false);
+        final SubtitlesStream s = i.getSubtitles().get(Integer.parseInt(r.need("i")));
+        final String text = downloader.get(s.getContent()).responseBody();
+        send(r.ex, 200, "text/vtt; charset=utf-8", text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Fetch an HLS playlist and point every address in it at the local proxy. */
+    private void hls(final Req r) throws Exception {
+        final String url = r.need("u");
+        checkHost(url);
+        final URI base = URI.create(url);
+        final String text = downloader.get(url).responseBody();
+        final StringBuilder out = new StringBuilder();
+        final java.util.regex.Pattern attr = java.util.regex.Pattern.compile("URI=\"([^\"]+)\"");
+        for (final String line : text.split("\n")) {
+            final String l = line.strip();
+            if (l.startsWith("#")) {
+                final var m = attr.matcher(l);
+                final StringBuilder sb = new StringBuilder();
+                while (m.find()) {
+                    final String abs = base.resolve(m.group(1)).toString();
+                    m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                            "URI=\"" + rewriteHls(abs) + "\""));
+                }
+                m.appendTail(sb);
+                out.append(sb).append('\n');
+            } else if (!l.isEmpty()) {
+                out.append(rewriteHls(base.resolve(l).toString())).append('\n');
+            } else {
+                out.append('\n');
+            }
+        }
+        send(r.ex, 200, "application/vnd.apple.mpegurl", out.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String rewriteHls(final String abs) {
+        final String enc = URLEncoder.encode(abs, StandardCharsets.UTF_8);
+        if (abs.contains("/api/manifest/hls_") || abs.contains(".m3u8")) {
+            return "/" + token + "/api/hls.m3u8?u=" + enc;
+        }
+        return proxyPath() + enc;
+    }
+
+    private static void checkHost(final String url) {
+        final URI u = URI.create(url);
+        final String h = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+        if (!"https".equals(u.getScheme()) || !(h.endsWith(".googlevideo.com")
+                || h.equals("www.youtube.com") || h.endsWith(".ytimg.com"))) {
+            throw new IllegalArgumentException("not a YouTube media address");
+        }
+    }
+
+    /** Pass video bytes through, with the range the player asked for. */
+    private void proxy(final Req r) throws Exception {
+        final String url = r.need("u");
+        checkHost(url);
+        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(40))
+                .header("User-Agent", HttpDownloader.USER_AGENT);
+        final String range = r.ex.getRequestHeaders().getFirst("Range");
+        if (range != null) {
+            b.header("Range", range);
+        }
+        final boolean head = "HEAD".equals(r.ex.getRequestMethod());
+        b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
+        final HttpResponse<InputStream> up = downloader.client().send(b.build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        final Headers h = r.ex.getResponseHeaders();
+        for (final String name : new String[]{"content-type", "content-range", "accept-ranges", "last-modified"}) {
+            up.headers().firstValue(name).ifPresent(v -> h.set(name, v));
+        }
+        h.set("Cache-Control", "no-store");
+        final long len = up.headers().firstValueAsLong("content-length").orElse(-1);
+        try (InputStream in = up.body()) {
+            if (head) {
+                if (len >= 0) {
+                    h.set("Content-Length", String.valueOf(len));
+                }
+                r.ex.sendResponseHeaders(up.statusCode(), -1);
+                return;
+            }
+            r.ex.sendResponseHeaders(up.statusCode(), len < 0 ? 0 : (len == 0 ? -1 : len));
+            if (len != 0) {
+                try (OutputStream o = r.ex.getResponseBody()) {
+                    in.transferTo(o);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ comments
+
+    private JsonObject comment(final CommentsInfoItem c) {
+        return obj("author", c.getUploaderName(), "authorUrl", c.getUploaderUrl(),
+                "avatar", Items.image(c.getUploaderAvatars(), 48),
+                "text", Items.description(c.getCommentText()),
+                "textType", Items.descriptionType(c.getCommentText()),
+                "likes", c.getLikeCount(), "likesText", c.getTextualLikeCount(),
+                "date", c.getTextualUploadDate(), "pinned", c.isPinned(),
+                "hearted", c.isHeartedByUploader(), "verified", c.isUploaderVerified(),
+                "replyCount", c.getReplyCount(),
+                "replies", hasPage(c.getReplies()) ? pageToken(new UrlPage("comments", c.getUrl(), c.getReplies())) : null);
+    }
+
+    private JsonArray comments(final List<CommentsInfoItem> list) {
+        final JsonArray a = new JsonArray();
+        for (final CommentsInfoItem c : list) {
+            a.add(comment(c));
+        }
+        return a;
+    }
+
+    private void comments(final Req r) throws Exception {
+        final String url = streamUrl(r.need("url"));
+        final CommentsInfo ci = CommentsInfo.getInfo(YT, url);
+        ok(r, obj("items", comments(ci.getRelatedItems()), "disabled", ci.isCommentsDisabled(),
+                "count", ci.getCommentsCount(),
+                "next", hasPage(ci.getNextPage()) ? pageToken(new UrlPage("comments", url, ci.getNextPage())) : null));
+    }
+
+    private void commentsMore(final Req r) throws Exception {
+        final UrlPage up = (UrlPage) page(r);
+        final InfoItemsPage<CommentsInfoItem> pg = CommentsInfo.getMoreItems(YT, up.url(), up.page());
+        ok(r, obj("items", comments(pg.getItems()),
+                "next", hasPage(pg.getNextPage()) ? pageToken(new UrlPage("comments", up.url(), pg.getNextPage())) : null));
+    }
+
+    // ------------------------------------------------------------------ channels, playlists, kiosks
+
+    private ChannelInfo channelInfo(final String url) throws Exception {
+        final Cached<ChannelInfo> c = channels.get(url);
+        if (c != null && System.currentTimeMillis() - c.at() < 30 * 60_000) {
+            return c.value();
+        }
+        final ChannelInfo i = ChannelInfo.getInfo(YT, url);
+        channels.put(url, new Cached<>(i, System.currentTimeMillis()));
+        channels.put(i.getUrl(), new Cached<>(i, System.currentTimeMillis()));
+        return i;
+    }
+
+    private void channel(final Req r) throws Exception {
+        final ChannelInfo i = channelInfo(r.need("url"));
+        final JsonArray tabs = new JsonArray();
+        for (final ListLinkHandler t : i.getTabs()) {
+            if (!t.getContentFilters().isEmpty()) {
+                tabs.add(t.getContentFilters().get(0));
+            }
+        }
+        ok(r, obj("url", i.getUrl(), "name", i.getName(), "avatar", Items.image(i.getAvatars(), 176),
+                "banner", Items.image(i.getBanners(), 300), "subscriberCount", i.getSubscriberCount(),
+                "description", i.getDescription(), "verified", i.isVerified(), "tabs", tabs,
+                "subscribed", db.isSubscribed(i.getUrl())));
+    }
+
+    private void channelTab(final Req r) throws Exception {
+        final ChannelInfo i = channelInfo(r.need("url"));
+        final String want = r.need("tab");
+        for (final ListLinkHandler t : i.getTabs()) {
+            if (!t.getContentFilters().isEmpty() && t.getContentFilters().get(0).equals(want)) {
+                final ChannelTabInfo ti = ChannelTabInfo.getInfo(YT, t);
+                ok(r, obj("items", Items.items(ti.getRelatedItems()),
+                        "next", hasPage(ti.getNextPage()) ? pageToken(new TabPage(t, ti.getNextPage())) : null));
+                return;
+            }
+        }
+        throw new ContentNotAvailableException("This channel has no " + want + " tab.");
+    }
+
+    /** Next page of a channel tab, playlist or kiosk. */
+    private void more(final Req r) throws Exception {
+        final Object ctx = page(r);
+        final InfoItemsPage<? extends InfoItem> pg;
+        final Object nextCtx;
+        if (ctx instanceof TabPage tp) {
+            final InfoItemsPage<InfoItem> x = ChannelTabInfo.getMoreItems(YT, tp.tab(), tp.page());
+            pg = x;
+            nextCtx = hasPage(x.getNextPage()) ? new TabPage(tp.tab(), x.getNextPage()) : null;
+        } else if (ctx instanceof UrlPage up && up.kind().equals("playlist")) {
+            final InfoItemsPage<StreamInfoItem> x = PlaylistInfo.getMoreItems(YT, up.url(), up.page());
+            pg = x;
+            nextCtx = hasPage(x.getNextPage()) ? new UrlPage("playlist", up.url(), x.getNextPage()) : null;
+        } else if (ctx instanceof UrlPage up && up.kind().equals("kiosk")) {
+            final InfoItemsPage<StreamInfoItem> x = KioskInfo.getMoreItems(YT, up.url(), up.page());
+            pg = x;
+            nextCtx = hasPage(x.getNextPage()) ? new UrlPage("kiosk", up.url(), x.getNextPage()) : null;
+        } else {
+            throw new IllegalArgumentException("unknown list");
+        }
+        ok(r, obj("items", Items.items(pg.getItems()), "next", pageToken(nextCtx)));
+    }
+
+    private void playlist(final Req r) throws Exception {
+        final PlaylistInfo i = PlaylistInfo.getInfo(YT, r.need("url"));
+        ok(r, obj("url", i.getUrl(), "name", i.getName(), "uploader", i.getUploaderName(),
+                "uploaderUrl", i.getUploaderUrl(), "uploaderAvatar", Items.image(i.getUploaderAvatars(), 88),
+                "thumbnail", Items.image(i.getThumbnails(), 360), "streamCount", i.getStreamCount(),
+                "description", Items.description(i.getDescription()),
+                "items", Items.items(i.getRelatedItems()), "bookmarked", db.isBookmarked(i.getUrl()),
+                "next", hasPage(i.getNextPage()) ? pageToken(new UrlPage("playlist", i.getUrl(), i.getNextPage())) : null));
+    }
+
+    private void kiosks(final Req r) throws Exception {
+        final JsonArray a = new JsonArray();
+        final var list = YT.getKioskList();
+        for (final String id : list.getAvailableKiosks()) {
+            a.add(obj("id", id, "default", id.equals(list.getDefaultKioskId())));
+        }
+        ok(r, a);
+    }
+
+    private void kiosk(final Req r) throws Exception {
+        final var list = YT.getKioskList();
+        final String id = r.p("id") == null || r.p("id").isEmpty() ? list.getDefaultKioskId() : r.p("id");
+        final String url = list.getListLinkHandlerFactoryByType(id).fromId(id).getUrl();
+        final KioskInfo i = KioskInfo.getInfo(YT, url);
+        ok(r, obj("id", id, "name", i.getName(), "items", Items.items(i.getRelatedItems()),
+                "next", hasPage(i.getNextPage()) ? pageToken(new UrlPage("kiosk", url, i.getNextPage())) : null));
+    }
+
+    // ------------------------------------------------------------------ library
+
+    private JsonArray subscriptionsJson() throws Exception {
+        final JsonArray a = new JsonArray();
+        for (final Map<String, Object> s : db.subscriptions()) {
+            a.add(obj("uid", s.get("uid"), "url", s.get("url"), "name", s.get("name"),
+                    "avatar", s.get("avatar_url"), "subscriberCount", s.get("subscriber_count"),
+                    "description", s.get("description"), "lastUpdated", s.get("last_updated")));
+        }
+        return a;
+    }
+
+    private void subscribe(final Req r) throws Exception {
+        final JsonObject j = r.json();
+        String url = j.getString("url");
+        String name = j.getString("name");
+        String avatar = j.getString("avatar");
+        Long subs = j.get("subscriberCount") == null ? null : j.getLong("subscriberCount");
+        String desc = j.getString("description");
+        if (name == null || name.isEmpty() || !url.contains("/channel/")) {
+            final ChannelInfo i = channelInfo(url);
+            url = i.getUrl();
+            name = i.getName();
+            avatar = Items.image(i.getAvatars(), 176);
+            subs = i.getSubscriberCount();
+            desc = i.getDescription();
+        }
+        db.subscribe(url, name, avatar, subs, desc);
+        // fill this channel's feed right away
+        try {
+            final long uid = Db.asLong(db.one("SELECT uid FROM subscriptions WHERE service_id = 0 AND url = ?",
+                    url).get("uid"));
+            final var fi = org.schabi.newpipe.extractor.feed.FeedInfo.getInfo(YT, url);
+            final List<Db.StreamRow> rows = new ArrayList<>();
+            for (final StreamInfoItem it : fi.getRelatedItems()) {
+                rows.add(Items.fromItem(it));
+            }
+            db.addFeedItems(uid, rows);
+        } catch (final Exception e) {
+            System.err.println("first feed fetch failed for " + url + ": " + e);
+        }
+        ok(r, obj("ok", true, "url", url));
+    }
+
+    private void saveGroup(final Req r) throws Exception {
+        final JsonObject j = r.json();
+        final List<Long> ids = new ArrayList<>();
+        for (final Object o : j.getArray("subscriptions")) {
+            ids.add(((Number) o).longValue());
+        }
+        final long uid = db.saveFeedGroup(j.get("uid") == null ? null : j.getLong("uid"),
+                j.getString("name", "Group"), ids);
+        ok(r, obj("uid", uid));
+    }
+
+    private void feedList(final Req r) throws Exception {
+        final String g = r.p("group");
+        final Long group = g == null || g.isEmpty() ? null : Long.parseLong(g);
+        final boolean hide = r.q.containsKey("hideWatched") ? r.b("hideWatched") : settings.bool("feedHideWatched");
+        ok(r, obj("items", Items.rows(db.feed(group, hide, r.i("limit", 60), r.i("offset", 0))),
+                "status", feed.status()));
+    }
+
+    private Db.StreamRow rowFor(final JsonObject j) throws Exception {
+        if (j.has("item") && j.getObject("item") != null && !j.getObject("item").isEmpty()) {
+            return Items.fromJson(j.getObject("item"));
+        }
+        return Items.fromInfo(info(j.getString("url"), false));
+    }
+
+    private void viewed(final Req r) throws Exception {
+        if (settings.bool("watchHistory")) {
+            db.onViewed(rowFor(r.json()));
+        }
+        ok(r, obj("ok", true));
+    }
+
+    private void progress(final Req r) throws Exception {
+        final JsonObject j = r.json();
+        if (settings.bool("watchHistory")) {
+            db.saveProgress(rowFor(j), j.getLong("ms"));
+        }
+        ok(r, obj("ok", true));
+    }
+
+    private JsonArray playlistsJson() throws Exception {
+        final JsonArray a = new JsonArray();
+        for (final Map<String, Object> p : db.playlists()) {
+            a.add(obj("uid", p.get("uid"), "name", p.get("name"), "count", p.get("count"),
+                    "thumbnail", p.get("thumbnail_url")));
+        }
+        return a;
+    }
+
+    private JsonObject statsJson() throws Exception {
+        final JsonObject o = new JsonObject();
+        o.putAll(db.stats());
+        o.put("dataDir", dataDir.toString());
+        o.put("database", db.path().toString());
+        o.put("version", VERSION);
+        o.put("engine", NewPipe.class.getPackage().getImplementationVersion());
+        o.put("java", System.getProperty("java.version"));
+        return o;
+    }
+
+    private void importBackup(final Req r) throws Exception {
+        final String mode = r.p("mode") == null ? "replace" : r.p("mode");
+        final byte[] zip = r.bytes();
+        feed.cancelAndWait();
+        final Map<String, Object> result = "merge".equals(mode)
+                ? backups.importMerge(new ByteArrayInputStream(zip))
+                : backups.importReplace(new ByteArrayInputStream(zip));
+        streams.clear();
+        ok(r, result);
+    }
+
+    private void exportBackup(final Req r) throws Exception {
+        final Path folder = downloadsFolder();
+        ok(r, obj("path", backups.export(folder).toString()));
+    }
+
+    static Path downloadsFolder() {
+        final Path home = Path.of(System.getProperty("user.home"));
+        try {
+            if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac")) {
+                final Process p = new ProcessBuilder("xdg-user-dir", "DOWNLOAD").redirectErrorStream(true).start();
+                final String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                if (p.waitFor() == 0 && !out.isEmpty() && !out.equals(home.toString())) {
+                    return Path.of(out);
+                }
+            }
+        } catch (final Exception ignored) {
+            // fall back below
+        }
+        return home.resolve("Downloads");
+    }
+
+    private void openExternal(final Req r) throws Exception {
+        final String url = r.json().getString("url");
+        final URI u = URI.create(url);
+        if (!"https".equals(u.getScheme()) && !"http".equals(u.getScheme()) && !"mailto".equals(u.getScheme())) {
+            throw new IllegalArgumentException("only web links can be opened");
+        }
+        final boolean mac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
+        new ProcessBuilder(mac ? "open" : "xdg-open", u.toString()).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        ok(r, obj("ok", true));
+    }
+
+    void stop() {
+        feed.cancelAndWait();
+        if (http != null) {
+            http.stop(0);
+        }
+    }
+}

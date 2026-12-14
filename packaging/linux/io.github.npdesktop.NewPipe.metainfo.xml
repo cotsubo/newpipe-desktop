@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.npdesktop.NewPipe</id>
+  <name>NewPipe</name>
+  <summary>Watch YouTube privately, with your NewPipe library</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>An unofficial desktop app built on NewPipe Extractor, the engine inside the NewPipe Android app.
+    No ads, no account, no tracking. It reads and writes NewPipe backup files, so subscriptions,
+    feed groups, playlists, watch history and resume points move between the phone and the computer.</p>
+  </description>
+  <launchable type="desktop-id">io.github.npdesktop.NewPipe.desktop</launchable>
+  <categories><category>AudioVideo</category><category>Video</category></categories>
+  <releases><release version="1.0.0" date="2026-12-13"/></releases>
+  <content_rating type="oars-1.1"/>
+</component>

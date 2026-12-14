@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="black">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>NewPipe</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="vendor/shaka-controls.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><img src="icon.svg" alt=""><span>NewPipe</span></div>
+    <nav id="nav"></nav>
+  </aside>
+  <div id="column">
+    <header id="topbar">
+      <button class="icon-btn" id="nav-back" title="Back (Alt+Left)"></button>
+      <button class="icon-btn" id="nav-fwd" title="Forward (Alt+Right)"></button>
+      <form id="search-form" autocomplete="off">
+        <input id="search-input" type="search" placeholder="Search YouTube or paste a link" spellcheck="false">
+        <button class="icon-btn" id="search-go" type="submit" title="Search"></button>
+        <div id="suggest" hidden></div>
+      </form>
+      <div id="feed-progress" hidden></div>
+    </header>
+    <main id="main">
+      <div id="view"></div>
+    </main>
+  </div>
+</div>
+<div id="player-box" class="player-box" hidden>
+  <div id="shaka-box" class="shaka-box"><video id="video" playsinline></video></div>
+  <div id="mini-bar" class="mini-bar">
+    <div class="mini-title" id="mini-title"></div>
+    <button class="icon-btn" id="mini-expand" title="Back to the video"></button>
+    <button class="icon-btn" id="mini-close" title="Stop"></button>
+  </div>
+</div>
+<div id="toast-root"></div>
+<div id="modal-root"></div>
+<div id="menu-root"></div>
+<script>
+  // Use the classic media source when there is one: WebKit's newer "managed" media source can
+  // wait indefinitely for permission to stream, which leaves the player stuck.
+  if (window.MediaSource && window.ManagedMediaSource) {
+    try { delete window.ManagedMediaSource; } catch (e) { /* read-only */ }
+    if (window.ManagedMediaSource) { try { window.ManagedMediaSource = undefined; } catch (e) { /* ignore */ } }
+  }
+</script>
+<script src="vendor/mux.min.js"></script>
+<script src="vendor/shaka-player.ui.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

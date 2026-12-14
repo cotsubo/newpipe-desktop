@@ -1,0 +1,66 @@
+name: Build installers
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  debian:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: sh packaging/linux/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: newpipe-desktop-debian
+          path: dist/*.deb
+
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash packaging/mac/build-mac.sh
+      - name: Check the built app
+        run: |
+          APP=build/mac/NewPipe.app
+          lipo -archs "$APP/Contents/MacOS/NewPipe"
+          for rt in arm64 x64; do file "$APP/Contents/Resources/runtime-$rt/bin/java"; done
+          # start the bundled engine and ask it a question
+          mkfifo /tmp/npd-in
+          (sleep 60 > /tmp/npd-in) &
+          "$APP/Contents/Resources/runtime-arm64/bin/java" -Djava.awt.headless=true -jar "$APP/Contents/Resources/newpipe-desktop.jar" \
+            --data-dir /tmp/npd-data --port 47399 < /tmp/npd-in > /tmp/npd-out 2> /tmp/npd-err &
+          for i in $(seq 1 40); do grep -q NPD_READY /tmp/npd-out && break; sleep 0.5; done
+          URL=$(awk '/NPD_READY/{print $2}' /tmp/npd-out)
+          curl -fsS "${URL}api/ping"
+          curl -fsS "${URL}api/search?q=blender" | head -c 300; echo
+          # open the app itself for a few seconds to be sure it starts
+          open "$APP"; sleep 12
+          pgrep -fl "NewPipe.app/Contents/Resources/runtime" || (cat "$HOME/Library/Application Support/NewPipe Desktop/engine.log"; exit 1)
+          screencapture -x dist/newpipe-mac-screenshot.png || true
+          osascript -e 'quit app "NewPipe"' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: newpipe-desktop-mac
+          path: |
+            dist/*.dmg
+            dist/*.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [debian, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "NewPipe Desktop $GITHUB_REF_NAME" --notes "Debian (.deb) and Mac (.dmg) installers." out/newpipe-desktop-debian/*.deb out/newpipe-desktop-mac/*.dmg

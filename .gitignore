@@ -1,0 +1,6 @@
+.gradle/
+build/
+backend/build/
+dist/
+*.deb
+*.dmg

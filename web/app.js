@@ -1,0 +1,1840 @@
+'use strict';
+/*
+ * NewPipe Desktop: the app window. It talks to the local engine (NewPipe Extractor) that
+ * serves this page, under the same secret path, so every call here is relative ("api/...").
+ */
+
+// ==================================================================== helpers
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked') el.checked = !!v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false || kid === '') continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+// Material Design icons (Apache License 2.0)
+const ICONS = {
+  feed: 'M6.18 15.64a2.18 2.18 0 0 1 2.18 2.18C8.36 19 7.38 20 6.18 20 5 20 4 19 4 17.82a2.18 2.18 0 0 1 2.18-2.18M4 4.44A15.56 15.56 0 0 1 19.56 20h-2.83A12.73 12.73 0 0 0 4 7.27V4.44m0 5.66a9.9 9.9 0 0 1 9.9 9.9h-2.83A7.07 7.07 0 0 0 4 12.93V10.1z',
+  trending: 'M13.5.67s.74 2.65.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l.03-.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5.67zM11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-.36 3.6-1.21 4.62-2.58.39 1.29.59 2.65.59 4.04 0 2.65-2.15 4.8-4.8 4.8z',
+  subs: 'M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4l-6-3.27v6.53L16 16z',
+  playlist: 'M4 10h12v2H4zm0-4h12v2H4zm0 8h8v2H4zm10 0v6l5-3z',
+  history: 'M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
+  settings: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
+  search: 'M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
+  back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
+  fwd: 'M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z',
+  refresh: 'M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
+  more: 'M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
+  close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  expand: 'M21 11V3h-8l3.29 3.29-10 10L3 13v8h8l-3.29-3.29 10-10z',
+  play: 'M8 5v14l11-7z',
+  next: 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z',
+  headphones: 'M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7c0-4.97-4.03-9-9-9z',
+  playlistAdd: 'M14 10H2v2h12v-2zm0-4H2v2h12V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM2 16h8v-2H2v2z',
+  link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
+  openNew: 'M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  like: 'M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.79-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z',
+  delete: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
+  shuffle: 'M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z',
+  bookmark: 'M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z',
+  bookmarkOff: 'M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15l-5-2.18L7 18V5h10v13z',
+  drag: 'M20 9H4v2h16V9zM4 15h16v-2H4v2z',
+  edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  queue: 'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z',
+  person: 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+  group: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
+  upload: 'M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z',
+  download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
+  verified: 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
+  pin: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
+  heart: 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
+  check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+};
+
+function icon(name, cls = 'i') {
+  const NS = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(NS, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('class', cls);
+  s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(NS, 'path');
+  p.setAttribute('d', ICONS[name] || '');
+  s.append(p);
+  return s;
+}
+
+function iconBtn(name, title, onclick, extra = {}) {
+  return h('button', { class: 'icon-btn', title, type: 'button', onclick, ...extra }, icon(name));
+}
+
+function spinner() { return h('div', { class: 'loading' }, h('div', { class: 'spinner' })); }
+
+const enc = encodeURIComponent;
+const watchHref = (url, t) => `#/watch?url=${enc(url)}` + (t ? `&t=${t}` : '');
+const channelHref = (url) => `#/channel?url=${enc(url)}`;
+const playlistHref = (url) => `#/playlist?url=${enc(url)}`;
+const searchHref = (q, f) => `#/search?q=${enc(q)}` + (f && f !== 'all' ? `&f=${f}` : '');
+const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+
+// ==================================================================== api
+
+class ApiError extends Error {
+  constructor(message, status, kind) { super(message); this.status = status; this.kind = kind; }
+}
+
+async function api(path, params, body) {
+  let url = 'api/' + path;
+  if (params) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v != null && v !== '') q.set(k, v);
+    const s = q.toString();
+    if (s) url += '?' + s;
+  }
+  const opts = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+    body: body instanceof Blob ? body : JSON.stringify(body),
+  };
+  let r;
+  try {
+    r = await fetch(url, opts);
+  } catch (e) {
+    throw new ApiError('The app engine is not answering. Close and reopen NewPipe.', 0, 'Offline');
+  }
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  if (!r.ok) throw new ApiError((data && data.error) || `Request failed (${r.status})`, r.status, data && data.kind);
+  return data;
+}
+const post = (path, body = {}) => api(path, null, body);
+
+// ==================================================================== formatting
+
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const full = new Intl.NumberFormat();
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+
+function fmtCount(n, one, many) {
+  if (n == null || n < 0) return '';
+  return compact.format(n) + ' ' + (n === 1 ? one : many);
+}
+const fmtViews = (n) => fmtCount(n, 'view', 'views');
+const fmtSubs = (n) => fmtCount(n, 'subscriber', 'subscribers');
+
+function fmtDuration(sec) {
+  if (sec == null || sec < 0) return '';
+  sec = Math.floor(sec);
+  const hh = Math.floor(sec / 3600), mm = Math.floor(sec / 60) % 60, ss = sec % 60;
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
+}
+
+function fmtAgo(ms, textual) {
+  if (ms) {
+    const diff = (ms - Date.now()) / 1000, abs = Math.abs(diff);
+    const units = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]];
+    for (const [u, s] of units) if (abs >= s) return rtf.format(Math.round(diff / s), u);
+    return diff > 0 ? 'in a moment' : 'just now';
+  }
+  if (textual && /^\d{4}-\d\d-\d\dT/.test(textual)) return fmtAgo(Date.parse(textual));
+  return textual || '';
+}
+
+function fmtDay(ms) {
+  const d = new Date(ms), today = new Date();
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(today) - start(d)) / 86400000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: 'long' });
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function parseTime(t) {
+  if (t == null || t === '') return 0;
+  if (/^\d+(\.\d+)?s?$/.test(t)) return parseFloat(t);
+  let total = 0;
+  const re = /(\d+)([hms])/g;
+  let m;
+  while ((m = re.exec(t))) total += +m[1] * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1);
+  return total;
+}
+
+const isLive = (it) => it.streamType === 'LIVE_STREAM' || it.streamType === 'AUDIO_LIVE_STREAM';
+function isFinished(it) {
+  const d = (it.duration || 0) * 1000, p = it.progressMs || 0;
+  return d > 0 && p >= d - 60000 && p >= d * 3 / 4;
+}
+
+// ==================================================================== UI primitives
+
+function toast(msg, ms = 3500) {
+  const t = h('div', { class: 'toast', text: msg });
+  $('#toast-root').append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+let modalCount = 0;
+function modal({ title, body, buttons = [], wide = false, onclose }) {
+  const back = h('div', { class: 'modal-back' });
+  const box = h('div', { class: 'modal' + (wide ? ' wide' : ''), role: 'dialog' });
+  const close = () => {
+    back.remove();
+    modalCount--;
+    document.removeEventListener('keydown', onKey, true);
+    onclose && onclose();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const foot = h('div', { class: 'mfoot' }, buttons.map((b) =>
+    h('button', { class: 'btn ' + (b.cls || ''), type: 'button', onclick: () => b.onclick ? b.onclick(close) : close() }, b.label)));
+  box.append(h('h2', { text: title }), h('div', { class: 'mbody' }, body), foot);
+  back.append(box);
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+  document.addEventListener('keydown', onKey, true);
+  $('#modal-root').append(back);
+  modalCount++;
+  const first = box.querySelector('input, select, textarea');
+  if (first) setTimeout(() => first.focus(), 30);
+  return { close, box };
+}
+
+function confirmBox(title, text, okLabel = 'OK', danger = false) {
+  return new Promise((resolve) => {
+    let done = false;
+    modal({
+      title, body: h('div', { text }),
+      onclose: () => { if (!done) resolve(false); },
+      buttons: [
+        { label: 'Cancel', cls: 'ghost' },
+        { label: okLabel, cls: danger ? 'red' : 'primary', onclick: (close) => { done = true; resolve(true); close(); } },
+      ],
+    });
+  });
+}
+
+function promptBox(title, value = '', okLabel = 'Save') {
+  return new Promise((resolve) => {
+    let done = false;
+    const input = h('input', { type: 'text', value });
+    const finish = (close) => { const v = input.value.trim(); if (!v) return; done = true; resolve(v); close(); };
+    const m = modal({
+      title, body: input,
+      onclose: () => { if (!done) resolve(null); },
+      buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: okLabel, cls: 'primary', onclick: finish }],
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(m.close); });
+  });
+}
+
+let openMenuEl = null;
+function closeMenu() { if (openMenuEl) { openMenuEl.remove(); openMenuEl = null; } }
+function openMenu(anchor, entries) {
+  closeMenu();
+  const menu = h('div', { class: 'menu', role: 'menu' });
+  for (const e of entries) {
+    if (!e) continue;
+    if (e === 'sep') { menu.append(h('div', { class: 'sep' })); continue; }
+    menu.append(h('button', { type: 'button', onclick: () => { closeMenu(); e.run(); } }, icon(e.icon, 'i sm'), e.label));
+  }
+  $('#menu-root').append(menu);
+  const r = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let x = r.right - mw, y = r.bottom + 4;
+  if (x < 8) x = 8;
+  if (y + mh > innerHeight - 8) y = Math.max(8, r.top - mh - 4);
+  menu.style.left = x + 'px';
+  menu.style.top = y + 'px';
+  openMenuEl = menu;
+}
+document.addEventListener('mousedown', (e) => { if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = h('textarea', { style: { position: 'fixed', opacity: 0 } }, text);
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  toast('Link copied');
+}
+
+function openExternal(url) {
+  post('open', { url }).catch((e) => toast(e.message));
+}
+
+function errorCard(e, retry) {
+  const title = e.status === 429 ? 'YouTube wants a break' : e.status === 403 ? 'Not available'
+    : e.status === 404 ? 'Not found' : e.status === 0 ? 'Engine stopped' : 'Something went wrong';
+  return h('div', { class: 'error-card' }, h('h3', { text: title }), h('div', { class: 'muted', text: e.message || String(e) }),
+    retry ? h('button', { class: 'btn', style: { marginTop: '14px' }, onclick: retry }, icon('refresh', 'i sm'), 'Try again') : null);
+}
+
+// Infinite scrolling: calls load(next) when the end of the list comes into view.
+function pager(list, after, next, load, renderItem) {
+  if (next == null) return;
+  const sentinel = h('div', { class: 'sentinel' });
+  after.after(sentinel);
+  let busy = false;
+  const io = new IntersectionObserver(async (entries) => {
+    if (!entries.some((x) => x.isIntersecting) || busy || next == null) return;
+    busy = true;
+    sentinel.replaceChildren(h('div', { class: 'spinner' }));
+    try {
+      const r = await load(next);
+      next = r.next;
+      for (const it of r.items) { const el = renderItem(it); if (el) list.append(el); }
+      sentinel.replaceChildren();
+    } catch (e) {
+      next = null;
+      sentinel.replaceChildren(h('span', { class: 'muted', text: e.message }));
+    }
+    busy = false;
+    if (next == null) { io.disconnect(); if (!sentinel.textContent) sentinel.remove(); }
+    else { io.unobserve(sentinel); io.observe(sentinel); }
+  }, { root: $('#main'), rootMargin: '800px' });
+  io.observe(sentinel);
+}
+
+// ==================================================================== rich text
+
+function sanitize(html) {
+  const doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+  const out = document.createDocumentFragment();
+  const KEEP = new Set(['A', 'B', 'STRONG', 'I', 'EM', 'S', 'U', 'BR', 'SPAN', 'CODE', 'PRE', 'P', 'UL', 'OL', 'LI', 'BLOCKQUOTE']);
+  const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE']);
+  (function walk(node, parent) {
+    for (const n of node.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE) parent.append(n.textContent);
+      else if (n.nodeType === Node.ELEMENT_NODE) {
+        if (DROP.has(n.tagName)) continue;
+        if (!KEEP.has(n.tagName)) { walk(n, parent); continue; }
+        const el = document.createElement(n.tagName);
+        if (n.tagName === 'A') {
+          const href = n.getAttribute('href');
+          if (href && /^(https?:|\/|#)/i.test(href)) el.setAttribute('href', href);
+        }
+        walk(n, el);
+        parent.append(el);
+      }
+    }
+  })(doc.body, out);
+  return out;
+}
+
+// Plain text: link web addresses and timestamps.
+function linkify(text) {
+  const frag = document.createDocumentFragment();
+  const re = /(https?:\/\/[^\s<>"']+)|(\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    frag.append(text.slice(last, m.index));
+    if (m[1]) frag.append(h('a', { href: m[1] }, m[1]));
+    else frag.append(h('a', { href: '#', 'data-seek': String(parseClock(m[2])) }, m[2]));
+    last = m.index + m[0].length;
+  }
+  frag.append(text.slice(last));
+  return frag;
+}
+function parseClock(s) { return s.split(':').reduce((a, b) => a * 60 + +b, 0); }
+
+function richText(text, type) {
+  const box = h('div', { class: 'body' });
+  if (type === 'HTML') { box.style.whiteSpace = 'normal'; box.append(sanitize(text || '')); }
+  else box.append(linkify(text || ''));
+  return box;
+}
+
+function tParam(u) {
+  const t = u.searchParams.get('t') || u.searchParams.get('start') || (u.hash.match(/t=([\dhms]+)/) || [])[1];
+  return t ? parseTime(t) : null;
+}
+
+function parseYouTube(href) {
+  let u;
+  try { u = new URL(href, 'https://www.youtube.com/'); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m|music)\./, '');
+  const watch = (id) => ({ kind: 'stream', id, url: 'https://www.youtube.com/watch?v=' + id, t: tParam(u) });
+  if (host === 'youtu.be') return /^\/[\w-]{11}/.test(u.pathname) ? watch(u.pathname.slice(1, 12)) : null;
+  if (host !== 'youtube.com' && host !== 'youtube-nocookie.com') return null;
+  const p = u.pathname;
+  let m;
+  if (p === '/watch' && u.searchParams.get('v')) return watch(u.searchParams.get('v'));
+  if ((m = p.match(/^\/(?:shorts|live|embed|v)\/([\w-]{11})/))) return watch(m[1]);
+  if (p === '/playlist' && u.searchParams.get('list')) return { kind: 'playlist', url: 'https://www.youtube.com/playlist?list=' + u.searchParams.get('list') };
+  if ((m = p.match(/^\/(channel\/[\w-]+|c\/[^/]+|user\/[^/]+|@[^/]+)/))) return { kind: 'channel', url: 'https://www.youtube.com/' + m[1] };
+  if ((m = p.match(/^\/hashtag\/([^/]+)/))) return { kind: 'search', q: '#' + decodeURIComponent(m[1]) };
+  if (p === '/results' && u.searchParams.get('search_query')) return { kind: 'search', q: u.searchParams.get('search_query') };
+  return null;
+}
+
+// Links inside descriptions and comments: YouTube ones open here, the rest in the browser.
+function wireLinks(container) {
+  container.addEventListener('click', (e) => {
+    const a = e.target.closest('a');
+    if (!a || !container.contains(a)) return;
+    const seek = a.getAttribute('data-seek');
+    const href = a.getAttribute('href');
+    if (seek != null) { e.preventDefault(); seekTo(+seek); return; }
+    if (!href || href.startsWith('#/')) return;
+    e.preventDefault();
+    const yt = parseYouTube(href);
+    if (yt) {
+      if (yt.kind === 'stream' && P.info && yt.id === P.info.id && yt.t != null) { seekTo(yt.t); return; }
+      if (yt.kind === 'stream') return go(watchHref(yt.url, yt.t));
+      if (yt.kind === 'channel') return go(channelHref(yt.url));
+      if (yt.kind === 'playlist') return go(playlistHref(yt.url));
+      if (yt.kind === 'search') return go(searchHref(yt.q));
+    }
+    if (/^https?:/i.test(href)) openExternal(href);
+  });
+}
+
+// ==================================================================== list items
+
+function verifiedMark() { return icon('verified', 'verified'); }
+
+function thumbEl(it) {
+  const t = h('div', { class: 'thumb' }, it.thumbnail ? h('img', { src: it.thumbnail, loading: 'lazy', alt: '' }) : null);
+  if (isLive(it)) t.append(h('span', { class: 'dur live', text: 'LIVE' }));
+  else if (it.duration > 0) t.append(h('span', { class: 'dur', text: fmtDuration(it.duration) }));
+  else if (it.isShort) t.append(h('span', { class: 'dur', text: 'SHORT' }));
+  if (it.progressMs > 0 && it.duration > 0) {
+    t.append(h('div', { class: 'prog-bg' }),
+      h('div', { class: 'prog', style: { width: Math.min(100, it.progressMs / (it.duration * 10)) + '%' } }));
+  }
+  return t;
+}
+
+function metaLine(it) {
+  const parts = [];
+  if (isLive(it)) parts.push(it.viewCount > 0 ? fmtCount(it.viewCount, 'watching', 'watching') : 'Live');
+  else {
+    if (it.viewCount >= 0 && it.viewCount != null) parts.push(fmtViews(it.viewCount));
+    const ago = fmtAgo(it.uploadDate, it.textualUploadDate);
+    if (ago) parts.push(ago);
+  }
+  return parts.join(' · ');
+}
+
+function uploaderLink(it) {
+  if (!it.uploader) return null;
+  return it.uploaderUrl ? h('a', { href: channelHref(it.uploaderUrl), onclick: (e) => e.stopPropagation() }, it.uploader) : it.uploader;
+}
+
+// Where a click on a video should take you, keeping a list as the play queue.
+function playFromList(list, index, name) {
+  setQueue(list.filter((x) => x.type === 'stream'), list[index], name);
+  go(watchHref(list[index].url));
+}
+
+function streamCard(it, ctx = {}) {
+  const href = watchHref(it.url);
+  const open = (e) => { if (ctx.list) { e.preventDefault(); playFromList(ctx.list, ctx.list.indexOf(it), ctx.queueName); } };
+  return h('div', { class: 'card' + (isFinished(it) ? ' watched' : '') },
+    h('a', { href, onclick: open }, thumbEl(it)),
+    h('div', { class: 'info' },
+      it.uploaderAvatar && !ctx.noAvatar ? h('a', { href: channelHref(it.uploaderUrl) }, h('img', { class: 'avatar', src: it.uploaderAvatar, loading: 'lazy', alt: '' })) : null,
+      h('div', { class: 'text' },
+        h('a', { href, class: 'title', title: it.title, onclick: open }, it.title),
+        ctx.noUploader ? null : h('div', { class: 'meta' }, uploaderLink(it), it.verified ? verifiedMark() : null),
+        h('div', { class: 'meta', text: metaLine(it) })),
+      moreBtn(it, ctx)));
+}
+
+function streamRow(it, ctx = {}) {
+  const href = watchHref(it.url);
+  const open = (e) => { if (ctx.list) { e.preventDefault(); playFromList(ctx.list, ctx.list.indexOf(it), ctx.queueName); } };
+  const row = h('div', { class: 'row' + (ctx.compact ? ' compact' : '') + (isFinished(it) ? ' watched' : '') },
+    ctx.lead || null,
+    h('a', { href, onclick: open }, thumbEl(it)),
+    h('div', { class: 'text' },
+      h('a', { href, class: 'title', title: it.title, onclick: open }, it.title),
+      ctx.compact
+        ? [h('div', { class: 'meta' }, uploaderLink(it)), h('div', { class: 'meta', text: metaLine(it) })]
+        : [h('div', { class: 'meta', text: metaLine(it) }),
+          h('div', { class: 'uploader' }, it.uploaderAvatar ? h('img', { src: it.uploaderAvatar, loading: 'lazy', alt: '' }) : null,
+            uploaderLink(it), it.verified ? verifiedMark() : null)]),
+    moreBtn(it, ctx));
+  return row;
+}
+
+function channelRow(it) {
+  const href = channelHref(it.url);
+  return h('div', { class: 'row channel' },
+    h('a', { href, class: 'thumb' }, it.thumbnail ? h('img', { src: it.thumbnail, loading: 'lazy', alt: '' }) : icon('person')),
+    h('div', { class: 'text', style: { alignSelf: 'center' } },
+      h('a', { href, class: 'title' }, it.title, it.verified ? verifiedMark() : null),
+      h('div', { class: 'meta', text: [fmtSubs(it.subscriberCount), it.streamCount > 0 ? fmtCount(it.streamCount, 'video', 'videos') : ''].filter(Boolean).join(' · ') }),
+      it.description ? h('div', { class: 'snippet', text: it.description }) : null));
+}
+
+function playlistThumb(thumb, count) {
+  return h('div', { class: 'thumb' }, thumb ? h('img', { src: thumb, loading: 'lazy', alt: '' }) : null,
+    h('div', { class: 'pl-count' }, icon('playlist'), count != null && count >= 0 ? String(count) : ''));
+}
+
+function playlistRow(it) {
+  const href = playlistHref(it.url);
+  return h('div', { class: 'row' },
+    h('a', { href }, playlistThumb(it.thumbnail, it.streamCount)),
+    h('div', { class: 'text' },
+      h('a', { href, class: 'title' }, it.title),
+      h('div', { class: 'meta' }, uploaderLink({ uploader: it.uploader, uploaderUrl: it.uploaderUrl })),
+      it.streamCount >= 0 ? h('div', { class: 'meta', text: fmtCount(it.streamCount, 'video', 'videos') }) : null));
+}
+
+function playlistCard(it, href, menuEntries) {
+  return h('div', { class: 'card' },
+    h('a', { href }, playlistThumb(it.thumbnail, it.count ?? it.streamCount)),
+    h('div', { class: 'info' }, h('div', { class: 'text' },
+      h('a', { href, class: 'title' }, it.name || it.title),
+      it.uploader ? h('div', { class: 'meta', text: it.uploader }) : null),
+    menuEntries ? h('button', { class: 'icon-btn more', title: 'More', onclick: (e) => { e.preventDefault(); openMenu(e.currentTarget, menuEntries()); } }, icon('more')) : null));
+}
+
+function anyItem(it, ctx) {
+  if (it.type === 'stream') return ctx.grid ? streamCard(it, ctx) : streamRow(it, ctx);
+  if (it.type === 'channel') return channelRow(it);
+  if (it.type === 'playlist') return ctx.grid ? playlistCard(it, playlistHref(it.url)) : playlistRow(it);
+  return null;
+}
+
+function moreBtn(it, ctx = {}) {
+  return h('button', {
+    class: 'icon-btn more', title: 'More', type: 'button',
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.currentTarget, itemMenu(it, ctx)); },
+  }, icon('more'));
+}
+
+function itemMenu(it, ctx = {}) {
+  return [
+    { icon: 'headphones', label: 'Play in the background', run: () => playInBackground(it, true) },
+    { icon: 'queue', label: 'Play next', run: () => enqueue(it, true) },
+    { icon: 'playlist', label: 'Add to queue', run: () => enqueue(it, false) },
+    { icon: 'playlistAdd', label: 'Add to playlist…', run: () => addToPlaylistDialog(it) },
+    'sep',
+    it.uploaderUrl ? { icon: 'person', label: 'Go to channel', run: () => go(channelHref(it.uploaderUrl)) } : null,
+    { icon: 'link', label: 'Copy link', run: () => copyText(it.url) },
+    { icon: 'openNew', label: 'Open in web browser', run: () => openExternal(it.url) },
+    ...(ctx.extra ? ['sep', ...ctx.extra(it)] : []),
+  ];
+}
+
+// ==================================================================== dialogs
+
+async function addToPlaylistDialog(item) {
+  let data;
+  try { data = await api('playlists'); } catch (e) { toast(e.message); return; }
+  const list = h('div');
+  const m = modal({
+    title: 'Add to playlist', body: list,
+    buttons: [
+      { label: 'New playlist', cls: 'ghost', onclick: async (close) => {
+        const name = await promptBox('New playlist', '', 'Create');
+        if (!name) return;
+        try { await post('playlists/create', { name, item }); toast(`Added to “${name}”`); close(); } catch (e) { toast(e.message); }
+      } },
+      { label: 'Close', cls: 'primary' },
+    ],
+  });
+  if (!data.local.length) list.append(h('div', { class: 'muted', text: 'No playlists yet. Create one below.' }));
+  for (const p of data.local) {
+    list.append(h('div', { class: 'pick', onclick: async () => {
+      try { await post('playlists/add', { uid: p.uid, item }); toast(`Added to “${p.name}”`); m.close(); } catch (e) { toast(e.message); }
+    } }, p.thumbnail ? h('img', { src: p.thumbnail, alt: '' }) : h('img', { alt: '' }), h('span', { class: 'n', text: p.name }), h('span', { class: 'muted', text: String(p.count) })));
+  }
+}
+
+async function groupEditor(group) {
+  let subs;
+  try { subs = await api('subscriptions'); } catch (e) { toast(e.message); return; }
+  const chosen = new Set(group ? group.subscriptions : []);
+  const name = h('input', { type: 'text', value: group ? group.name : '', placeholder: 'Group name' });
+  const filter = h('input', { type: 'text', placeholder: 'Find a channel', style: { marginTop: '10px' } });
+  const list = h('div', { style: { marginTop: '8px' } });
+  const count = h('div', { class: 'muted', style: { marginTop: '8px', fontSize: '12px' } });
+  const draw = () => {
+    const f = filter.value.trim().toLowerCase();
+    list.replaceChildren(...subs.filter((s) => !f || (s.name || '').toLowerCase().includes(f)).slice(0, 400).map((s) => {
+      const cb = h('input', { type: 'checkbox', checked: chosen.has(s.uid), onchange: () => { cb.checked ? chosen.add(s.uid) : chosen.delete(s.uid); count.textContent = `${chosen.size} channels in this group`; } });
+      return h('label', { class: 'pick' }, cb, s.avatar ? h('img', { class: 'round', src: s.avatar, loading: 'lazy', alt: '' }) : null, h('span', { class: 'n', text: s.name }));
+    }));
+    count.textContent = `${chosen.size} channels in this group`;
+  };
+  filter.addEventListener('input', draw);
+  draw();
+  const buttons = [];
+  if (group) buttons.push({ label: 'Delete group', cls: 'ghost', onclick: async (close) => {
+    if (!await confirmBox('Delete group', `Delete the group “${group.name}”? The channels stay subscribed.`, 'Delete', true)) return;
+    await post('feed/groups/delete', { uid: group.uid });
+    close(); await refreshNav(); go('#/subscriptions');
+  } });
+  buttons.push({ label: 'Cancel', cls: 'ghost' }, { label: 'Save', cls: 'primary', onclick: async (close) => {
+    if (!name.value.trim()) { name.focus(); return; }
+    try {
+      await post('feed/groups/save', { uid: group ? group.uid : null, name: name.value.trim(), subscriptions: [...chosen] });
+      close(); await refreshNav(); render();
+    } catch (e) { toast(e.message); }
+  } });
+  modal({ title: group ? 'Edit group' : 'New feed group', wide: true, body: [name, filter, count, list], buttons });
+}
+
+// ==================================================================== settings & navigation
+
+let S = {};
+let GROUPS = [];
+
+function applyTheme() { document.documentElement.dataset.theme = S.theme || 'black'; }
+
+async function setSetting(key, value) {
+  S[key] = value;
+  try { S = await post('settings', { [key]: value }); } catch (e) { toast(e.message); }
+  if (key === 'theme') applyTheme();
+}
+
+async function refreshNav() {
+  try { GROUPS = await api('feed/groups'); } catch { GROUPS = []; }
+  const nav = $('#nav');
+  const link = (href, ic, label, cls = '') => h('a', { href, class: cls, 'data-path': href }, ic ? icon(ic) : null, h('span', { text: label }));
+  nav.replaceChildren(
+    link('#/feed', 'feed', "What's New"),
+    ...GROUPS.map((g) => link('#/feed/' + g.uid, null, g.name, 'sub')),
+    link('#/trending', 'trending', 'Trending'),
+    link('#/subscriptions', 'subs', 'Subscriptions'),
+    link('#/playlists', 'playlist', 'Playlists'),
+    link('#/history', 'history', 'History'),
+    h('div', { class: 'sep' }),
+    link('#/settings', 'settings', 'Settings'));
+  markNav();
+}
+
+function markNav() {
+  const hash = location.hash || '#/feed';
+  const path = hash.split('?')[0];
+  for (const a of $$('#nav a')) {
+    const p = a.dataset.path;
+    a.classList.toggle('on', p === path || (p !== '#/feed' && path.startsWith(p + '/')) ||
+      (p === '#/playlists' && (path === '#/playlist' || path.startsWith('#/local'))));
+  }
+}
+
+// ==================================================================== player
+
+const P = {
+  player: null, ui: null, video: null, box: null, info: null, active: false,
+  audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0,
+};
+const Q = { items: [], index: -1, name: '' };
+const playedThisSession = new Set();
+
+function sameVideo(a, b) {
+  const id = (u) => (parseYouTube(u) || {}).id || u;
+  return id(a) === id(b);
+}
+
+async function ensurePlayer() {
+  if (P.player) return;
+  P.box = $('#player-box');
+  P.video = $('#video');
+  shaka.polyfill.installAll();
+  if (!shaka.Player.isBrowserSupported()) throw new Error('This system’s web engine cannot play adaptive video.');
+  P.player = new shaka.Player();
+  // false: do not open a media source until a video is loaded (WebKit waits on hidden players)
+  await P.player.attach(P.video, false);
+  P.ui = new shaka.ui.Overlay(P.player, $('#shaka-box'), P.video);
+  P.ui.configure({
+    controlPanelElements: ['play_pause', 'mute', 'volume', 'time_and_duration', 'spacer', 'chapter', 'captions', 'overflow_menu', 'fullscreen'],
+    overflowMenuButtons: ['quality', 'language', 'playback_rate', 'captions', 'chapter', 'picture_in_picture', 'loop', 'statistics'],
+    customContextMenu: false,
+    enableKeyboardPlaybackControls: false,
+    doubleClickForFullscreen: true,
+    seekBarColors: { base: 'rgba(255,255,255,0.25)', buffered: 'rgba(255,255,255,0.5)', played: '#e53935' },
+    playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3],
+  });
+  P.player.addEventListener('error', (e) => onPlayerError(e.detail));
+  const v = P.video;
+  v.volume = Math.max(0, Math.min(1, S.volume ?? 1));
+  v.addEventListener('playing', onPlaying);
+  v.addEventListener('pause', () => saveProgress());
+  v.addEventListener('timeupdate', onTime);
+  v.addEventListener('ended', onEnded);
+  let volTimer;
+  v.addEventListener('volumechange', () => { clearTimeout(volTimer); volTimer = setTimeout(() => setSetting('volume', v.volume), 800); });
+  v.addEventListener('ratechange', () => { if (v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); });
+}
+
+function playerMsg(content) {
+  const box = $('#shaka-box');
+  $$('.player-msg', box).forEach((x) => x.remove());
+  if (content) box.append(h('div', { class: 'player-msg' }, content));
+}
+
+function configurePlayer() {
+  const fixed = S.quality !== 'auto';
+  const maxH = parseInt(S.quality, 10) || 1080;
+  P.player.configure({
+    // A fixed default resolution (as in NewPipe): start straight at the best picture up to it.
+    abr: { enabled: true, defaultBandwidthEstimate: fixed ? 1e9 : 4e6, restrictions: { maxHeight: fixed ? maxH : Infinity } },
+    preferredVideoCodecs: S.codec === 'avc1' ? ['avc1'] : S.codec === 'vp9' ? ['vp09', 'vp9'] : [],
+    streaming: {
+      bufferingGoal: 60, rebufferingGoal: 2, bufferBehind: 30,
+      retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000 },
+    },
+    manifest: { retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 2, timeout: 40000 } },
+  });
+}
+
+function sourceFor(info, audioOnly) {
+  const pl = info.player;
+  const abs = (u) => new URL(u, location.href).href;
+  if (pl.live) {
+    if (pl.hls) return [abs(pl.hls), 'application/x-mpegurl'];
+    if (pl.dashLive) return [abs(pl.dashLive), 'application/dash+xml'];
+  }
+  if (audioOnly && pl.dashAudio) return [abs(pl.dashAudio), 'application/dash+xml'];
+  if (pl.dash) return [abs(pl.dash), 'application/dash+xml'];
+  if (pl.hls) return [abs(pl.hls), 'application/x-mpegurl'];
+  if (pl.progressive.length) return [abs(pl.progressive[pl.progressive.length - 1].url), 'video/mp4'];
+  return [null, null];
+}
+
+function resumePoint(info) {
+  if (!S.resumePlayback || !info.progressMs || isLive(info)) return 0;
+  const it = { duration: info.duration, progressMs: info.progressMs };
+  return isFinished(it) ? 0 : info.progressMs / 1000;
+}
+
+async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly } = {}) {
+  await ensurePlayer();
+  const seq = ++P.loadSeq;
+  if (P.info && !sameVideo(P.info.url, info.url)) saveProgress();
+  P.info = info;
+  P.active = true;
+  P.viewed = false;
+  P.retried = false;
+  P.audioOnly = audioOnly && !!info.player.dashAudio;
+  playedThisSession.add(info.url);
+  P.box.hidden = false;
+  P.box.classList.toggle('audio-only', P.audioOnly);
+  $('#shaka-box').style.backgroundImage = P.audioOnly && info.thumbnail ? `url("${info.thumbnail}")` : '';
+  P.video.poster = info.thumbnail || '';
+  $('#mini-title').textContent = info.title;
+  configurePlayer();
+  const [src, mime] = sourceFor(info, P.audioOnly);
+  if (!src) { playerMsg(h('div', { text: 'This video has nothing this app can play.' })); return; }
+  playerMsg(h('div', { class: 'spinner' }));
+  try {
+    await P.player.load(src, startAt > 1 ? startAt : null, mime);
+  } catch (e) {
+    if (seq !== P.loadSeq || (e && e.code === 7000)) return; // replaced by a newer load
+    onPlayerError(e);
+    return;
+  }
+  if (seq !== P.loadSeq) return;
+  playerMsg(null);
+  applyQuality(info);
+  P.video.playbackRate = S.speed || 1;
+  addTracks(info, seq);
+  setMediaSession(info);
+  P.video.play().catch(() => { /* waits for a click */ });
+  updateQueueHighlight();
+}
+
+// Lock the picture at the default resolution (or let it adapt when the setting is Auto).
+function applyQuality(info) {
+  if (S.quality === 'auto' || P.audioOnly || info.player.live) return;
+  const maxH = parseInt(S.quality, 10) || 1080;
+  const all = P.player.getVariantTracks();
+  const active = all.find((t) => t.active);
+  let pool = all.filter((t) => t.height && t.height <= maxH);
+  if (!pool.length) pool = all.filter((t) => t.height).sort((a, b) => a.height - b.height).slice(0, 1);
+  if (!pool.length) return;
+  if (active) { const same = pool.filter((t) => t.audioId === active.audioId); if (same.length) pool = same; }
+  const top = Math.max(...pool.map((t) => t.height));
+  pool = pool.filter((t) => t.height === top);
+  // Format order: the one chosen in Settings, else H.264 (light on power) up to 1080p,
+  // then VP9, and AV1 last (it often has no decoder without hardware support).
+  const rank = (t) => {
+    const c = t.videoCodec || '';
+    if (S.codec === 'avc1' && /^avc1/.test(c)) return 0;
+    if (S.codec === 'vp9' && /^vp0?9/.test(c)) return 0;
+    if (/^avc1/.test(c)) return top <= 1080 ? 1 : 2;
+    if (/^vp0?9/.test(c)) return top <= 1080 ? 2 : 1;
+    return 3;
+  };
+  pool.sort((a, b) => rank(a) - rank(b) || b.bandwidth - a.bandwidth);
+  P.player.configure({ abr: { enabled: false } });
+  if (!pool[0].active) P.player.selectVariantTrack(pool[0], true);
+}
+
+async function addTracks(info, seq) {
+  const abs = (u) => new URL(u, location.href).href;
+  try {
+    for (const s of info.subtitles) {
+      if (seq !== P.loadSeq) return;
+      await P.player.addTextTrackAsync(abs(`api/subtitle.vtt?url=${enc(info.url)}&i=${s.index}`), s.lang, 'subtitles',
+        'text/vtt', '', s.name + (s.auto ? ' (auto-generated)' : ''));
+    }
+    if (info.player.chapters && seq === P.loadSeq) await P.player.addChaptersTrack(abs(info.player.chapters), 'en', 'text/vtt');
+    if (S.captions && seq === P.loadSeq) {
+      const t = P.player.getTextTracks().find((x) => (x.language || '').toLowerCase().startsWith(S.captions.toLowerCase()));
+      if (t) { P.player.selectTextTrack(t); P.player.setTextTrackVisibility(true); }
+    }
+  } catch (e) {
+    console.warn('captions/chapters', e);
+  }
+}
+
+async function onPlayerError(err) {
+  if (!err || err.code === 7000) return;
+  console.warn('player error', err);
+  const status = err.data && err.data[1];
+  // Stream addresses expire after a few hours: fetch fresh ones once and carry on.
+  if (P.info && !P.retried && (err.code === 1001 || err.code === 1002 || err.code === 1003)) {
+    P.retried = true;
+    const at = P.video.currentTime;
+    try {
+      const fresh = await api('stream', { url: P.info.url, fresh: 1 });
+      P.info.player = fresh.player;
+      const [src, mime] = sourceFor(P.info, P.audioOnly);
+      await P.player.load(src, at > 1 ? at : null, mime);
+      playerMsg(null);
+      P.video.play().catch(() => {});
+      return;
+    } catch (e2) { console.warn('retry failed', e2); }
+  }
+  const msg = err.code === 1001 ? `YouTube refused the video data (HTTP ${status || 'error'}).`
+    : err.code === 4032 || err.code === 3016 ? 'This video’s format cannot be played on this system.'
+      : (err.message || `Playback failed (code ${err.code}).`);
+  playerMsg([h('div', { text: msg }),
+    h('div', { style: { display: 'flex', gap: '8px' } },
+      h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); } }, 'Try again'),
+      !P.audioOnly && P.info && P.info.player.dashAudio ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
+}
+
+function onPlaying() {
+  playerMsg(null);
+  if (P.info && !P.viewed) {
+    P.viewed = true;
+    post('history/viewed', { url: P.info.url, item: P.info.item }).catch(() => {});
+  }
+}
+
+function onTime() {
+  if (!P.info || P.video.paused) return;
+  const now = Date.now();
+  if (now - P.lastSave > 10000) { P.lastSave = now; saveProgress(); }
+}
+
+function saveProgress(ms) {
+  if (!P.info || !P.viewed || P.info.player.live) return;
+  const value = ms ?? Math.floor(P.video.currentTime * 1000);
+  if (!(value > 0)) return;
+  post('history/progress', { url: P.info.url, item: P.info.item, ms: value }).catch(() => {});
+}
+
+function onEnded() {
+  if (P.info && P.info.duration > 0) saveProgress(P.info.duration * 1000);
+  playNext(true);
+}
+
+function seekTo(sec) {
+  if (!P.active || !P.video) return;
+  P.video.currentTime = sec;
+  P.video.play().catch(() => {});
+  if ($('#player-slot')) $('#main').scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function setMediaSession(info) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: info.title, artist: info.uploader, album: 'NewPipe',
+      artwork: info.thumbnail ? [{ src: info.thumbnail, sizes: '1280x720', type: 'image/jpeg' }] : [],
+    });
+    const ms = navigator.mediaSession;
+    ms.setActionHandler('play', () => P.video.play());
+    ms.setActionHandler('pause', () => P.video.pause());
+    ms.setActionHandler('nexttrack', () => playNext(false));
+    ms.setActionHandler('previoustrack', () => playPrevious());
+    ms.setActionHandler('seekbackward', () => { P.video.currentTime -= 10; });
+    ms.setActionHandler('seekforward', () => { P.video.currentTime += 10; });
+  } catch { /* not supported here */ }
+}
+
+function dockPlayer(slot) {
+  if (!P.box) P.box = $('#player-box');
+  P.box.classList.remove('mini');
+  slot.append(P.box);
+  P.box.hidden = false;
+}
+
+function undockPlayer() {
+  if (!P.box) return;
+  if (!P.active) { P.box.hidden = true; if (P.box.parentElement !== document.body) document.body.append(P.box); return; }
+  if (P.box.parentElement !== document.body) document.body.append(P.box);
+  P.box.classList.add('mini');
+  P.box.hidden = false;
+}
+
+async function closePlayer() {
+  saveProgress();
+  P.active = false;
+  P.info = null;
+  P.loadSeq++;
+  if (P.player) { try { await P.player.unload(); } catch { /* already empty */ } }
+  if (P.box) { P.box.hidden = true; P.box.classList.remove('mini'); }
+  Q.items = []; Q.index = -1; Q.name = '';
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+}
+
+// ---------------------------------------------------------------- queue
+
+function setQueue(items, current, name = '') {
+  Q.items = items.slice();
+  Q.index = current ? Q.items.indexOf(current) : 0;
+  Q.name = name;
+}
+
+function syncQueue(url) {
+  if (Q.index >= 0 && Q.items[Q.index] && sameVideo(Q.items[Q.index].url, url)) return;
+  const i = Q.items.findIndex((x) => sameVideo(x.url, url));
+  if (i >= 0) Q.index = i;
+  else { Q.items = []; Q.index = -1; Q.name = ''; }
+}
+
+function enqueue(item, next) {
+  if (!P.active || !P.info) { playInBackground(item, false); return; }
+  if (Q.index < 0) { Q.items = [P.info.item]; Q.index = 0; }
+  const at = next ? Q.index + 1 : Q.items.length;
+  Q.items.splice(at, 0, item);
+  toast(next ? 'Plays next' : 'Added to the queue');
+  drawQueueBox();
+}
+
+function nextItem() {
+  if (Q.index >= 0 && Q.index + 1 < Q.items.length) return { item: Q.items[Q.index + 1], fromQueue: true };
+  if (S.autoplay && P.info) {
+    const rel = P.info.related.find((r) => r.type === 'stream' && !isLive(r) && !playedThisSession.has(r.url));
+    if (rel) return { item: rel, fromQueue: false };
+  }
+  return null;
+}
+
+async function playNext(auto) {
+  const n = nextItem();
+  if (!n) { if (!auto) toast('Nothing up next'); return; }
+  if (n.fromQueue) Q.index++;
+  else { Q.items = []; Q.index = -1; Q.name = ''; }
+  if (location.hash.startsWith('#/watch')) go(watchHref(n.item.url));
+  else await playInBackground(n.item, P.audioOnly, true);
+}
+
+function playPrevious() {
+  if (P.video && P.video.currentTime > 5) { P.video.currentTime = 0; return; }
+  if (Q.index > 0) {
+    Q.index--;
+    const it = Q.items[Q.index];
+    if (location.hash.startsWith('#/watch')) go(watchHref(it.url));
+    else playInBackground(it, P.audioOnly, true);
+  }
+}
+
+// Play without leaving the current page (the small player in the corner).
+let nextAudioOnly = null;
+async function playInBackground(item, audioOnly, keepQueue) {
+  if (location.hash.startsWith('#/watch')) {
+    // on a video page: just switch to that video (as audio when asked)
+    if (!keepQueue) { Q.items = []; Q.index = -1; Q.name = ''; }
+    nextAudioOnly = audioOnly;
+    go(watchHref(item.url));
+    return;
+  }
+  if (!keepQueue) { Q.items = [item]; Q.index = 0; Q.name = ''; }
+  try {
+    await ensurePlayer();
+    undockPlayer();
+    P.active = true;
+    P.box.hidden = false;
+    P.box.classList.add('mini');
+    $('#mini-title').textContent = item.title || 'Loading…';
+    playerMsg(h('div', { class: 'spinner' }));
+    const info = await api('stream', { url: item.url });
+    await startPlayback(info, { startAt: resumePoint(info), audioOnly });
+  } catch (e) {
+    toast(e.message);
+    playerMsg(h('div', { text: e.message }));
+  }
+}
+
+// ==================================================================== views
+
+const routes = [
+  [/^#\/feed(?:\/(\d+))?$/, (c, m) => viewFeed(c, m[1] ? +m[1] : null)],
+  [/^#\/trending(?:\/([\w-]+))?$/, (c, m) => viewTrending(c, m[1])],
+  [/^#\/subscriptions$/, (c) => viewSubscriptions(c)],
+  [/^#\/playlists$/, (c) => viewPlaylists(c)],
+  [/^#\/local\/(\d+)$/, (c, m) => viewLocalPlaylist(c, +m[1])],
+  [/^#\/history(?:\/(search))?$/, (c, m) => viewHistory(c, m[1])],
+  [/^#\/settings$/, (c) => viewSettings(c)],
+  [/^#\/search$/, (c, m, q) => viewSearch(c, q.get('q') || '', q.get('f') || 'all')],
+  [/^#\/watch$/, (c, m, q) => viewWatch(c, q.get('url'), q.get('t'))],
+  [/^#\/channel$/, (c, m, q) => viewChannel(c, q.get('url'), q.get('tab'))],
+  [/^#\/playlist$/, (c, m, q) => viewRemotePlaylist(c, q.get('url'))],
+];
+
+let renderSeq = 0;
+const scrollMemory = new Map();
+let currentHash = null;
+
+async function render() {
+  const seq = ++renderSeq;
+  closeMenu();
+  hideSuggest();
+  if (currentHash) scrollMemory.set(currentHash, $('#main').scrollTop);
+  const hash = location.hash && location.hash !== '#' && location.hash !== '#/' ? location.hash : '#/feed';
+  currentHash = hash;
+  const [path, qs] = hash.split('?');
+  const q = new URLSearchParams(qs || '');
+  if (path !== '#/watch') undockPlayer();
+  else if (P.box && P.box.parentElement !== document.body) document.body.append(P.box); // keep playing while the page is rebuilt
+  const view = $('#view');
+  view.replaceChildren();
+  $('#main').scrollTop = 0;
+  markNav();
+  document.title = 'NewPipe';
+  if (path !== '#/search') $('#search-input').value = '';
+  const ctx = { view, alive: () => seq === renderSeq, rerender: () => { if (seq === renderSeq) render(); } };
+  const route = routes.find(([re]) => re.test(path));
+  if (!route) { view.append(errorCard({ message: 'That page does not exist.', status: 404 })); return; }
+  view.append(spinner());
+  try {
+    await route[1](ctx, path.match(route[0]), q);
+  } catch (e) {
+    if (!ctx.alive()) return;
+    console.error(e);
+    $$('.loading', view).forEach((x) => x.remove());
+    view.append(errorCard(e, ctx.rerender));
+  }
+  if (ctx.alive()) {
+    $$(':scope > .loading', view).forEach((x) => x.remove());
+    const y = scrollMemory.get(hash);
+    if (y && navType === 'pop') $('#main').scrollTop = y;
+  }
+  navType = 'push';
+}
+let navType = 'push';
+window.addEventListener('popstate', () => { navType = 'pop'; });
+window.addEventListener('hashchange', render);
+
+function mount(ctx, ...els) {
+  if (!ctx.alive()) return false;
+  $$(':scope > .loading', ctx.view).forEach((x) => x.remove());
+  ctx.view.append(...els.flat().filter((x) => x != null && x !== false));
+  return true;
+}
+
+// ---------------------------------------------------------------- What's New
+
+async function viewFeed(ctx, groupId) {
+  const group = GROUPS.find((g) => g.uid === groupId);
+  const hide = !!S.feedHideWatched;
+  const data = await api('feed', { group: groupId, limit: 60, offset: 0, hideWatched: hide ? 1 : 0 });
+  const st = data.status;
+  const items = data.items;
+  const head = h('div', { class: 'page-head' },
+    h('h1', { text: group ? group.name : "What's New" }),
+    h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: hide, onchange: (e) => { setSetting('feedHideWatched', e.target.checked).then(ctx.rerender); } }), 'Hide watched'),
+    h('button', { class: 'btn', onclick: () => refreshFeed(groupId) }, icon('refresh', 'i sm'), st.running ? `Updating ${st.done}/${st.total}…` : 'Refresh'));
+  const chips = h('div', { class: 'chips' },
+    h('a', { class: 'chip' + (groupId == null ? ' on' : ''), href: '#/feed' }, 'All'),
+    GROUPS.map((g) => h('a', { class: 'chip' + (g.uid === groupId ? ' on' : ''), href: '#/feed/' + g.uid }, g.name)));
+  const when = st.lastUpdated ? `Updated ${fmtAgo(st.lastUpdated)}` : 'Not updated yet';
+  const status = h('div', { class: 'muted', style: { margin: '-6px 0 16px', fontSize: '13px' } },
+    when, st.failed ? ` · ${st.failed} channel${st.failed === 1 ? '' : 's'} could not be read` : '');
+  if (!items.length) {
+    const subs = await api('subscriptions');
+    if (!ctx.alive()) return;
+    const empty = subs.length
+      ? h('div', { class: 'empty' }, hide ? 'Nothing unwatched here.' : 'No new videos yet.', h('br'),
+        h('button', { class: 'btn', onclick: () => refreshFeed(groupId) }, icon('refresh', 'i sm'), 'Check for new videos'))
+      : h('div', { class: 'empty' }, 'No subscriptions yet.', h('br'),
+        'Bring over everything from NewPipe on your phone (Settings → Backup and restore → Export database), or search for channels and subscribe.', h('br'),
+        h('a', { class: 'btn red', href: '#/settings' }, icon('upload', 'i sm'), 'Import a NewPipe backup'));
+    mount(ctx, head, GROUPS.length ? chips : null, status, empty);
+    return;
+  }
+  const grid = h('div', { class: 'grid' });
+  const all = items.slice();
+  const ctxItem = { list: all, queueName: group ? group.name : "What's New" };
+  for (const it of items) grid.append(streamCard(it, ctxItem));
+  if (!mount(ctx, head, GROUPS.length ? chips : null, status, grid)) return;
+  pager(grid, grid, items.length === 60 ? 60 : null, async (offset) => {
+    const r = await api('feed', { group: groupId, limit: 60, offset, hideWatched: hide ? 1 : 0 });
+    all.push(...r.items);
+    return { items: r.items, next: r.items.length === 60 ? offset + 60 : null };
+  }, (it) => streamCard(it, ctxItem));
+}
+
+let feedPoll = null;
+async function refreshFeed(groupId) {
+  try {
+    await post('feed/refresh', { group: groupId == null ? '' : String(groupId) });
+    toast('Checking your channels for new videos…');
+    watchFeed();
+  } catch (e) { toast(e.message); }
+}
+
+function watchFeed() {
+  if (feedPoll) return;
+  const el = $('#feed-progress');
+  const tick = async () => {
+    let st;
+    try { st = await api('feed/status'); } catch { st = { running: false }; }
+    if (st.running) {
+      el.hidden = false;
+      el.textContent = st.total ? `Updating feed ${st.done}/${st.total}` : 'Updating feed…';
+      feedPoll = setTimeout(tick, 1000);
+    } else {
+      el.hidden = true;
+      feedPoll = null;
+      if (location.hash.startsWith('#/feed') || location.hash === '' || location.hash === '#/') render();
+    }
+  };
+  tick();
+}
+
+// ---------------------------------------------------------------- Trending
+
+// YouTube retired its general Trending page in 2025; the topic pages still work.
+const KIOSK_NAMES = {
+  trending_podcasts_episodes: 'Podcasts', live: 'Live', trending_gaming: 'Gaming',
+  trending_music: 'Music', trending_movies_and_shows: 'Movies & shows',
+};
+
+async function viewTrending(ctx, id) {
+  const order = Object.keys(KIOSK_NAMES);
+  const kiosks = (await api('kiosks')).filter((k) => KIOSK_NAMES[k.id]);
+  kiosks.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  if (!kiosks.length) { mount(ctx, h('div', { class: 'empty', text: 'YouTube offers no trending lists right now.' })); return; }
+  const chosen = id || kiosks[0].id;
+  const chips = h('div', { class: 'chips' }, kiosks.map((k) =>
+    h('a', { class: 'chip' + (k.id === chosen ? ' on' : ''), href: '#/trending/' + k.id }, KIOSK_NAMES[k.id] || k.id)));
+  mount(ctx, h('div', { class: 'page-head' }, h('h1', { text: 'Trending' })), chips, spinner());
+  let data;
+  try { data = await api('kiosk', { id: chosen }); } catch (e) {
+    if (!ctx.alive()) return;
+    $$('.loading', ctx.view).forEach((x) => x.remove());
+    ctx.view.append(errorCard(e, ctx.rerender));
+    return;
+  }
+  if (!ctx.alive()) return;
+  $$('.loading', ctx.view).forEach((x) => x.remove());
+  const grid = h('div', { class: 'grid' });
+  const list = data.items.slice();
+  for (const it of data.items) grid.append(anyItem(it, { grid: true, list, queueName: KIOSK_NAMES[chosen] }));
+  ctx.view.append(data.items.length ? grid : h('div', { class: 'empty', text: 'YouTube shows nothing in this list right now. Try another one.' }));
+  pager(grid, grid, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }),
+    (it) => anyItem(it, { grid: true, list }));
+}
+
+// ---------------------------------------------------------------- Subscriptions
+
+async function viewSubscriptions(ctx) {
+  const subs = await api('subscriptions');
+  const filter = h('input', { class: 'filter', type: 'search', placeholder: `Filter ${subs.length} channels` });
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'Subscriptions' }), filter,
+    h('button', { class: 'btn', onclick: () => groupEditor(null) }, icon('add', 'i sm'), 'New feed group'));
+  const groups = h('div', { class: 'chips' }, GROUPS.map((g) =>
+    h('button', { class: 'chip', title: 'Edit group', onclick: () => groupEditor(g) }, icon('group', 'i sm'), ' ', g.name, ` (${g.subscriptions.length})`)));
+  const tiles = h('div', { class: 'tiles' });
+  const draw = () => {
+    const f = filter.value.trim().toLowerCase();
+    tiles.replaceChildren(...subs.filter((s) => !f || (s.name || '').toLowerCase().includes(f)).map((s) => {
+      const href = channelHref(s.url);
+      return h('div', { class: 'tile card' },
+        h('a', { href }, s.avatar ? h('img', { src: s.avatar, loading: 'lazy', alt: '' }) : h('img', { alt: '' })),
+        h('a', { href, class: 'name', text: s.name }),
+        s.subscriberCount > 0 ? h('div', { class: 'meta', text: fmtSubs(s.subscriberCount) }) : null,
+        h('button', { class: 'icon-btn more', style: { top: '0', right: '0' }, title: 'More', onclick: (e) => openMenu(e.currentTarget, [
+          { icon: 'group', label: 'Add to a feed group…', run: () => pickGroupFor(s) },
+          { icon: 'openNew', label: 'Open in web browser', run: () => openExternal(s.url) },
+          'sep',
+          { icon: 'close', label: 'Unsubscribe', run: async () => {
+            if (!await confirmBox('Unsubscribe', `Unsubscribe from ${s.name}?`, 'Unsubscribe', true)) return;
+            await post('unsubscribe', { url: s.url });
+            subs.splice(subs.indexOf(s), 1);
+            draw();
+            toast(`Unsubscribed from ${s.name}`);
+          } },
+        ]) }, icon('more')));
+    }));
+  };
+  filter.addEventListener('input', draw);
+  draw();
+  if (!subs.length) {
+    mount(ctx, head, h('div', { class: 'empty' }, 'You have no subscriptions yet.', h('br'),
+      h('a', { class: 'btn red', href: '#/settings' }, icon('upload', 'i sm'), 'Import a NewPipe backup')));
+    return;
+  }
+  mount(ctx, head, GROUPS.length ? groups : null, tiles);
+}
+
+async function pickGroupFor(sub) {
+  if (!GROUPS.length) { groupEditor({ name: '', subscriptions: [sub.uid], uid: null }); return; }
+  const list = h('div');
+  const m = modal({ title: `Add ${sub.name} to a group`, body: list, buttons: [
+    { label: 'New group', cls: 'ghost', onclick: (close) => { close(); groupEditor({ name: '', subscriptions: [sub.uid], uid: null }); } },
+    { label: 'Close', cls: 'primary' }] });
+  for (const g of GROUPS) {
+    const has = g.subscriptions.includes(sub.uid);
+    list.append(h('div', { class: 'pick', onclick: async () => {
+      const ids = has ? g.subscriptions.filter((x) => x !== sub.uid) : [...g.subscriptions, sub.uid];
+      await post('feed/groups/save', { uid: g.uid, name: g.name, subscriptions: ids });
+      await refreshNav();
+      toast(has ? `Removed from ${g.name}` : `Added to ${g.name}`);
+      m.close();
+    } }, icon(has ? 'check' : 'group', 'i sm'), h('span', { class: 'n', text: g.name })));
+  }
+}
+
+// ---------------------------------------------------------------- Playlists
+
+async function viewPlaylists(ctx) {
+  const data = await api('playlists');
+  const local = h('div', { class: 'grid' }, data.local.map((p) => playlistCard(p, '#/local/' + p.uid, () => [
+    { icon: 'edit', label: 'Rename', run: async () => { const n = await promptBox('Rename playlist', p.name); if (n) { await post('playlists/rename', { uid: p.uid, name: n }); ctx.rerender(); } } },
+    { icon: 'delete', label: 'Delete', run: async () => { if (await confirmBox('Delete playlist', `Delete “${p.name}”?`, 'Delete', true)) { await post('playlists/delete', { uid: p.uid }); ctx.rerender(); } } },
+  ])));
+  const remote = h('div', { class: 'grid' }, data.remote.map((p) => playlistCard({ name: p.name, thumbnail: p.thumbnail_url, count: p.stream_count, uploader: p.uploader },
+    playlistHref(p.url), () => [
+      { icon: 'openNew', label: 'Open in web browser', run: () => openExternal(p.url) },
+      { icon: 'bookmarkOff', label: 'Remove from saved', run: async () => { await post('unbookmark', { url: p.url }); ctx.rerender(); } },
+    ])));
+  mount(ctx,
+    h('div', { class: 'section-title' }, h('h1', { text: 'Your playlists', style: { fontSize: '22px' } }),
+      h('button', { class: 'btn', onclick: async () => { const n = await promptBox('New playlist', '', 'Create'); if (n) { await post('playlists/create', { name: n }); ctx.rerender(); } } }, icon('add', 'i sm'), 'New playlist')),
+    data.local.length ? local : h('div', { class: 'muted', text: 'No playlists yet. Use “Add to playlist” on any video.' }),
+    h('div', { class: 'section-title' }, h('h2', { text: 'Saved playlists' })),
+    data.remote.length ? remote : h('div', { class: 'muted', text: 'Playlists you bookmark on YouTube pages show up here.' }));
+}
+
+function playlistActions(items, name) {
+  const streams = items.filter((x) => x.type === 'stream');
+  return [
+    h('button', { class: 'btn primary', disabled: !streams.length, onclick: () => playFromList(streams, 0, name) }, icon('play', 'i sm'), 'Play all'),
+    h('button', { class: 'btn', disabled: !streams.length, onclick: () => { const s = shuffle(streams.slice()); playFromList(s, 0, name); } }, icon('shuffle', 'i sm'), 'Shuffle'),
+    h('button', { class: 'btn', disabled: !streams.length, onclick: () => { Q.items = streams.slice(); Q.index = 0; Q.name = name; playInBackground(streams[0], true, true); } }, icon('headphones', 'i sm'), 'Background'),
+  ];
+}
+
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+async function viewLocalPlaylist(ctx, uid) {
+  const data = await api('local-playlist', { uid });
+  let items = data.items;
+  const totalSec = items.reduce((a, b) => a + Math.max(0, b.duration || 0), 0);
+  const rows = h('div', { class: 'rows' });
+  const saveOrder = async () => {
+    try { await post('playlists/order', { uid, streams: items.map((x) => x.uid) }); } catch (e) { toast(e.message); }
+  };
+  let dragFrom = -1;
+  const draw = () => {
+    rows.replaceChildren(...items.map((it, i) => {
+      const r = streamRow(it, {
+        list: items, queueName: data.name,
+        lead: [h('span', { class: 'handle', title: 'Drag to reorder' }, icon('drag', 'i sm')), h('span', { class: 'idx', text: String(i + 1) })],
+        extra: () => [{ icon: 'delete', label: 'Remove from this playlist', run: async () => { items.splice(i, 1); draw(); await saveOrder(); } },
+          { icon: 'bookmark', label: 'Use as playlist picture', run: () => toast('The first video is used as the picture.') }],
+      });
+      r.draggable = true;
+      r.addEventListener('dragstart', (e) => { dragFrom = i; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); });
+      r.addEventListener('dragend', () => { r.classList.remove('dragging'); $$('.drop-above', rows).forEach((x) => x.classList.remove('drop-above')); });
+      r.addEventListener('dragover', (e) => { e.preventDefault(); $$('.drop-above', rows).forEach((x) => x.classList.remove('drop-above')); r.classList.add('drop-above'); });
+      r.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        if (dragFrom < 0 || dragFrom === i) return;
+        const [moved] = items.splice(dragFrom, 1);
+        items.splice(dragFrom < i ? i - 1 : i, 0, moved);
+        dragFrom = -1;
+        draw();
+        await saveOrder();
+      });
+      return r;
+    }));
+  };
+  draw();
+  const head = h('div', { class: 'pl-head' },
+    playlistThumb(items[0] && items[0].thumbnail, items.length),
+    h('div', {},
+      h('h1', { text: data.name }),
+      h('div', { class: 'muted', text: `${items.length} video${items.length === 1 ? '' : 's'}` + (totalSec ? ` · ${fmtDuration(totalSec)}` : '') }),
+      h('div', { class: 'actions' }, playlistActions(items, data.name),
+        h('button', { class: 'btn ghost', onclick: async () => { const n = await promptBox('Rename playlist', data.name); if (n) { await post('playlists/rename', { uid, name: n }); ctx.rerender(); } } }, icon('edit', 'i sm'), 'Rename'),
+        h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Delete playlist', `Delete “${data.name}”?`, 'Delete', true)) { await post('playlists/delete', { uid }); go('#/playlists'); } } }, icon('delete', 'i sm'), 'Delete'))));
+  mount(ctx, head, items.length ? rows : h('div', { class: 'empty', text: 'This playlist is empty.' }));
+}
+
+async function viewRemotePlaylist(ctx, url) {
+  const data = await api('playlist', { url });
+  const list = data.items.slice();
+  const rows = h('div', { class: 'rows' });
+  const rowCtx = { list, queueName: data.name };
+  for (const it of list) rows.append(streamRow(it, rowCtx));
+  let saved = data.bookmarked;
+  const bm = h('button', { class: 'btn ghost', onclick: async () => {
+    if (saved) await post('unbookmark', { url: data.url });
+    else await post('bookmark', { url: data.url, name: data.name, thumbnail: data.thumbnail, uploader: data.uploader, streamCount: data.streamCount });
+    saved = !saved;
+    bm.replaceChildren(icon(saved ? 'bookmark' : 'bookmarkOff', 'i sm'), saved ? 'Saved' : 'Save');
+    toast(saved ? 'Saved to your playlists' : 'Removed from saved playlists');
+  } }, icon(saved ? 'bookmark' : 'bookmarkOff', 'i sm'), saved ? 'Saved' : 'Save');
+  const head = h('div', { class: 'pl-head' },
+    playlistThumb(data.thumbnail, data.streamCount),
+    h('div', {},
+      h('h1', { text: data.name }),
+      h('div', { class: 'meta' }, uploaderLink(data), data.streamCount >= 0 ? ` · ${fmtCount(data.streamCount, 'video', 'videos')}` : ''),
+      data.description ? h('div', { class: 'muted', style: { marginTop: '8px', maxWidth: '760px' }, text: data.description.replace(/<[^>]+>/g, ' ').slice(0, 300) }) : null,
+      h('div', { class: 'actions' }, playlistActions(list, data.name), bm,
+        h('button', { class: 'btn ghost', onclick: () => openExternal(data.url) }, icon('openNew', 'i sm'), 'Browser'))));
+  if (!mount(ctx, head, rows)) return;
+  pager(rows, rows, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }), (it) => streamRow(it, rowCtx));
+}
+
+// ---------------------------------------------------------------- History
+
+async function viewHistory(ctx, tab) {
+  const tabs = h('div', { class: 'tabs' },
+    h('a', { class: 'tab' + (!tab ? ' on' : ''), href: '#/history' }, 'Watch history'),
+    h('a', { class: 'tab' + (tab ? ' on' : ''), href: '#/history/search' }, 'Search history'));
+  if (tab === 'search') {
+    const list = await api('search-history', { limit: 300 });
+    const box = h('div', { class: 'rows', style: { gap: '2px' } }, list.map((s) => h('div', { class: 'pick' },
+      icon('history', 'i sm'), h('a', { class: 'n', href: searchHref(s), text: s }),
+      h('button', { class: 'icon-btn', title: 'Remove', onclick: async (e) => { await post('search-history/delete', { search: s }); e.currentTarget.closest('.pick').remove(); } }, icon('close', 'i sm')))));
+    mount(ctx, h('div', { class: 'page-head' }, h('h1', { text: 'History' }),
+      h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Clear search history', 'Remove every saved search?', 'Clear', true)) { await post('search-history/delete', { all: true }); ctx.rerender(); } } }, icon('delete', 'i sm'), 'Clear search history')),
+    tabs, list.length ? box : h('div', { class: 'empty', text: 'No searches saved.' }));
+    return;
+  }
+  const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Search your watch history' });
+  const body = h('div');
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'History' }), filter,
+    h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Clear watch history', 'Remove every watched video and saved position? This cannot be undone.', 'Clear', true)) { await post('history/delete', { all: true }); ctx.rerender(); } } }, icon('delete', 'i sm'), 'Clear watch history'));
+  if (!mount(ctx, head, tabs, body)) return;
+  let lastDay = null;
+  const all = [];
+  const rowFor = (it) => {
+    const els = [];
+    const day = fmtDay(it.accessDate);
+    if (day !== lastDay) { lastDay = day; els.push(h('div', { class: 'day', text: day })); }
+    all.push(it);
+    const r = streamRow(it, { list: all, queueName: 'History', extra: () => [{ icon: 'delete', label: 'Remove from history', run: async () => { await post('history/delete', { uid: it.uid }); r.remove(); } }] });
+    if (it.repeatCount > 1) $('.meta', $('.text', r)).append(` · watched ${it.repeatCount} times`);
+    els.push(r);
+    return els;
+  };
+  const load = async (q) => {
+    body.replaceChildren(spinner());
+    lastDay = null;
+    all.length = 0;
+    const r = await api('history', { limit: 60, offset: 0, q });
+    const rows = h('div', { class: 'rows' });
+    for (const it of r.items) rows.append(...rowFor(it));
+    body.replaceChildren(r.items.length ? rows : h('div', { class: 'empty', text: q ? 'Nothing matches.' : 'Videos you watch show up here.' }));
+    const wrap = { append: (els) => rows.append(...els) };
+    pager({ append: (x) => wrap.append(x) }, rows, r.items.length === 60 ? 60 : null, async (offset) => {
+      const more = await api('history', { limit: 60, offset, q });
+      return { items: more.items, next: more.items.length === 60 ? offset + 60 : null };
+    }, (it) => rowFor(it));
+  };
+  let t;
+  filter.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => load(filter.value.trim()), 250); });
+  await load('');
+}
+
+// ---------------------------------------------------------------- Search
+
+async function viewSearch(ctx, q, f) {
+  $('#search-input').value = q;
+  if (!q) { mount(ctx, h('div', { class: 'empty', text: 'Type something to search for.' })); return; }
+  const filters = [['all', 'All'], ['videos', 'Videos'], ['channels', 'Channels'], ['playlists', 'Playlists'], ['music_songs', 'Songs'], ['music_videos', 'Music videos'], ['music_albums', 'Albums']];
+  const chips = h('div', { class: 'chips' }, filters.map(([k, l]) => h('a', { class: 'chip' + (k === f ? ' on' : ''), href: searchHref(q, k) }, l)));
+  const data = await api('search', { q, filter: f });
+  const list = data.items.slice();
+  const rows = h('div', { class: 'rows' });
+  const ctxItem = { list, queueName: 'Search' };
+  for (const it of list) { const el = anyItem(it, ctxItem); if (el) rows.append(el); }
+  const note = data.suggestion ? h('div', { class: 'muted', style: { marginBottom: '14px' } },
+    data.corrected ? 'Showing results for ' : 'Did you mean ', h('a', { href: searchHref(data.suggestion, f), style: { color: '#3ea6ff', fontWeight: 600 } }, data.suggestion), '?') : null;
+  if (!mount(ctx, chips, note, list.length ? rows : h('div', { class: 'empty', text: 'No results.' }))) return;
+  pager(rows, rows, data.next, (p) => api('search/more', { page: p }).then((r) => { list.push(...r.items); return r; }), (it) => anyItem(it, ctxItem));
+}
+
+// ---------------------------------------------------------------- Channel
+
+const TAB_NAMES = { videos: 'Videos', shorts: 'Shorts', livestreams: 'Live', playlists: 'Playlists', albums: 'Albums', channels: 'Channels', tracks: 'Tracks', podcasts: 'Podcasts', courses: 'Courses', likes: 'Likes' };
+
+async function viewChannel(ctx, url, tab) {
+  const ch = await api('channel', { url });
+  const tabs = ch.tabs.filter((t) => TAB_NAMES[t]);
+  const current = tab || (tabs.includes('videos') ? 'videos' : tabs[0] || 'about');
+  let subscribed = ch.subscribed;
+  const subBtn = h('button', { class: 'btn ' + (subscribed ? '' : 'red'), onclick: async () => {
+    subBtn.disabled = true;
+    try {
+      if (subscribed) {
+        if (!await confirmBox('Unsubscribe', `Unsubscribe from ${ch.name}?`, 'Unsubscribe', true)) return;
+        await post('unsubscribe', { url: ch.url });
+      } else {
+        await post('subscribe', { url: ch.url, name: ch.name, avatar: ch.avatar, subscriberCount: ch.subscriberCount, description: ch.description });
+      }
+      subscribed = !subscribed;
+      subBtn.className = 'btn ' + (subscribed ? '' : 'red');
+      subBtn.textContent = subscribed ? 'Subscribed' : 'Subscribe';
+      toast(subscribed ? `Subscribed to ${ch.name}` : `Unsubscribed from ${ch.name}`);
+    } catch (e) { toast(e.message); } finally { subBtn.disabled = false; }
+  } }, subscribed ? 'Subscribed' : 'Subscribe');
+  const head = [
+    ch.banner ? h('div', { class: 'banner' }, h('img', { src: ch.banner, alt: '' })) : null,
+    h('div', { class: 'ch-head' },
+      ch.avatar ? h('img', { src: ch.avatar, alt: '' }) : null,
+      h('div', {},
+        h('h1', {}, ch.name, ch.verified ? verifiedMark() : null),
+        h('div', { class: 'meta', text: fmtSubs(ch.subscriberCount) }),
+        h('div', { style: { display: 'flex', gap: '8px' } }, subBtn,
+          h('button', { class: 'btn ghost', onclick: () => openExternal(ch.url) }, icon('openNew', 'i sm'), 'Browser')))),
+    h('div', { class: 'tabs' },
+      tabs.map((t) => h('a', { class: 'tab' + (t === current ? ' on' : ''), href: `#/channel?url=${enc(url)}&tab=${t}` }, TAB_NAMES[t])),
+      h('a', { class: 'tab' + (current === 'about' ? ' on' : ''), href: `#/channel?url=${enc(url)}&tab=about` }, 'About')),
+  ];
+  if (current === 'about') {
+    const about = h('div', { class: 'about' }, linkify(ch.description || 'No description.'));
+    wireLinks(about);
+    mount(ctx, ...head, about);
+    return;
+  }
+  mount(ctx, ...head, spinner());
+  const data = await api('channel/tab', { url: ch.url, tab: current });
+  if (!ctx.alive()) return;
+  $$('.loading', ctx.view).forEach((x) => x.remove());
+  const grid = h('div', { class: 'grid' });
+  const list = data.items.slice();
+  const ctxItem = { grid: true, list, noAvatar: true, noUploader: true, queueName: ch.name };
+  for (const it of list) { const el = anyItem(it, ctxItem); if (el) grid.append(el); }
+  ctx.view.append(list.length ? grid : h('div', { class: 'empty', text: 'Nothing here.' }));
+  pager(grid, grid, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }), (it) => anyItem(it, ctxItem));
+}
+
+// ---------------------------------------------------------------- Watch
+
+async function viewWatch(ctx, url, t) {
+  if (!url) throw new Error('No video given.');
+  const slot = h('div', { id: 'player-slot' });
+  const main = h('div', { class: 'w-main' }, slot);
+  const side = h('div', { class: 'side' });
+  const wrap = h('div', { class: 'watch' }, main, side);
+  mount(ctx, wrap);
+  const same = P.active && P.info && sameVideo(P.info.url, url);
+  dockPlayer(slot);
+  await ensurePlayer();
+  let info = P.info;
+  if (!same) {
+    if (P.video && !P.video.paused) P.video.pause();
+    P.active = true;
+    playerMsg(h('div', { class: 'spinner' }));
+    try {
+      info = await api('stream', { url });
+    } catch (e) {
+      if (!ctx.alive()) return;
+      playerMsg(h('div', { text: e.message }));
+      P.active = false;
+      throw e;
+    }
+    if (!ctx.alive()) return;
+  }
+  syncQueue(info.url);
+  drawWatchDetails(main, info);
+  drawWatchSide(side, info);
+  if (!same) {
+    const start = t ? parseTime(t) : resumePoint(info);
+    if (info.progressMs && !t && start > 0) toast(`Resuming at ${fmtDuration(start)}`);
+    const audioOnly = nextAudioOnly ?? !!S.audioOnly;
+    nextAudioOnly = null;
+    await startPlayback(info, { startAt: start, audioOnly });
+  } else if (t) {
+    seekTo(parseTime(t));
+  }
+  document.title = info.title + ' — NewPipe';
+}
+
+function drawWatchDetails(main, info) {
+  let subscribed = info.subscribed;
+  const subBtn = h('button', { class: 'btn ' + (subscribed ? '' : 'red'), onclick: async () => {
+    subBtn.disabled = true;
+    try {
+      if (subscribed) await post('unsubscribe', { url: info.uploaderUrl });
+      else await post('subscribe', { url: info.uploaderUrl, name: info.uploader, avatar: info.uploaderAvatar, subscriberCount: info.uploaderSubscriberCount });
+      subscribed = !subscribed;
+      subBtn.className = 'btn ' + (subscribed ? '' : 'red');
+      subBtn.textContent = subscribed ? 'Subscribed' : 'Subscribe';
+      toast(subscribed ? `Subscribed to ${info.uploader}` : `Unsubscribed from ${info.uploader}`);
+    } catch (e) { toast(e.message); } finally { subBtn.disabled = false; }
+  } }, subscribed ? 'Subscribed' : 'Subscribe');
+  const audioBtn = h('button', { class: 'btn', title: 'Keep the sound, drop the picture (uses less data)', onclick: () => {
+    if (!P.info) return;
+    startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: !P.audioOnly });
+    audioBtn.classList.toggle('red', !P.audioOnly);
+  } }, icon('headphones', 'i sm'), 'Audio only');
+  if (P.audioOnly) audioBtn.classList.add('red');
+  const bar = h('div', { class: 'w-bar' },
+    h('div', { class: 'w-channel' },
+      h('a', { href: channelHref(info.uploaderUrl) }, info.uploaderAvatar ? h('img', { src: info.uploaderAvatar, alt: '' }) : null),
+      h('div', {}, h('a', { class: 'name', href: channelHref(info.uploaderUrl) }, info.uploader, info.uploaderVerified ? verifiedMark() : null),
+        h('div', { class: 'subs', text: fmtSubs(info.uploaderSubscriberCount) })),
+      info.uploaderUrl ? subBtn : null),
+    info.likeCount >= 0 ? h('span', { class: 'btn', style: { cursor: 'default' } }, icon('like', 'i sm'), compact.format(info.likeCount)) : null,
+    audioBtn,
+    h('button', { class: 'btn', onclick: () => addToPlaylistDialog(info.item) }, icon('playlistAdd', 'i sm'), 'Save'),
+    h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
+      { icon: 'link', label: 'Copy link', run: () => copyText(info.url) },
+      { icon: 'link', label: 'Copy link at this moment', run: () => copyText(info.url + '&t=' + Math.floor(P.video ? P.video.currentTime : 0)) },
+      { icon: 'next', label: 'Play next video', run: () => playNext(false) },
+      { icon: 'refresh', label: 'Play from the start', run: () => seekTo(0) },
+      { icon: 'openNew', label: 'Open in web browser', run: () => openExternal(info.url) },
+    ]) }, icon('more')));
+  const stats = [info.viewCount >= 0 ? full.format(info.viewCount) + (isLive(info) ? ' watching' : ' views') : '',
+    info.uploadDate ? new Date(info.uploadDate).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : (info.textualUploadDate || '')].filter(Boolean).join(' · ');
+  const body = richText(info.description, info.descriptionType);
+  const desc = h('div', { class: 'w-desc clamped' },
+    h('div', { class: 'stats', text: stats }), body,
+    info.tags && info.tags.length ? h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, info.tags.slice(0, 20).map((tg) => h('a', { href: searchHref(tg), style: { marginRight: '8px' } }, '#' + tg))) : null,
+    h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, [info.category, info.license].filter(Boolean).join(' · ')));
+  const toggle = h('button', { class: 'linkish', onclick: () => { desc.classList.toggle('clamped'); toggle.textContent = desc.classList.contains('clamped') ? 'Show more' : 'Show less'; } }, 'Show more');
+  desc.append(toggle);
+  wireLinks(desc);
+  const chapters = info.segments.length ? h('div', { class: 'chapters' }, info.segments.map((s) =>
+    h('div', { class: 'chapter', onclick: () => seekTo(s.start) },
+      s.preview ? h('img', { src: s.preview, loading: 'lazy', alt: '' }) : h('img', { src: info.thumbnail, alt: '' }),
+      h('div', { class: 't', text: s.title }), h('div', { class: 's', text: fmtDuration(s.start) })))) : null;
+  main.append(...[h('h1', { class: 'w-title', text: info.title }), bar, desc, chapters].filter(Boolean));
+  if (S.showComments) main.append(commentsSection(info));
+}
+
+function commentsSection(info) {
+  const box = h('div', { class: 'comments' }, h('h3', { text: 'Comments' }));
+  const io = new IntersectionObserver(async (entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    io.disconnect();
+    const list = h('div');
+    box.append(list, spinner());
+    try {
+      const data = await api('comments', { url: info.url });
+      $$('.loading', box).forEach((x) => x.remove());
+      if (data.disabled) { list.append(h('div', { class: 'muted', text: 'Comments are turned off for this video.' })); return; }
+      if (data.count >= 0) $('h3', box).textContent = `${full.format(data.count)} Comments`;
+      for (const c of data.items) list.append(commentEl(c));
+      pager(list, list, data.next, (p) => api('comments/more', { page: p }), commentEl);
+    } catch (e) {
+      $$('.loading', box).forEach((x) => x.remove());
+      list.append(h('div', { class: 'muted', text: 'Could not load comments: ' + e.message }));
+    }
+  }, { root: $('#main'), rootMargin: '300px' });
+  io.observe(box);
+  return box;
+}
+
+function commentEl(c) {
+  const text = richText(c.text, c.textType);
+  text.className = 'ctext';
+  wireLinks(text);
+  const replies = h('div', { class: 'replies' });
+  let repliesNext = c.replies;
+  const moreReplies = c.replies ? h('button', { class: 'linkish', style: { color: '#3ea6ff' }, onclick: async () => {
+    moreReplies.disabled = true;
+    try {
+      const r = await api('comments/more', { page: repliesNext });
+      for (const x of r.items) replies.append(commentEl(x));
+      repliesNext = r.next;
+      if (!repliesNext) moreReplies.remove();
+      else { moreReplies.disabled = false; moreReplies.textContent = 'Show more replies'; }
+    } catch (e) { toast(e.message); moreReplies.disabled = false; }
+  } }, `${c.replyCount > 0 ? full.format(c.replyCount) : ''} ${c.replyCount === 1 ? 'reply' : 'replies'}`.trim()) : null;
+  return h('div', { class: 'comment' },
+    c.avatar ? h('img', { class: 'av', src: c.avatar, loading: 'lazy', alt: '' }) : h('div', { class: 'av' }),
+    h('div', { style: { minWidth: 0, flex: 1 } },
+      c.pinned ? h('div', { class: 'pinned' }, icon('pin'), 'Pinned') : null,
+      h('div', { class: 'who' }, c.authorUrl ? h('a', { href: channelHref(c.authorUrl) }, c.author) : c.author, c.verified ? verifiedMark() : null, h('span', { class: 'when', text: c.date || '' })),
+      text,
+      h('div', { class: 'cbar' }, h('span', {}, icon('like'), c.likesText || (c.likes > 0 ? compact.format(c.likes) : '')),
+        c.hearted ? h('span', { class: 'hearted', title: 'Hearted by the creator' }, icon('heart')) : null),
+      moreReplies, replies));
+}
+
+function drawWatchSide(side, info) {
+  const autoplay = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!S.autoplay, onchange: (e) => setSetting('autoplay', e.target.checked) }), 'Autoplay');
+  const qbox = h('div', { id: 'queue-box' });
+  const related = h('div', { class: 'rows' });
+  const relList = info.related.slice();
+  for (const it of relList) { const el = it.type === 'stream' ? streamRow(it, { compact: true }) : anyItem(it, {}); if (el) related.append(el); }
+  side.append(qbox, h('div', { class: 'autoplay-line' }, h('h3', { text: 'Up next' }), autoplay), related);
+  drawQueueBox();
+}
+
+function drawQueueBox() {
+  const qbox = $('#queue-box');
+  if (!qbox) return;
+  qbox.replaceChildren();
+  qbox.className = '';
+  if (Q.items.length < 2) return;
+  qbox.className = 'queue-box';
+  qbox.append(h('h3', {}, icon('playlist', 'i sm'), `${Q.name || 'Queue'} · ${Q.index + 1}/${Q.items.length}`));
+  const rows = h('div', { class: 'rows' });
+  Q.items.forEach((it, i) => {
+    const r = streamRow(it, { compact: true, extra: () => [{ icon: 'close', label: 'Remove from queue', run: () => { Q.items.splice(i, 1); if (i < Q.index) Q.index--; drawQueueBox(); } }] });
+    $$('a', r).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); Q.index = i; go(watchHref(it.url)); }));
+    if (i === Q.index) r.classList.add('playing');
+    rows.append(r);
+  });
+  qbox.append(rows);
+  const cur = $('.playing', rows);
+  if (cur) setTimeout(() => { qbox.scrollTop = cur.offsetTop - qbox.offsetTop - 60; }, 0);
+}
+function updateQueueHighlight() { drawQueueBox(); }
+
+// ---------------------------------------------------------------- Settings
+
+async function viewSettings(ctx) {
+  const st = await api('stats');
+  S = await api('settings');
+  const row = (label, desc, control) => h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { text: label }), desc ? h('div', { class: 'd', text: desc }) : null), control);
+  const toggle = (key) => h('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => setSetting(key, e.target.checked) });
+  const select = (key, options) => h('select', { onchange: (e) => setSetting(key, e.target.value) },
+    options.map(([v, l]) => { const o = h('option', { value: v }, l); if (String(S[key]) === String(v)) o.selected = true; return o; }));
+
+  const result = h('div', { class: 'muted', style: { padding: '0 0 12px' } });
+  const fileIn = h('input', { type: 'file', accept: '.zip,application/zip', style: { display: 'none' } });
+  const modeMerge = h('input', { type: 'radio', name: 'imode', value: 'merge' });
+  const modeReplace = h('input', { type: 'radio', name: 'imode', value: 'replace', checked: true });
+  fileIn.addEventListener('change', async () => {
+    const f = fileIn.files[0];
+    if (!f) return;
+    const mode = modeMerge.checked ? 'merge' : 'replace';
+    if (mode === 'replace' && st.subscriptions > 0 &&
+      !await confirmBox('Replace your library?', `Everything in this app (${st.subscriptions} subscriptions, ${st.stream_history} history entries, ${st.playlists} playlists) will be replaced by the backup. A safety copy is kept.`, 'Replace', true)) { fileIn.value = ''; return; }
+    result.replaceChildren(h('div', { class: 'spinner', style: { width: '22px', height: '22px', borderWidth: '3px' } }));
+    try {
+      const r = await api('import', { mode }, f);
+      result.replaceChildren(`Imported. You now have ${r.subscriptions} subscriptions, ${r.playlists} playlists, ${r.remote_playlists} saved playlists and ${r.stream_history} history entries.`);
+      toast('Backup imported');
+      await refreshNav();
+      setTimeout(() => refreshFeed(null), 400);
+    } catch (e) { result.replaceChildren('Import failed: ' + e.message); }
+    fileIn.value = '';
+  });
+  const exportOut = h('div', { class: 'muted code', style: { padding: '0 0 12px' } });
+
+  const view = h('div', { class: 'settings' },
+    h('div', { class: 'page-head' }, h('h1', { text: 'Settings' })),
+    h('section', {},
+      h('h2', { text: 'Your NewPipe data' }),
+      row('Import a NewPipe backup', 'On the phone: NewPipe → Settings → Backup and restore → Export database. Copy the NewPipeData-….zip here and pick it. Subscriptions, feed groups, playlists, saved playlists, watch history and resume points all come across.',
+        h('button', { class: 'btn red', onclick: () => fileIn.click() }, icon('upload', 'i sm'), 'Choose backup…')),
+      h('div', { class: 'set-row', style: { borderTop: 0, paddingTop: 0 } },
+        h('label', { class: 'switch' }, modeReplace, 'Replace everything (like NewPipe does)'),
+        h('label', { class: 'switch' }, modeMerge, 'Merge into what is here')),
+      result, fileIn,
+      row('Export a NewPipe backup', 'Saves a NewPipeData-….zip in your Downloads folder. NewPipe on the phone can import it (Backup and restore → Import database).',
+        h('button', { class: 'btn', onclick: async () => {
+          try { const r = await post('export'); exportOut.textContent = 'Saved to ' + r.path; toast('Backup saved to Downloads'); } catch (e) { exportOut.textContent = e.message; }
+        } }, icon('download', 'i sm'), 'Export')),
+      exportOut,
+      h('div', { class: 'stats-grid' },
+        [['subscriptions', 'subscriptions'], ['playlists', 'playlists'], ['remote_playlists', 'saved playlists'], ['stream_history', 'history entries'], ['feed_group', 'feed groups'], ['search_history', 'searches']]
+          .map(([k, l]) => h('div', { class: 'stat' }, h('b', { text: full.format(st[k] || 0) }), h('span', { text: l }))))),
+    h('section', {},
+      h('h2', { text: 'Appearance' }),
+      row('Theme', null, select('theme', [['black', 'Black'], ['dark', 'Dark'], ['light', 'Light']]))),
+    h('section', {},
+      h('h2', { text: 'Video and audio' }),
+      row('Default resolution', 'The highest picture quality picked on its own. You can still choose any quality from the player’s ⋮ menu.',
+        select('quality', [['auto', 'Automatic (adapts to your connection)'], ['2160', '2160p (4K)'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p'], ['240', '240p']])),
+      row('Preferred video format', 'H.264 uses the least power on most laptops. VP9 looks a little better at the same size.',
+        select('codec', [['auto', 'Automatic'], ['avc1', 'H.264 (most compatible)'], ['vp9', 'VP9']])),
+      row('Start videos as audio only', 'Like NewPipe’s background player: sound without the picture.', toggle('audioOnly')),
+      row('Autoplay', 'Play a related video when one ends (only when no queue is playing).', toggle('autoplay')),
+      row('Resume where you left off', null, toggle('resumePlayback')),
+      S.platform === 'linux' ? row('Hardware video decoding', 'Uses the graphics chip, which saves power. If a video plays sound over a black picture, turn this off and reopen NewPipe.', toggle('hardwareDecoding')) : null,
+      row('Captions language', 'Show captions in this language when a video has them (two-letter code, e.g. en). Leave empty for off.',
+        h('input', { type: 'text', value: S.captions || '', style: { width: '90px', minWidth: '90px' }, onchange: (e) => setSetting('captions', e.target.value.trim()) }))),
+    h('section', {},
+      h('h2', { text: 'Content' }),
+      row('Content country', 'Changes Trending and some search results.', select('country', COUNTRIES)),
+      row('YouTube restricted mode', 'Hides videos that may be mature.', toggle('restricted')),
+      row('Show comments', null, toggle('showComments'))),
+    h('section', {},
+      h('h2', { text: "What's New" }),
+      row('Hide watched videos', null, toggle('feedHideWatched')),
+      row('Check for new videos when the app opens', null, toggle('feedAutoRefresh')),
+      row('…but not more often than every', null, select('feedAutoRefreshMinutes', [[15, '15 minutes'], [30, '30 minutes'], [60, 'hour'], [180, '3 hours'], [720, '12 hours']]))),
+    h('section', {},
+      h('h2', { text: 'History and privacy' }),
+      row('Keep watch history', null, toggle('watchHistory')),
+      row('Keep search history', null, toggle('searchHistory')),
+      row('Search suggestions from YouTube', null, toggle('remoteSuggestions'))),
+    h('section', {},
+      h('h2', { text: 'About' }),
+      row('NewPipe Desktop ' + st.version, 'An unofficial desktop app built on NewPipe Extractor (the engine inside NewPipe). Free software under the GNU GPL v3. Video player: Shaka Player (Apache 2.0).', null),
+      row('Library file', null, h('span', { class: 'code', text: st.database })),
+      row('Java runtime', null, h('span', { class: 'code', text: st.java }))));
+  mount(ctx, view);
+}
+
+const COUNTRIES = [['US', 'United States'], ['GB', 'United Kingdom'], ['CA', 'Canada'], ['AU', 'Australia'], ['IE', 'Ireland'], ['NZ', 'New Zealand'], ['IN', 'India'], ['DE', 'Germany'], ['FR', 'France'], ['ES', 'Spain'], ['IT', 'Italy'], ['NL', 'Netherlands'], ['BR', 'Brazil'], ['MX', 'Mexico'], ['JP', 'Japan'], ['KR', 'South Korea'], ['PH', 'Philippines'], ['ZA', 'South Africa']];
+
+// ==================================================================== search box
+
+let sugTimer = null, sugIndex = -1, sugItems = [];
+function hideSuggest() { const s = $('#suggest'); if (s) s.hidden = true; sugIndex = -1; }
+
+async function showSuggest() {
+  const input = $('#search-input');
+  const q = input.value;
+  if (/^https?:\/\//i.test(q.trim())) { hideSuggest(); return; }
+  let data;
+  try { data = await api('suggest', { q }); } catch { return; }
+  if (input.value !== q || document.activeElement !== input) return;
+  sugItems = [...data.local.map((t) => ({ t, local: true })), ...data.remote.filter((t) => !data.local.includes(t)).slice(0, 8).map((t) => ({ t }))];
+  const box = $('#suggest');
+  sugIndex = -1;
+  if (!sugItems.length) { box.hidden = true; return; }
+  box.replaceChildren(...sugItems.map((s, i) => h('div', { class: 'sug', 'data-i': i, onmousedown: (e) => { e.preventDefault(); submitSearch(s.t); } },
+    icon(s.local ? 'history' : 'search', 'i sm'), h('span', { class: 't', text: s.t }),
+    s.local ? h('span', { class: 'x', title: 'Remove', onmousedown: async (e) => { e.preventDefault(); e.stopPropagation(); await post('search-history/delete', { search: s.t }); showSuggest(); } }, icon('close', 'i sm')) : null)));
+  box.hidden = false;
+}
+
+function moveSuggest(d) {
+  const box = $('#suggest');
+  if (box.hidden || !sugItems.length) return;
+  sugIndex = (sugIndex + d + sugItems.length + 1) % (sugItems.length + 1) - 1;
+  $$('.sug', box).forEach((el, i) => el.classList.toggle('on', i === sugIndex));
+  if (sugIndex >= 0) $('#search-input').value = sugItems[sugIndex].t;
+}
+
+async function submitSearch(text) {
+  const q = (text ?? $('#search-input').value).trim();
+  hideSuggest();
+  $('#search-input').blur();
+  if (!q) return;
+  const yt = parseYouTube(q);
+  if (yt && /youtu/i.test(q)) {
+    if (yt.kind === 'stream') return go(watchHref(yt.url, yt.t));
+    if (yt.kind === 'channel') return go(channelHref(yt.url));
+    if (yt.kind === 'playlist') return go(playlistHref(yt.url));
+    if (yt.kind === 'search') return go(searchHref(yt.q));
+  }
+  go(searchHref(q));
+}
+
+// ==================================================================== keyboard
+
+function onKey(e) {
+  if (modalCount) return;
+  const t = e.target;
+  const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  if (e.altKey && e.key === 'ArrowLeft') { history.back(); e.preventDefault(); return; }
+  if (e.altKey && e.key === 'ArrowRight') { history.forward(); e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'k' || e.key === 'f')) { $('#search-input').focus(); $('#search-input').select(); e.preventDefault(); return; }
+  if (e.key === 'Escape') { closeMenu(); hideSuggest(); if (typing) t.blur(); return; }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '/') { $('#search-input').focus(); e.preventDefault(); return; }
+  if (!P.active || !P.video) return;
+  const v = P.video;
+  const onWatch = location.hash.startsWith('#/watch');
+  switch (e.key) {
+    case ' ': if (!onWatch || t.tagName === 'BUTTON') return; v.paused ? v.play() : v.pause(); break;
+    case 'k': case 'K': v.paused ? v.play() : v.pause(); break;
+    case 'j': case 'J': v.currentTime = Math.max(0, v.currentTime - 10); break;
+    case 'l': case 'L': v.currentTime += 10; break;
+    case 'ArrowLeft': if (!onWatch) return; v.currentTime = Math.max(0, v.currentTime - 5); break;
+    case 'ArrowRight': if (!onWatch) return; v.currentTime += 5; break;
+    case 'm': case 'M': v.muted = !v.muted; break;
+    case 'f': case 'F': if (!onWatch) return; if (document.fullscreenElement) document.exitFullscreen(); else $('#shaka-box').requestFullscreen().catch(() => {}); break;
+    case 'N': playNext(false); break;
+    case 'P': playPrevious(); break;
+    case '>': v.playbackRate = Math.min(4, v.playbackRate + 0.25); toast(`Speed ${v.playbackRate}×`, 1200); break;
+    case '<': v.playbackRate = Math.max(0.25, v.playbackRate - 0.25); toast(`Speed ${v.playbackRate}×`, 1200); break;
+    default:
+      if (/^[0-9]$/.test(e.key) && onWatch && v.duration) { v.currentTime = v.duration * (+e.key) / 10; break; }
+      return;
+  }
+  e.preventDefault();
+}
+
+// ==================================================================== start
+
+async function boot() {
+  try {
+    S = await api('settings');
+  } catch (e) {
+    document.body.replaceChildren(errorCard(e));
+    return;
+  }
+  applyTheme();
+  $('#nav-back').append(icon('back'));
+  $('#nav-back').addEventListener('click', () => history.back());
+  $('#nav-fwd').append(icon('fwd'));
+  $('#nav-fwd').addEventListener('click', () => history.forward());
+  $('#search-go').append(icon('search'));
+  $('#mini-expand').append(icon('expand'));
+  $('#mini-close').append(icon('close'));
+  $('#mini-expand').addEventListener('click', () => { if (P.info) go(watchHref(P.info.url)); });
+  $('#mini-title').addEventListener('click', () => { if (P.info) go(watchHref(P.info.url)); });
+  $('#mini-close').addEventListener('click', () => closePlayer());
+
+  const input = $('#search-input');
+  $('#search-form').addEventListener('submit', (e) => { e.preventDefault(); submitSearch(); });
+  input.addEventListener('input', () => { clearTimeout(sugTimer); sugTimer = setTimeout(showSuggest, 140); });
+  input.addEventListener('focus', () => { clearTimeout(sugTimer); sugTimer = setTimeout(showSuggest, 60); });
+  input.addEventListener('blur', () => setTimeout(hideSuggest, 120));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { moveSuggest(1); e.preventDefault(); } else if (e.key === 'ArrowUp') { moveSuggest(-1); e.preventDefault(); }
+  });
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('click', (e) => {
+    // links with an outside address open in the normal web browser
+    const a = e.target.closest('a[href]');
+    if (a && /^https?:/i.test(a.getAttribute('href')) && !a.closest('.w-desc, .ctext, .about')) { e.preventDefault(); openExternal(a.href); }
+  });
+  window.addEventListener('beforeunload', () => saveProgress());
+  await refreshNav();
+  watchFeed();
+  if (!location.hash) history.replaceState(null, '', '#/feed');
+  render();
+}
+
+boot();

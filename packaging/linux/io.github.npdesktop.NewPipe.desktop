@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=NewPipe
+GenericName=YouTube player
+Comment=Watch YouTube privately with your NewPipe subscriptions, playlists and history
+Exec=newpipe-desktop %U
+Icon=io.github.npdesktop.NewPipe
+Terminal=false
+Categories=AudioVideo;Video;Player;Network;
+Keywords=youtube;video;newpipe;subscriptions;feed;
+StartupNotify=true
+StartupWMClass=io.github.npdesktop.NewPipe
+SingleMainWindow=true

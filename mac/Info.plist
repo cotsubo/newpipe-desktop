@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>NewPipe</string>
+  <key>CFBundleDisplayName</key><string>NewPipe</string>
+  <key>CFBundleIdentifier</key><string>io.github.npdesktop.NewPipe</string>
+  <key>CFBundleExecutable</key><string>NewPipe</string>
+  <key>CFBundleIconFile</key><string>NewPipe</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Unofficial app built on NewPipe Extractor. GNU GPL v3.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <!-- the window talks to the app's own engine on 127.0.0.1 -->
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
+</dict>
+</plist>

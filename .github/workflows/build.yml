@@ -6,29 +6,30 @@ on:
   workflow_dispatch:
     inputs:
       mac_runner:
-        description: Mac machine to build on (macos-latest = Apple Silicon, macos-15-intel = Intel). The app works on both.
-        default: macos-latest
+        description: Mac machine to build on (macos-15-intel = Intel, macos-latest = Apple Silicon). The app works on both kinds of Mac either way.
+        default: macos-15-intel
 
 jobs:
   debian:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - run: sh packaging/linux/build-deb.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: newpipe-desktop-debian
           path: dist/*.deb
 
   mac:
-    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
+    # Intel by default: in Dec 2026 GitHub's Apple Silicon Mac machines were often unavailable.
+    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash packaging/mac/build-mac.sh
       - name: Check the built app
         run: |
@@ -51,7 +52,7 @@ jobs:
           pgrep -fl "Application Support/NewPipe Desktop" || (cat "$HOME/Library/Application Support/NewPipe Desktop/engine.log"; exit 1)
           screencapture -x dist/newpipe-mac-screenshot.png || true
           osascript -e 'quit app "NewPipe"' || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: newpipe-desktop-mac
           path: |
@@ -65,9 +66,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "NewPipe Desktop $GITHUB_REF_NAME" --notes "Debian (.deb) and Mac (.dmg) installers." out/newpipe-desktop-debian/*.deb out/newpipe-desktop-mac/*.dmg
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "NewPipe Desktop $GITHUB_REF_NAME" \
+              --notes "Debian (.deb) and Mac (.dmg) installers. The Mac app works on Apple Silicon and Intel Macs."
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            out/newpipe-desktop-debian/*.deb out/newpipe-desktop-mac/*.dmg

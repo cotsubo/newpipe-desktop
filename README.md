@@ -72,6 +72,9 @@ bash packaging/mac/build-mac.sh          # -> dist/NewPipe-<version>-mac.dmg
 
 Or push a tag like `v1.0.0` to GitHub: `.github/workflows/build.yml` builds both installers
 (the Mac one on GitHub's Mac machines), runs a start-up check, and attaches them to a release.
+It builds on an Intel Mac machine by default, because GitHub's Apple Silicon machines were often
+unavailable in December 2026. If GitHub retires its Intel machines, change `macos-15-intel` to
+`macos-latest` in the workflow.
 
 ## When YouTube changes something
 

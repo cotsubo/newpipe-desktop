@@ -4,6 +4,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: Mac machine to build on (macos-latest = Apple Silicon, macos-15-intel = Intel). The app works on both.
+        default: macos-latest
 
 jobs:
   debian:
@@ -21,7 +25,8 @@ jobs:
           path: dist/*.deb
 
   mac:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: bash packaging/mac/build-mac.sh
@@ -30,10 +35,11 @@ jobs:
           APP=build/mac/NewPipe.app
           lipo -archs "$APP/Contents/MacOS/NewPipe"
           for rt in arm64 x64; do file "$APP/Contents/Resources/runtime-$rt/bin/java"; done
+          RT=$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)
           # start the bundled engine and ask it a question
           mkfifo /tmp/npd-in
           (sleep 60 > /tmp/npd-in) &
-          "$APP/Contents/Resources/runtime-arm64/bin/java" -Djava.awt.headless=true -jar "$APP/Contents/Resources/newpipe-desktop.jar" \
+          "$APP/Contents/Resources/runtime-$RT/bin/java" -Djava.awt.headless=true -jar "$APP/Contents/Resources/newpipe-desktop.jar" \
             --data-dir /tmp/npd-data --port 47399 < /tmp/npd-in > /tmp/npd-out 2> /tmp/npd-err &
           for i in $(seq 1 40); do grep -q NPD_READY /tmp/npd-out && break; sleep 0.5; done
           URL=$(awk '/NPD_READY/{print $2}' /tmp/npd-out)
@@ -41,7 +47,8 @@ jobs:
           curl -fsS "${URL}api/search?q=blender" | head -c 300; echo
           # open the app itself for a few seconds to be sure it starts
           open "$APP"; sleep 12
-          pgrep -fl "NewPipe.app/Contents/Resources/runtime" || (cat "$HOME/Library/Application Support/NewPipe Desktop/engine.log"; exit 1)
+          # the app's own engine runs with the app's data folder (the test engine above does not)
+          pgrep -fl "Application Support/NewPipe Desktop" || (cat "$HOME/Library/Application Support/NewPipe Desktop/engine.log"; exit 1)
           screencapture -x dist/newpipe-mac-screenshot.png || true
           osascript -e 'quit app "NewPipe"' || true
       - uses: actions/upload-artifact@v4

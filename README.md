@@ -38,6 +38,14 @@ NewPipe then shows up in the app grid. Your library lives in `~/.local/share/new
 It runs on Apple Silicon and Intel Macs, macOS 11 or newer. Your library lives in
 `~/Library/Application Support/NewPipe Desktop/`.
 
+From version 1.0.2 on, the Mac app updates itself. A few seconds after it opens, and every
+6 hours while it runs, it looks for a newer release on this repository's Releases page. It
+downloads the new `.dmg` in the background and checks it against the SHA-256 digest GitHub
+publishes. The new version installs when you quit NewPipe, or right away from
+**Restart now**. Turn this off, or check by hand, in Settings → **Updates** or with
+**NewPipe → Check for Updates…**. Details of each update are in `update.log` next to your
+library. The app has to be in a folder it can write to, such as Applications, to update itself.
+
 ## Bring over your phone's NewPipe
 
 On the phone: NewPipe → Settings → Backup and restore → **Export database**. Copy the

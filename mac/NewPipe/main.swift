@@ -24,7 +24,8 @@ private func htmlEscape(_ s: String) -> String {
         .replacingOccurrences(of: ">", with: "&gt;")
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate,
+    WKScriptMessageHandlerWithReply {
     var window: NSWindow!
     var webView: WKWebView!
     var engine: Process?
@@ -34,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var pendingLinks: [String] = []
     var quitting = false
     var titleObservation: NSKeyValueObservation?
+    var updater: Updater!
+    var updateMenuItem: NSMenuItem?
 
     lazy var dataDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -49,9 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // MARK: lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updater = Updater(version: appVersion, logURL: dataDir.appendingPathComponent("update.log"))
+        updater.onEvent = { [weak self] event in self?.showUpdateNews(event) }
+        updater.onStateChange = { [weak self] in self?.updateStateChanged() }
         buildMenu()
         buildWindow()
         startEngine()
+        updater.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -75,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         stopEngine()
+        updater?.installIfReady()   // a downloaded update goes in now that NewPipe is closing
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -100,6 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             config.preferences.isElementFullscreenEnabled = true
         }
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // the Settings page asks the window about updates through this
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "npdMac")
 
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: config)
         webView.navigationDelegate = self
@@ -185,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About NewPipe", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        updateMenuItem = appMenu.addItem(withTitle: "Check for Updates…", action: #selector(updateMenuChosen), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
@@ -252,6 +263,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func runJS(_ script: String) {
         webView.evaluateJavaScript(script) { _, _ in }
+    }
+
+    // MARK: updates
+
+    @objc func updateMenuChosen() {
+        if updater.isReady { restartToUpdate() } else { updater.check(manual: true) }
+    }
+
+    func restartToUpdate() {
+        guard updater.isReady else { return }
+        updater.relaunchAfterInstall = true
+        NSApp.terminate(nil)
+    }
+
+    private var updateState: [String: Any] {
+        return ["version": appVersion, "automatic": updater.automatic, "status": updater.statusText,
+                "ready": updater.isReady, "canUpdate": updater.canInstallInPlace]
+    }
+
+    private func json(_ value: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let text = String(data: data, encoding: .utf8) else { return "null" }
+        return text + "[0]"
+    }
+
+    private func updateStateChanged() {
+        if case .ready(let v) = updater.state {
+            updateMenuItem?.title = "Restart to Install NewPipe \(v)"
+        } else {
+            updateMenuItem?.title = "Check for Updates…"
+        }
+        if baseURL != nil { runJS("window.npdMacUpdate && npdMacUpdate(\(json(updateState)))") }
+    }
+
+    /** News about an update: a message in the page (with "Restart now"), or a dialog if the page is not there. */
+    private func showUpdateNews(_ event: Updater.Event) {
+        let news = json(["text": event.text, "restart": event.restart])
+        let script = "typeof npdMacNews === 'function' ? (npdMacNews(\(news)), true) : false"
+        webView.evaluateJavaScript(script) { [weak self] result, _ in
+            guard let self = self, (result as? Bool) != true else { return }
+            let alert = NSAlert()
+            alert.messageText = event.text
+            if event.restart {
+                alert.addButton(withTitle: "Restart Now")
+                alert.addButton(withTitle: "Later")
+            }
+            alert.beginSheetModal(for: self.window) { r in
+                if event.restart && r == .alertFirstButtonReturn { self.restartToUpdate() }
+            }
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        // only the app's own pages may ask
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, let base = baseURL, origin.host == base.host, origin.port == base.port ?? 0,
+              let body = message.body as? [String: Any], let action = body["action"] as? String else {
+            replyHandler(nil, "not allowed")
+            return
+        }
+        switch action {
+        case "state": break
+        case "setAutomatic": updater.automatic = body["value"] as? Bool ?? true
+        case "check": updater.check(manual: true)
+        case "restart":
+            replyHandler(nil, nil)
+            restartToUpdate()
+            return
+        default:
+            replyHandler(nil, "unknown action")
+            return
+        }
+        replyHandler(updateState, nil)
     }
 
     func flushLinks() {

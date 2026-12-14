@@ -602,13 +602,31 @@ public final class Db implements AutoCloseable {
                         + " VALUES (?,?,?)", uid, s, i++);
             }
             final Map<String, Object> p = playlist(uid);
-            if (p != null && asLong(p.get("is_thumbnail_permanent")) == 0) {
-                exec("UPDATE playlists SET thumbnail_stream_id = ? WHERE uid = ?",
+            // keep a picture chosen by hand unless its video left the playlist (as NewPipe does)
+            if (p != null && (asLong(p.get("is_thumbnail_permanent")) == 0
+                    || !streamIds.contains(asLong(p.get("thumbnail_stream_id"))))) {
+                exec("UPDATE playlists SET thumbnail_stream_id = ?, is_thumbnail_permanent = 0 WHERE uid = ?",
                         streamIds.isEmpty() ? -1L : streamIds.get(0), uid);
             }
             deleteOrphans();
             return null;
         });
+    }
+
+    /** NewPipe's "Set as playlist thumbnail": this video's picture stays until changed. */
+    public synchronized void setPlaylistThumbnail(final long uid, final long streamId) throws SQLException {
+        if (scalar("SELECT COUNT(*) FROM playlist_stream_join WHERE playlist_id = ? AND stream_id = ?",
+                uid, streamId) == 0) {
+            throw new IllegalArgumentException("That video is not in this playlist.");
+        }
+        exec("UPDATE playlists SET thumbnail_stream_id = ?, is_thumbnail_permanent = 1 WHERE uid = ?",
+                streamId, uid);
+    }
+
+    public synchronized String playlistThumbnail(final long uid) throws SQLException {
+        final Map<String, Object> r = one("SELECT s.thumbnail_url FROM playlists p JOIN streams s"
+                + " ON s.uid = p.thumbnail_stream_id WHERE p.uid = ?", uid);
+        return r == null ? null : (String) r.get("thumbnail_url");
     }
 
     // ------------------------------------------------------------------ remote playlists

@@ -76,7 +76,35 @@ final class Settings {
 
     synchronized long num(final String key) {
         final Object v = values.get(key);
-        return v instanceof Number n ? n.longValue() : 0;
+        if (v instanceof Number n) {
+            return n.longValue();
+        }
+        try {
+            // version 1.0.0 saved choices from drop-down lists as text ("15")
+            return v == null ? 0 : (long) Double.parseDouble(v.toString());
+        } catch (final NumberFormatException e) {
+            return DEFAULTS.get(key) instanceof Number d ? d.longValue() : 0;
+        }
+    }
+
+    /** Keep each setting the type its default has (a list in the window sends numbers as text). */
+    private static Object coerce(final String key, final Object v) {
+        final Object d = DEFAULTS.get(key);
+        if (d instanceof Number && v instanceof String s) {
+            try {
+                final double x = Double.parseDouble(s.trim());
+                return x == Math.rint(x) && !(d instanceof Double) ? (Object) (long) x : (Object) x;
+            } catch (final NumberFormatException e) {
+                return d;
+            }
+        }
+        if (d instanceof Boolean && v instanceof String s) {
+            return Boolean.parseBoolean(s.trim());
+        }
+        if (d instanceof String && v != null && !(v instanceof String)) {
+            return String.valueOf(v);
+        }
+        return v;
     }
 
     /** Apply known keys only; returns true if something changed that needs a restart. */
@@ -86,11 +114,14 @@ final class Settings {
             if (!DEFAULTS.containsKey(e.getKey())) {
                 continue;
             }
+            if ("speed".equals(e.getKey()) && !(e.getValue() instanceof Number n && n.doubleValue() > 0)) {
+                continue; // the player reports speed 0 while it waits for data
+            }
             if (NEEDS_RESTART.contains(e.getKey()) && !String.valueOf(e.getValue())
                     .equals(String.valueOf(values.get(e.getKey())))) {
                 restart = true;
             }
-            values.put(e.getKey(), e.getValue());
+            values.put(e.getKey(), coerce(e.getKey(), e.getValue()));
         }
         final Path tmp = file.resolveSibling("settings.json.tmp");
         Files.writeString(tmp, JsonWriter.indent("  ").string().value(values).done(), StandardCharsets.UTF_8);

@@ -15,8 +15,6 @@ html,body{margin:0;height:100%;background:#000;color:#eee;font:15px -apple-syste
 p{max-width:560px;line-height:1.5;color:#bbb} code{background:#1b1b1b;padding:2px 6px;border-radius:4px}
 </style>
 """
-private let loadingPage = pageStyle + "<div class=\"c\"><div class=\"s\"></div><div>Starting NewPipe…</div></div>"
-
 private func errorPage(_ title: String, _ text: String) -> String {
     return pageStyle + "<div class=\"c\"><h2>\(title)</h2><p>\(text)</p></div>"
 }
@@ -39,7 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     lazy var dataDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("NewPipe Desktop", isDirectory: true)
+        var dir = base.appendingPathComponent("NewPipe Desktop", isDirectory: true)
+        // for development and testing: run on another library than your own
+        if let other = ProcessInfo.processInfo.environment["NPD_DATA_DIR"], !other.isEmpty {
+            dir = URL(fileURLWithPath: other, isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -120,7 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.minSize = NSSize(width: 640, height: 420)
         window.collectionBehavior = [.fullScreenPrimary]
         window.backgroundColor = .black
-        window.contentView = webView
+        // A native "starting" screen rather than a page in the web view: a page there would stay
+        // in its history, and Back (button, ⌘[ or a swipe) would return to it and seem to hang.
+        window.contentView = makeLoadingView()
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("NewPipeMainWindow")
@@ -132,11 +136,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             let t = view.title ?? "NewPipe"
             self.window.title = t.isEmpty ? "NewPipe" : (t.hasSuffix("NewPipe") ? t : t + " — NewPipe")
         }
-        webView.loadHTMLString(loadingPage, baseURL: nil)
+    }
+
+    private func makeLoadingView() -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.black.cgColor
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.appearance = NSAppearance(named: .darkAqua)
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: "Starting NewPipe…")
+        label.textColor = NSColor(white: 0.93, alpha: 1)
+        label.font = .systemFont(ofSize: 15)
+        let stack = NSStackView(views: [spinner, label])
+        stack.orientation = .vertical
+        stack.spacing = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        return view
+    }
+
+    /** Show the app's pages (or an error page) in the window. */
+    private func showWebView() {
+        if window.contentView !== webView { window.contentView = webView }
+    }
+
+    private func showError(_ title: String, _ text: String) {
+        showWebView()
+        webView.loadHTMLString(errorPage(title, text), baseURL: nil)
+    }
+
+    private func saveZoom() {
+        UserDefaults.standard.set(Double(webView.pageZoom), forKey: "zoom")
     }
 
     func windowWillClose(_ notification: Notification) {
-        UserDefaults.standard.set(Double(webView.pageZoom), forKey: "zoom")
+        saveZoom()
     }
 
     func buildMenu() {
@@ -179,7 +219,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         view.addItem(withTitle: "Reload", action: #selector(reloadPage), keyEquivalent: "r")
         view.addItem(.separator())
         view.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
-        view.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        // "=" so that ⌘= works (as in Safari); "+" would need ⌘⇧= on most keyboards
+        view.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
         view.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         view.addItem(.separator())
         let fs = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -204,9 +245,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc func goBack() { webView.goBack() }
     @objc func goForward() { webView.goForward() }
     @objc func reloadPage() { webView.reload() }
-    @objc func zoomReset() { webView.pageZoom = 1.0 }
-    @objc func zoomIn() { webView.pageZoom = min(3.0, webView.pageZoom + 0.1) }
-    @objc func zoomOut() { webView.pageZoom = max(0.5, webView.pageZoom - 0.1) }
+    // saved at once: quitting with ⌘Q does not close the window, so windowWillClose never runs
+    @objc func zoomReset() { webView.pageZoom = 1.0; saveZoom() }
+    @objc func zoomIn() { webView.pageZoom = min(3.0, webView.pageZoom + 0.1); saveZoom() }
+    @objc func zoomOut() { webView.pageZoom = max(0.5, webView.pageZoom - 0.1); saveZoom() }
 
     func runJS(_ script: String) {
         webView.evaluateJavaScript(script) { _, _ in }
@@ -299,10 +341,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func startEngine() {
         guard let java = javaURL, let jar = Bundle.main.url(forResource: "newpipe-desktop", withExtension: "jar") else {
-            webView.loadHTMLString(errorPage("NewPipe is incomplete", "The app’s engine is missing. Download NewPipe again."), baseURL: nil)
+            showError("NewPipe is incomplete", "The app’s engine is missing. Download NewPipe again.")
             return
         }
         let logURL = dataDir.appendingPathComponent("engine.log")
+        // keep the log small: start a new one past 2 MB, keeping the previous one
+        if let size = (try? FileManager.default.attributesOfItem(atPath: logURL.path))?[.size] as? NSNumber,
+           size.intValue > 2_000_000 {
+            let old = dataDir.appendingPathComponent("engine.log.1")
+            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.moveItem(at: logURL, to: old)
+        }
         if !FileManager.default.fileExists(atPath: logURL.path) {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
         }
@@ -335,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             engine = p
             engineInput = input
         } catch {
-            webView.loadHTMLString(errorPage("NewPipe could not start", htmlEscape(error.localizedDescription)), baseURL: nil)
+            showError("NewPipe could not start", htmlEscape(error.localizedDescription))
         }
     }
 
@@ -346,6 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             let address = line.dropFirst("NPD_READY ".count).trimmingCharacters(in: .whitespaces)
             if baseURL == nil, let url = URL(string: address) {
                 baseURL = url
+                showWebView()
                 webView.load(URLRequest(url: url))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.flushLinks() }
             }
@@ -356,9 +406,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard !quitting, proc === engine else { return }
         baseURL = nil
         let log = dataDir.appendingPathComponent("engine.log").path
-        webView.loadHTMLString(errorPage("NewPipe’s engine stopped",
-                                         "It exited with code \(proc.terminationStatus). Details are in <code>\(htmlEscape(log))</code>. Quit NewPipe (⌘Q) and open it again."),
-                               baseURL: nil)
+        showError("NewPipe’s engine stopped",
+                  "It exited with code \(proc.terminationStatus). Details are in <code>\(htmlEscape(log))</code>. Quit NewPipe (⌘Q) and open it again.")
     }
 
     func stopEngine() {

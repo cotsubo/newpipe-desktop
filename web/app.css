@@ -331,3 +331,22 @@ html[data-theme="light"] .w-desc a, html[data-theme="light"] .comment .ctext a {
   .row .thumb { width: 180px; }
   #view { padding: 16px; }
 }
+
+/* ---------- downloads ---------- */
+.dl-field { display: block; margin: 12px 0 4px; }
+.dl-field > span { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.dl-field select { width: 100%; height: 38px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-2); color: var(--text); padding: 0 10px; font: inherit; }
+.dl-field .muted { font-size: 12px; margin-top: 5px; }
+.modal .tabs { margin-bottom: 4px; }
+.dl-list { display: flex; flex-direction: column; gap: 4px; }
+.dl-row { display: flex; align-items: center; gap: 16px; padding: 10px 12px; border-radius: 12px; background: var(--surface); }
+.dl-row.failed .dl-info { color: var(--accent); }
+.dl-thumb { width: 128px; flex: none; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg-2); }
+.dl-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dl-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.dl-title { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin: 2px 0; }
+.dl-bar > div { height: 100%; background: var(--accent); transition: width .4s; }
+.dl-buttons { display: flex; align-items: center; gap: 8px; flex: none; }
+#nav a .badge[hidden] { display: none; }
+#nav a .badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }

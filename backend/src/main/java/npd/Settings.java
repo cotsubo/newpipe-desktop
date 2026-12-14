@@ -32,6 +32,9 @@ final class Settings {
         DEFAULTS.put("searchHistory", true);
         DEFAULTS.put("remoteSuggestions", true);
         DEFAULTS.put("feedHideWatched", false);
+        DEFAULTS.put("feedHideShorts", false);   // leave YouTube Shorts out of What's New
+        DEFAULTS.put("audioLanguage", "en");     // audio track to play first ("original" = as uploaded)
+        DEFAULTS.put("downloadFolder", "");      // "" = the Downloads folder
         DEFAULTS.put("feedAutoRefresh", true);
         DEFAULTS.put("feedAutoRefreshMinutes", 60);
         DEFAULTS.put("showComments", true);

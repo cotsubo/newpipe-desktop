@@ -81,6 +81,7 @@ final class Server {
     private final Settings settings;
     private final HttpDownloader downloader;
     private final FeedUpdater feed;
+    private final Downloads downloads;
     private final BackupIO backups;
     private final Path dataDir;
     private final Path devWebDir;
@@ -122,6 +123,7 @@ final class Server {
         this.devWebDir = devWebDir;
         this.feed = new FeedUpdater(db);
         this.backups = new BackupIO(db, dataDir);
+        this.downloads = new Downloads(dataDir, settings, downloader, this::info);
     }
 
     String start(final int preferredPort) throws IOException {
@@ -486,6 +488,34 @@ final class Server {
             case "/api/export" -> exportBackup(r);
             case "/api/stats" -> ok(r, statsJson());
             case "/api/open" -> openExternal(r);
+            case "/api/download/options" -> ok(r, downloads.options(r.need("url")));
+            case "/api/downloads" -> ok(r, downloads.list());
+            case "/api/downloads/add" -> ok(r, downloads.add(r.json()));
+            case "/api/downloads/pause" -> {
+                downloads.pause(r.json().getString("id"));
+                ok(r, downloads.list());
+            }
+            case "/api/downloads/resume" -> {
+                downloads.resume(r.json().getString("id"));
+                ok(r, downloads.list());
+            }
+            case "/api/downloads/remove" -> {
+                downloads.remove(r.json().getString("id"));
+                ok(r, downloads.list());
+            }
+            case "/api/downloads/folder" -> {
+                downloads.openFolder();
+                ok(r, obj("ok", true));
+            }
+            case "/api/downloads/clear" -> {
+                downloads.clearFinished();
+                ok(r, downloads.list());
+            }
+            case "/api/downloads/show" -> {
+                final JsonObject j = r.json();
+                downloads.show(j.getString("id"), j.getBoolean("open", false));
+                ok(r, obj("ok", true));
+            }
             default -> {
                 if (p.startsWith("/api/")) {
                     send(r.ex, 404, "text/plain", "no such call".getBytes(StandardCharsets.UTF_8));
@@ -1082,7 +1112,8 @@ final class Server {
         final String g = r.p("group");
         final Long group = g == null || g.isEmpty() ? null : Long.parseLong(g);
         final boolean hide = r.q.containsKey("hideWatched") ? r.b("hideWatched") : settings.bool("feedHideWatched");
-        ok(r, obj("items", Items.rows(db.feed(group, hide, r.i("limit", 60), r.i("offset", 0))),
+        final boolean shorts = r.q.containsKey("hideShorts") ? r.b("hideShorts") : settings.bool("feedHideShorts");
+        ok(r, obj("items", Items.rows(db.feed(group, hide, shorts, r.i("limit", 60), r.i("offset", 0))),
                 "status", feed.status()));
     }
 
@@ -1173,6 +1204,7 @@ final class Server {
     }
 
     void stop() {
+        downloads.shutdown();
         feed.cancelAndWait();
         if (http != null) {
             http.stop(0);

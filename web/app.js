@@ -551,6 +551,7 @@ function itemMenu(it, ctx = {}) {
     { icon: 'queue', label: 'Play next', run: () => enqueue(it, true) },
     { icon: 'playlist', label: 'Add to queue', run: () => enqueue(it, false) },
     { icon: 'playlistAdd', label: 'Add to playlist…', run: () => addToPlaylistDialog(it) },
+    { icon: 'download', label: 'Download…', run: () => downloadDialog(it) },
     'sep',
     it.uploaderUrl ? { icon: 'person', label: 'Go to channel', run: () => go(channelHref(it.uploaderUrl)) } : null,
     { icon: 'link', label: 'Copy link', run: () => copyText(it.url) },
@@ -644,9 +645,11 @@ async function refreshNav() {
     link('#/subscriptions', 'subs', 'Subscriptions'),
     link('#/playlists', 'playlist', 'Playlists'),
     link('#/history', 'history', 'History'),
+    link('#/downloads', 'download', 'Downloads'),
     h('div', { class: 'sep' }),
     link('#/settings', 'settings', 'Settings'));
   markNav();
+  watchDownloads();
 }
 
 function markNav() {
@@ -736,6 +739,16 @@ function resClass(t) {
   return Math.max(Math.min(t.width, t.height), Math.round(Math.max(t.width, t.height) * 9 / 16));
 }
 
+// Which audio track plays when a video has several (YouTube's dubs). With no preference the
+// player took the first track listed, and YouTube lists dubs alphabetically: Arabic. Now: the
+// chosen language (the original recording in it first), else the video's original audio.
+function preferredAudio() {
+  const base = { label: '', channelCount: 2, codec: '' };
+  const lang = S.audioLanguage || 'en';
+  const list = lang === 'original' ? [] : ['main', 'dub', ''].map((role) => ({ ...base, language: lang, role }));
+  return [...list, { ...base, language: '', role: 'main' }];
+}
+
 function configurePlayer() {
   const fixed = S.quality !== 'auto';
   const maxH = parseInt(S.quality, 10) || 1080;
@@ -747,6 +760,7 @@ function configurePlayer() {
       restrictions: { maxPixels: fixed ? Math.ceil(maxH * maxH * 16 / 9 * 1.05) : Infinity },
     },
     preferredVideo: preferredCodecs(),
+    preferredAudio: preferredAudio(),
     // (only with a picture: Shaka 5.3 fails on sound-only streams when these are set)
     preferredDecodingAttributes: P.audioOnly || (P.info && P.info.player.live) ? [] : ['smooth', 'powerEfficient'],
     streaming: {
@@ -1063,6 +1077,7 @@ const routes = [
   [/^#\/local\/(\d+)$/, (c, m) => viewLocalPlaylist(c, +m[1])],
   [/^#\/history(?:\/(search))?$/, (c, m) => viewHistory(c, m[1])],
   [/^#\/settings$/, (c) => viewSettings(c)],
+  [/^#\/downloads$/, (c) => viewDownloads(c)],
   [/^#\/search$/, (c, m, q) => viewSearch(c, q.get('q') || '', q.get('f') || 'all')],
   [/^#\/watch$/, (c, m, q) => viewWatch(c, q.get('url'), q.get('t'))],
   [/^#\/channel$/, (c, m, q) => viewChannel(c, q.get('url'), q.get('tab'))],
@@ -1132,11 +1147,14 @@ function mount(ctx, ...els) {
 async function viewFeed(ctx, groupId) {
   const group = GROUPS.find((g) => g.uid === groupId);
   const hide = !!S.feedHideWatched;
-  const data = await api('feed', { group: groupId, limit: 60, offset: 0, hideWatched: hide ? 1 : 0 });
+  const noShorts = !!S.feedHideShorts;
+  const filters = { hideWatched: hide ? 1 : 0, hideShorts: noShorts ? 1 : 0 };
+  const data = await api('feed', { group: groupId, limit: 60, offset: 0, ...filters });
   const st = data.status;
   const items = data.items;
   const head = h('div', { class: 'page-head' },
     h('h1', { text: group ? group.name : "What's New" }),
+    h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: noShorts, onchange: (e) => { setSetting('feedHideShorts', e.target.checked).then(ctx.rerender); } }), 'Hide Shorts'),
     h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: hide, onchange: (e) => { setSetting('feedHideWatched', e.target.checked).then(ctx.rerender); } }), 'Hide watched'),
     h('button', { class: 'btn', onclick: () => refreshFeed(groupId) }, icon('refresh', 'i sm'), st.running ? `Updating ${st.done}/${st.total}…` : 'Refresh'));
   const chips = h('div', { class: 'chips' },
@@ -1149,7 +1167,7 @@ async function viewFeed(ctx, groupId) {
     const subs = await api('subscriptions');
     if (!ctx.alive()) return;
     const empty = subs.length
-      ? h('div', { class: 'empty' }, hide ? 'Nothing unwatched here.' : 'No new videos yet.', h('br'),
+      ? h('div', { class: 'empty' }, hide || noShorts ? 'Nothing to show with these filters.' : 'No new videos yet.', h('br'),
         h('button', { class: 'btn', onclick: () => refreshFeed(groupId) }, icon('refresh', 'i sm'), 'Check for new videos'))
       : h('div', { class: 'empty' }, 'No subscriptions yet.', h('br'),
         'Bring over everything from NewPipe on your phone (Settings → Backup and restore → Export database), or search for channels and subscribe.', h('br'),
@@ -1163,7 +1181,7 @@ async function viewFeed(ctx, groupId) {
   for (const it of items) grid.append(streamCard(it, ctxItem));
   if (!mount(ctx, head, GROUPS.length ? chips : null, status, grid)) return;
   pager(grid, grid, items.length === 60 ? 60 : null, async (offset) => {
-    const r = await api('feed', { group: groupId, limit: 60, offset, hideWatched: hide ? 1 : 0 });
+    const r = await api('feed', { group: groupId, limit: 60, offset, ...filters });
     all.push(...r.items);
     return { items: r.items, next: r.items.length === 60 ? offset + 60 : null };
   }, (it) => streamCard(it, ctxItem));
@@ -1606,6 +1624,7 @@ function drawWatchDetails(main, info) {
     info.likeCount >= 0 ? h('span', { class: 'btn', style: { cursor: 'default' } }, icon('like', 'i sm'), compact.format(info.likeCount)) : null,
     audioBtn,
     h('button', { class: 'btn', onclick: () => addToPlaylistDialog(info.item) }, icon('playlistAdd', 'i sm'), 'Save'),
+    isLive(info) ? null : h('button', { class: 'btn', onclick: () => downloadDialog(info.item || info) }, icon('download', 'i sm'), 'Download'),
     h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
       { icon: 'link', label: 'Copy link', run: () => copyText(info.url) },
       { icon: 'link', label: 'Copy link at this moment', run: () => copyText(info.url + '&t=' + Math.floor(P.video ? P.video.currentTime : 0)) },
@@ -1772,6 +1791,8 @@ async function viewSettings(ctx) {
         select('quality', [['auto', 'Automatic (adapts to your connection)'], ['2160', '2160p (4K)'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p'], ['240', '240p']])),
       row('Preferred video format', 'Automatic picks the most compact format your computer decodes in hardware: the least data and power. H.264 uses more data for the same picture and stops at 1080p.',
         select('codec', [['auto', 'Automatic'], ['avc1', 'H.264 (most compatible)'], ['vp9', 'VP9']])),
+      row('Audio language', 'For videos with several audio tracks (YouTube’s dubbed versions). When a video has no track in this language, its original audio plays.',
+        select('audioLanguage', AUDIO_LANGUAGES)),
       row('Start videos as audio only', 'Like NewPipe’s background player: sound without the picture.', toggle('audioOnly')),
       row('Autoplay', 'Play a related video when one ends (only when no queue is playing).', toggle('autoplay')),
       row('Resume where you left off', null, toggle('resumePlayback')),
@@ -1785,6 +1806,7 @@ async function viewSettings(ctx) {
       row('Show comments', null, toggle('showComments'))),
     h('section', {},
       h('h2', { text: "What's New" }),
+      row('Hide Shorts', 'Leaves YouTube Shorts out of What’s New and your feed groups.', toggle('feedHideShorts')),
       row('Hide watched videos', null, toggle('feedHideWatched')),
       row('Check for new videos when the app opens', null, toggle('feedAutoRefresh')),
       row('…but not more often than every', null, select('feedAutoRefreshMinutes', [[15, '15 minutes'], [30, '30 minutes'], [60, 'hour'], [180, '3 hours'], [720, '12 hours']]))),
@@ -1793,6 +1815,10 @@ async function viewSettings(ctx) {
       row('Keep watch history', null, toggle('watchHistory')),
       row('Keep search history', null, toggle('searchHistory')),
       row('Search suggestions from YouTube', null, toggle('remoteSuggestions'))),
+    h('section', {},
+      h('h2', { text: 'Downloads' }),
+      row('Download folder', 'Where downloaded videos, sound and captions are saved. Leave empty for your Downloads folder.',
+        h('input', { type: 'text', value: S.downloadFolder || '', placeholder: 'Downloads', style: { minWidth: '260px' }, onchange: (e) => setSetting('downloadFolder', e.target.value.trim()) }))),
     macShell ? updatesSection(row) : null,
     h('section', {},
       h('h2', { text: 'About' }),
@@ -1800,6 +1826,160 @@ async function viewSettings(ctx) {
       row('Library file', null, h('span', { class: 'code', text: st.database })),
       row('Java runtime', null, h('span', { class: 'code', text: st.java }))));
   mount(ctx, view);
+}
+
+// ---------------------------------------------------------------- downloads
+
+function fmtBytes(n) {
+  if (!(n > 0)) return '';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
+}
+
+// Like NewPipe's download dialog: video (any quality; picture and sound are joined), sound
+// only, or captions, with the file name and the audio language.
+async function downloadDialog(item) {
+  const body = h('div', {}, h('div', { class: 'spinner', style: { margin: '20px auto' } }));
+  let kind = 'video';
+  let o = null;
+  const m = modal({ title: 'Download', wide: true, body, buttons: [
+    { label: 'Cancel', cls: 'ghost' },
+    { label: 'Download', cls: 'primary', onclick: (close) => start(close) },
+  ] });
+  try {
+    o = await api('download/options', { url: item.url });
+  } catch (e) {
+    body.replaceChildren(h('div', { text: e.message }));
+    return;
+  }
+  if (o.live || (!o.videos.length && !o.audios.length && !o.captions.length)) {
+    body.replaceChildren(h('div', { text: o.live
+      ? 'A live stream can’t be downloaded while it is live. When it has ended, YouTube usually keeps a recording that you can download.'
+      : 'YouTube offers nothing to download for this video.' }));
+    return;
+  }
+  const opt = (v, l, size) => h('option', { value: v }, l + (size > 0 ? ' · ' + fmtBytes(size) : ''));
+  const maxH = parseInt(S.quality, 10) || 1080;
+  const video = h('select', {}, o.videos.map((v) => opt(v.id, v.label, v.size)));
+  const pick = o.videos.find((v) => v.codec === 'H.264' && v.height <= maxH && v.id.startsWith('v:')) || o.videos[0];
+  if (pick) video.value = pick.id;
+  const audio = h('select', {}, o.audios.map((a) => opt(a.id, a.label, a.size)));
+  const track = h('select', {}, o.tracks.map((t) => h('option', { value: t.id }, t.name)));
+  if (o.track) track.value = o.track;
+  const caption = h('select', {}, o.captions.map((c) => h('option', { value: c.index }, c.label)));
+  const capFormat = h('select', {}, h('option', { value: 'srt' }, 'SRT (works with most players)'), h('option', { value: 'vtt' }, 'WebVTT'));
+  const name = h('input', { type: 'text', value: o.title });
+  const field = (label, control, hint) => h('label', { class: 'dl-field' }, h('span', { text: label }), control, hint ? h('div', { class: 'muted', text: hint }) : null);
+  // built when shown: the audio language picker moves between the Video and Audio tabs
+  const panes = {
+    video: () => o.videos.length ? [field('Quality', video, 'MP4 (H.264) plays everywhere, QuickTime included. WebM and AV1 are smaller but need a player such as VLC or IINA, or a web browser.'),
+      o.tracks.length > 1 ? field('Audio language', track) : null]
+      : [h('div', { class: 'muted', text: 'This video cannot be downloaded as a video.' })],
+    audio: () => o.audios.length ? [field('Format', audio, 'M4A plays everywhere. Opus sounds the same at a smaller size.'),
+      o.tracks.length > 1 ? field('Audio language', track) : null]
+      : [h('div', { class: 'muted', text: 'This video has no sound to download on its own.' })],
+    captions: () => o.captions.length ? [field('Language', caption), field('Format', capFormat)]
+      : [h('div', { class: 'muted', text: 'This video has no captions.' })],
+  };
+  const pane = h('div', { class: 'dl-pane' });
+  const tabs = h('div', { class: 'tabs' }, [['video', 'Video'], ['audio', 'Audio'], ['captions', 'Captions']].map(([k, l]) =>
+    h('button', { class: 'tab', type: 'button', 'data-k': k, onclick: () => show(k) }, l)));
+  const show = (k) => {
+    kind = k;
+    for (const b of $$('.tab', tabs)) b.classList.toggle('on', b.dataset.k === k);
+    pane.replaceChildren(...panes[k]().filter(Boolean));
+  };
+  body.replaceChildren(tabs, pane, field('File name', name), h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' }, text: 'Saved to ' + o.folder }));
+  show(o.videos.length ? 'video' : 'audio');
+
+  async function start(close) {
+    if (!o) { close(); return; }   // still loading, or YouTube said no
+    const sel = (el) => el.options[el.selectedIndex];
+    let spec;
+    if (kind === 'video' && o.videos.length) spec = { kind, choice: video.value, label: sel(video).textContent.split(' · ').slice(0, 2).join(' · ') };
+    else if (kind === 'audio' && o.audios.length) spec = { kind, choice: audio.value, label: sel(audio).textContent.split(' · ')[0] };
+    else if (kind === 'captions' && o.captions.length) spec = { kind, choice: capFormat.value, caption: +caption.value, label: sel(caption).textContent + ' · ' + capFormat.value.toUpperCase() };
+    else { close(); return; }
+    if (kind !== 'captions' && o.tracks.length > 1) { spec.track = track.value; spec.label += ' · ' + sel(track).textContent; }
+    try {
+      await post('downloads/add', { url: o.url, name: name.value.trim(), ...spec });
+      close();
+      toast(`Downloading “${o.title}”`, 5000, { label: 'Show', run: () => go('#/downloads') });
+      watchDownloads();
+    } catch (e) { toast(e.message); }
+  }
+}
+
+// While something downloads: keep the sidebar count and an open Downloads page up to date.
+let dlTimer = null;
+async function watchDownloads() {
+  if (dlTimer) return;
+  const tick = async () => {
+    let d = null;
+    try { d = await api('downloads'); } catch { /* engine busy */ }
+    const link = $('#nav a[data-path="#/downloads"]');
+    if (link && d) {
+      let badge = $('.badge', link);
+      if (!badge) { badge = h('b', { class: 'badge' }); link.append(badge); }
+      badge.textContent = d.active ? String(d.active) : '';
+      badge.hidden = !d.active;
+    }
+    if (d && dlPage && dlPage.isConnected) drawDownloads(d);
+    dlTimer = d && (d.active || (dlPage && dlPage.isConnected)) ? setTimeout(tick, 1000) : null;
+  };
+  dlTimer = setTimeout(tick, 0);
+}
+
+let dlPage = null;
+async function viewDownloads(ctx) {
+  const d = await api('downloads');
+  dlPage = h('div', { class: 'dl-list' });
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'Downloads' }),
+    h('button', { class: 'btn', onclick: () => post('downloads/folder').catch((e) => toast(e.message)) }, icon('group', 'i sm'), 'Open folder'),
+    h('button', { class: 'btn ghost', onclick: async () => drawDownloads(await post('downloads/clear')) }, 'Clear finished'));
+  if (!mount(ctx, head, dlPage)) return;
+  drawDownloads(d);
+  watchDownloads();
+}
+
+const DL_STATUS = { queued: 'Waiting', running: 'Downloading', paused: 'Paused', failed: 'Failed', done: 'Done' };
+function drawDownloads(d) {
+  if (!dlPage) return;
+  if (!d.items.length) {
+    dlPage.replaceChildren(h('div', { class: 'empty' }, 'Nothing downloaded yet.', h('br'), 'Use Download on any video, or Download… in its ⋮ menu.'));
+    return;
+  }
+  const act = (path, j) => async () => { try { drawDownloads(await post('downloads/' + path, { id: j.id })); } catch (e) { toast(e.message); } };
+  const rows = d.items.map((j) => {
+    const live = j.status === 'running' || j.status === 'queued' || j.status === 'paused';
+    const pct = j.total > 0 ? Math.min(100, Math.round(j.done * 100 / j.total)) : 0;
+    const amount = j.status === 'done' ? fmtBytes(j.total)
+      : j.total > 0 ? `${fmtBytes(j.done) || '0 B'} of ${fmtBytes(j.total)}` : fmtBytes(j.done);
+    const phase = j.phase === 'joining' ? 'Joining picture and sound…' : j.phase === 'converting' ? 'Finishing…' : '';
+    const info = phase || [DL_STATUS[j.status] || j.status, amount, j.status === 'running' && j.speed > 0 ? fmtBytes(j.speed) + '/s' : ''].filter(Boolean).join(' · ');
+    const buttons = [];
+    if (j.status === 'running' || j.status === 'queued') buttons.push(h('button', { class: 'btn', onclick: act('pause', j) }, 'Pause'));
+    if (j.status === 'paused' || j.status === 'failed') buttons.push(h('button', { class: 'btn', onclick: act('resume', j) }, j.status === 'failed' ? 'Try again' : 'Resume'));
+    if (j.status === 'done') {
+      buttons.push(h('button', { class: 'btn', onclick: () => post('downloads/show', { id: j.id, open: true }).catch((e) => toast(e.message)) }, 'Open'));
+      buttons.push(h('button', { class: 'btn ghost', onclick: () => post('downloads/show', { id: j.id }).catch((e) => toast(e.message)) }, S.platform === 'mac' ? 'Show in Finder' : 'Show in folder'));
+    }
+    buttons.push(h('button', { class: 'icon-btn', title: live || j.status === 'failed' ? 'Cancel and remove' : 'Remove from the list (the file stays)', onclick: async () => {
+      if (j.status !== 'done' && !await confirmBox('Cancel this download?', `“${j.title}” will stop, and what was downloaded so far is deleted.`, 'Cancel download', true)) return;
+      act('remove', j)();
+    } }, icon('close', 'i sm')));
+    return h('div', { class: 'dl-row' + (j.status === 'failed' ? ' failed' : '') },
+      h('a', { class: 'dl-thumb', href: watchHref(j.url) }, j.thumbnail ? h('img', { src: j.thumbnail, alt: '', loading: 'lazy' }) : null),
+      h('div', { class: 'dl-text' },
+        h('a', { class: 'dl-title', href: watchHref(j.url), text: j.title }),
+        h('div', { class: 'muted', text: [j.fileName, j.label].filter(Boolean).join(' · ') }),
+        live ? h('div', { class: 'dl-bar' }, h('div', { style: { width: pct + '%' } })) : null,
+        h('div', { class: 'muted dl-info', text: j.status === 'failed' && j.error ? `${info}: ${j.error}` : info })),
+      h('div', { class: 'dl-buttons' }, buttons));
+  });
+  dlPage.replaceChildren(...rows);
 }
 
 // ---------------------------------------------------------------- updates (Mac app)
@@ -1839,6 +2019,8 @@ function showUpdateState(st) {
   updateUi.btn.textContent = st.ready ? 'Restart now' : 'Check now';
   updateUi.btn.className = st.ready ? 'btn red' : 'btn';
 }
+
+const AUDIO_LANGUAGES = [['en', 'English'], ['original', 'The video’s original language'], ['es', 'Spanish'], ['pt', 'Portuguese'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['nl', 'Dutch'], ['pl', 'Polish'], ['ru', 'Russian'], ['uk', 'Ukrainian'], ['tr', 'Turkish'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['id', 'Indonesian'], ['vi', 'Vietnamese'], ['th', 'Thai'], ['ja', 'Japanese'], ['ko', 'Korean'], ['zh', 'Chinese']];
 
 const COUNTRIES = [['US', 'United States'], ['GB', 'United Kingdom'], ['CA', 'Canada'], ['AU', 'Australia'], ['IE', 'Ireland'], ['NZ', 'New Zealand'], ['IN', 'India'], ['DE', 'Germany'], ['FR', 'France'], ['ES', 'Spain'], ['IT', 'Italy'], ['NL', 'Netherlands'], ['BR', 'Brazil'], ['MX', 'Mexico'], ['JP', 'Japan'], ['KR', 'South Korea'], ['PH', 'Philippines'], ['ZA', 'South Africa']];
 

@@ -7,11 +7,19 @@ backup made here opens on the phone.
 
 What it does:
 
-- **What's New**: your subscriptions' latest videos, with your NewPipe feed groups, a
-  "hide watched" switch and automatic refresh (about 650 channels in under a minute).
+- **What's New**: your subscriptions' latest videos, with your NewPipe feed groups,
+  "hide Shorts" and "hide watched" switches and automatic refresh (about 650 channels in
+  under a minute).
 - **Player**: picks the quality you set (default 1080p) or adapts to your connection.
   It has captions, chapters, playback speed, audio only and full screen, and resumes
   where you left off. A small player keeps playing in the corner while you browse.
+  Videos that YouTube dubbed into other languages play in English (or the language you
+  choose in Settings), else in their original language.
+- **Downloads**, as in NewPipe on Android: a video at any quality up to 4K (picture and sound
+  are fetched apart and joined into one MP4 or WebM file), the sound alone (M4A or Opus), or
+  captions (SRT or WebVTT). Downloads run three connections at a time, can be paused, and
+  carry on where they stopped, also after NewPipe was closed. They go to your Downloads
+  folder unless you choose another one in Settings.
 - **Queue**: play a whole playlist, shuffle it, or add videos to play next.
 - **Search, channels, playlists, comments, Trending** (the topic lists YouTube still has).
 - **Library**: subscriptions, feed groups, local playlists, saved playlists, watch and
@@ -58,8 +66,9 @@ Downloads folder, which NewPipe on the phone can import.
 
 ```
 backend/   Java engine: NewPipe Extractor, the library (SQLite, NewPipe schema v9),
-           a local server on 127.0.0.1 behind a random secret path, a video proxy
-           and DASH manifests built from NewPipe's stream list
+           a local server on 127.0.0.1 behind a random secret path, a video proxy,
+           DASH manifests built from NewPipe's stream list, and downloads (joined with
+           NewPipe's own MP4/WebM/Ogg writers, in org/schabi/newpipe/streams)
 web/       the interface (plain HTML/CSS/JS) and the Shaka video player
 linux/     the Linux window: GTK 3 + WebKitGTK (Python)
 mac/       the macOS window: AppKit + WKWebView (Swift)
@@ -94,5 +103,7 @@ YouTube changes often, and NewPipe Extractor follows. When videos stop loading:
 
 ## License
 
-GNU GPL v3 or later, the same as NewPipe. Shaka Player and mux.js are Apache 2.0.
+GNU GPL v3 or later, the same as NewPipe. The MP4, WebM and Ogg writers in
+`backend/src/main/java/org/schabi/newpipe/streams` come from the NewPipe app (GPL v3 or
+later, the NewPipe team). Shaka Player and mux.js are Apache 2.0.
 This project is not affiliated with the NewPipe team.

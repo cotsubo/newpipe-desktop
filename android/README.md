@@ -45,9 +45,15 @@ hour, while it's on the same network as the Mac and NewPipe is open there. Phone
 - The phone keeps its pairing in a private file (`no_backup/npd-sync.json`) that neither
   Android's backup nor NewPipe's "Export database" includes.
 
-One limit: the pairing page is plain HTTP on your home network. Someone able to intercept
-traffic on that network during the 15 minutes could serve a fake page and pair first; the Mac's
-list would then show their device instead of your phone. Unpair it if you ever see that.
+The QR code opens a small static page on GitHub Pages (`docs/pair/` in this repository), which
+hands the code to NewPipe Sync and offers the download. The code is in the part of the address
+after `#`, so it never leaves the phone, and the page's security policy lets it load or send
+nothing. The browser needs only the internet: on Android 17 a browser may not reach devices on
+the home network unless allowed, and with the page on GitHub it doesn't need to.
+
+One limit: the QR code on the Mac's screen is the key. Someone who scans it before your phone,
+within its 15 minutes, pairs instead; the Mac's list would then show their device. Unpair it if
+you ever see that.
 
 The protocol: one endpoint, `POST /npd-sync/1`, body `{"v":1,"k":keyId,"n":nonce,"c":sealed}`.
 Requests: `hello`, `sync {reset, applied, state}` → `{token, state, ids, macChanges}`, `ack
@@ -64,7 +70,8 @@ and runs on both the Mac (JDBC) and the phone (Room's connection).
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/`, never on GitHub) |
 | `release.sh` | signs a GitHub-built APK on the Mac and publishes it |
 | `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself |
-| `../.github/workflows/android.yml` | builds the (unsigned) APK on GitHub, then runs `e2e.sh`; started by hand |
+| `../.github/workflows/android.yml` | builds the (unsigned) APK on GitHub, then runs `e2e.sh`; for pull requests that change `android/` or `sync/`, or by hand |
+| `../docs/pair/index.html` | the page the pairing code opens (GitHub Pages, from `docs/` on `main`) |
 
 What `apply.py` changes in NewPipe: starts sync in `App.onCreate`; marks the library replaced in
 `BackupRestoreSettingsFragment.finishImport`; adds "Sync with your Mac" to `main_settings.xml`

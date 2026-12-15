@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The pairing code is in the part of the address after '#', which browsers never send to any
+     server. This page loads nothing from anywhere and may not send anything: -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Pair with NewPipe on your Mac</title>
+<style>
+  body { font: 17px/1.45 system-ui, sans-serif; margin: 0; padding: 28px 22px; background: #111; color: #eee; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p { color: #bbb; margin: 0 0 18px; }
+  a.b { display: block; text-align: center; padding: 15px; border-radius: 12px; font-weight: 600;
+        text-decoration: none; margin: 0 0 12px; }
+  a.open { background: #e53935; color: #fff; }
+  a.dl { background: #2a2a2a; color: #eee; }
+  small { color: #888; display: block; margin-top: 18px; }
+</style>
+</head>
+<body>
+<h1 id="title">Sync with your Mac</h1>
+<p id="text">Tap <b>Open in NewPipe Sync</b>. No NewPipe Sync on this phone yet? Tap <b>Download</b>,
+install it (Android asks once to allow installs from the browser), then come back here and tap Open.</p>
+<a class="b open" id="open" href="#">Open in NewPipe Sync</a>
+<a class="b dl" href="https://github.com/cotsubo/newpipe-desktop/releases/download/android-update/NewPipeSync.apk">Download NewPipe Sync</a>
+<small>The pairing code works once, for 15 minutes. It stays on this phone: it is only in this
+page's address, after the #, which isn't sent anywhere.</small>
+<script>
+(function () {
+  var title = document.getElementById('title');
+  var text = document.getElementById('text');
+  var open = document.getElementById('open');
+  var intro = text.innerHTML;
+
+  function render() {
+    var q = location.hash.slice(1);
+    var fields = {};
+    q.split('&').forEach(function (part) {
+      var eq = part.indexOf('=');
+      if (eq > 0) {
+        try { fields[part.slice(0, eq)] = decodeURIComponent(part.slice(eq + 1)); } catch (e) { /* skip */ }
+      }
+    });
+    var complete = ['v', 'k', 's', 'm', 'p', 'h'].every(function (k) { return fields[k]; });
+    if (!complete) {
+      title.textContent = 'Sync with your Mac';
+      document.title = 'Pair with NewPipe on your Mac';
+      text.textContent = 'This page needs the pairing code from the Mac: in NewPipe on the Mac, open ' +
+        'Settings → Sync with your phone → Pair a phone, and scan the code with this phone’s camera.';
+      open.style.display = 'none';
+      open.href = '#';
+      return;
+    }
+    title.textContent = 'Sync with ' + (fields.n || 'your Mac');
+    document.title = 'Pair with ' + (fields.n || 'your Mac');
+    text.innerHTML = intro;
+    open.style.display = '';
+    // Opens NewPipe Sync with the code (it asks before pairing). The app's own link works in
+    // Chrome, Firefox and the rest; the Download button covers a phone without the app.
+    open.href = 'newpipesync://pair?' + q;
+  }
+
+  render();
+  window.addEventListener('hashchange', render);
+})();
+</script>
+</body>
+</html>

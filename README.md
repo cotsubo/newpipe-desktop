@@ -88,6 +88,7 @@ mac/       the macOS window: AppKit + WKWebView (Swift)
 sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
            (sync/test/run.sh)
 android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release
+docs/      the page the phone pairing code opens (GitHub Pages)
 packaging/ Debian package and macOS app/dmg build scripts, icons
 ```
 

@@ -68,6 +68,7 @@ public final class Main {
         }));
         System.out.println("NPD_READY " + url);
         System.out.flush();
+        server.startBackground();
 
         if (watchStdin) {
             // The window holds our stdin open; when it closes (window quit or crashed), stop.

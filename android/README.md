@@ -1,0 +1,109 @@
+# NewPipe Sync (Android)
+
+NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) with one thing added:
+it keeps its **subscriptions, playlists and saved playlists** the same as NewPipe Desktop's on
+your Mac, both ways, over your home Wi-Fi. It installs beside the official NewPipe (app id
+`org.schabi.newpipe.sync`, name "NewPipe Sync").
+
+This folder doesn't hold a copy of NewPipe. It holds the sync code and a script that adds it to
+a checkout of an official NewPipe release, so moving to a new NewPipe is a small merge.
+
+## Using it
+
+1. On the Mac: NewPipe → Settings → **Sync with your phone** → turn it on → **Pair a phone**.
+2. Scan the code with the phone's camera and open the link. The page that opens has **Download
+   NewPipe Sync** (first time) and **Open in NewPipe Sync**.
+3. Tap Open, then Pair. The first sync brings everything from the Mac and sends the phone's
+   additions to the Mac; it removes nothing.
+
+After that the phone syncs by itself: when NewPipe Sync opens, when you leave it, and about every
+hour, while it's on the same network as the Mac and NewPipe is open there. Phone: Settings →
+**Sync with your Mac** shows the last sync, Sync now and Unpair.
+
+## How syncing works
+
+- The Mac is the hub; phones connect to it (port 47321, or the next free one). The Mac announces
+  itself with Bonjour (`_npdsync._tcp`, TXT `id=<mac id>`), so a phone finds it after its address
+  changes.
+- Pairing hands the phone a 32-byte key in the QR code (in the part of the link after `#`, which
+  browsers never send anywhere). Every request and answer is sealed with AES-256-GCM; requests
+  carry a time and a growing number, so old ones can't be replayed. A pairing code works once,
+  for 15 minutes, and binds to the first phone that uses it. The Mac only answers devices on
+  private network addresses.
+- Each sync is a **three-way merge** against what both sides had after the last sync with that
+  phone (kept on the Mac):
+  - added on one side → added on the other; removed on one side → removed on the other
+  - a playlist removed on one side but changed on the other since is kept
+  - playlist items: both sides' additions are kept; the order comes from the side that
+    rearranged the playlist
+  - with no earlier sync (first pairing, or after "Import database" on the phone or "Replace"
+    on the Mac) it only adds: what either side has, both get
+- If the phone's library changes while the Mac is merging, the phone saves nothing and syncs
+  again, so an edit made in those seconds is never overwritten.
+- Before a sync takes anything away on the Mac, the Mac saves a copy of its library in
+  `backups/` (at most one every ten minutes; the ten newest are kept).
+- The phone keeps its pairing in a private file (`no_backup/npd-sync.json`) that neither
+  Android's backup nor NewPipe's "Export database" includes.
+
+One limit: the pairing page is plain HTTP on your home network. Someone able to intercept
+traffic on that network during the 15 minutes could serve a fake page and pair first; the Mac's
+list would then show their device instead of your phone. Unpair it if you ever see that.
+
+The protocol: one endpoint, `POST /npd-sync/1`, body `{"v":1,"k":keyId,"n":nonce,"c":sealed}`.
+Requests: `hello`, `sync {reset, applied, state}` → `{token, state, ids, macChanges}`, `ack
+{token, phoneChanges}`, `bye`. The shared code is in [`../sync/java/npd/sync`](../sync/java/npd/sync)
+and runs on both the Mac (JDBC) and the phone (Room's connection).
+
+## Files
+
+| | |
+|---|---|
+| `upstream.properties` | the NewPipe release it's built on, our build number, the signing certificate's hash |
+| `apply.py` | adds the sync to a NewPipe checkout (anchored edits; stops if NewPipe changed a spot) |
+| `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
+| `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/`, never on GitHub) |
+| `release.sh` | signs a GitHub-built APK on the Mac and publishes it |
+| `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself |
+| `../.github/workflows/android.yml` | builds the (unsigned) APK on GitHub, then runs `e2e.sh`; started by hand |
+
+What `apply.py` changes in NewPipe: starts sync in `App.onCreate`; marks the library replaced in
+`BackupRestoreSettingsFragment.finishImport`; adds "Sync with your Mac" to `main_settings.xml`
+and the pairing activity to the manifest; names the app "NewPipe Sync"; points NewPipe's own
+update check (`NewVersionWorker`) at our `android-update/data.json` and trusts our certificate
+(`ReleaseVersionUtil`); keeps our classes in `proguard-rules.pro`.
+
+## Building and publishing
+
+1. GitHub → Actions → **Build NewPipe Sync (Android)** → Run workflow (on `main`). It also runs
+   for pull requests that change `android/` or `sync/`, with an emulator test (`e2e.sh`).
+2. On the Mac, with the run's id: `android/release.sh <run id>`. It signs the APK and publishes
+   `android-v<version>` plus the `android-update` downloads (never marked "latest": the Mac
+   app's updater reads the latest release).
+
+To try a build locally instead (needs the Android SDK with licenses accepted, and some disk):
+
+```bash
+git clone --depth 1 --branch v0.29.3 https://github.com/TeamNewPipe/NewPipe.git android/build/NewPipe
+python3 android/apply.py android/build/NewPipe
+cd android/build/NewPipe && ./gradlew assembleRelease -DpackageSuffix=.sync -DversionCodeOverride=101701 -DversionNameSuffix=-sync.1
+```
+
+## Merging a new NewPipe release
+
+Both apps watch TeamNewPipe's releases and say when one is out ("ask Claude to merge it"). Then:
+
+1. **NewPipe (the phone app)**: set `newpipe_tag` in `upstream.properties` to the new tag and
+   `sync_revision` back to 1. Clone the new tag and run `apply.py` on it. If an anchor moved,
+   `apply.py` says which one; adjust it to the new code. Read the new release's database changes
+   (`app/src/main/java/org/schabi/newpipe/database/Migrations*`, `AppDatabase` version): the sync
+   reads and writes `subscriptions`, `playlists`, `playlist_stream_join`, `streams` and
+   `remote_playlists` directly. If those changed, update `sync/java/npd/sync/LibraryDb.java` (and
+   the Mac's schema in `backend/src/main/resources/npd/schema.sql`).
+2. **NewPipe Extractor (inside the Mac app)**: if the new NewPipe uses a newer extractor, update
+   it in `backend/build.gradle.kts` and `Upstream.EXTRACTOR`.
+3. Set `Upstream.NEWPIPE` (Mac engine, `backend/src/main/java/npd/Upstream.java`) to the new tag,
+   so the Mac's notice goes away.
+4. Run the sync tests, build the APK (above), install it over the old one, check a sync, and
+   release both apps.
+
+Our own fixes without a new NewPipe: raise `sync_revision` (2, 3, …).

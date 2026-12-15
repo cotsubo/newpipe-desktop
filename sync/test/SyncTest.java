@@ -341,8 +341,12 @@ public class SyncTest {
         final JsonObject pair = api("sync/pair", "{}");
         final String link = pair.getString("link");
         check(link != null && link.startsWith("newpipesync://pair?"), "pairing link made");
-        check(pair.getString("qr", "").startsWith("<svg") && pair.getString("url", "").contains("/pair#v=1&"),
+        check(pair.getString("qr", "").startsWith("<svg") && pair.getString("url", "").startsWith("https://cotsubo.github.io/newpipe-desktop/pair/#v=1&"),
                 "QR code of the pairing page's address");
+        final java.net.HttpURLConnection page = (java.net.HttpURLConnection)
+                new java.net.URL("http://127.0.0.1:" + on.getInt("port") + "/pair").openConnection();
+        check(page.getResponseCode() == 404, "no pairing page of its own on the home network (it's on GitHub)");
+        page.disconnect();
 
         newLibrary(work.resolve("phone1.db")).close();
         final Phone ph = new Phone(work.resolve("phone1.db"), "phone-1", "Test Phone");

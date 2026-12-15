@@ -47,10 +47,15 @@ import java.util.concurrent.Executors;
  */
 final class PhoneSync {
     static final int DEFAULT_PORT = 47321;
-    /** NewPipe Sync's Android package name. */
-    static final String ANDROID_PACKAGE = "org.schabi.newpipe.sync";
     static final String APK_URL =
             "https://github.com/cotsubo/newpipe-desktop/releases/download/android-update/NewPipeSync.apk";
+    /**
+     * The page the pairing code opens on the phone (docs/pair/ on GitHub Pages). It hands the code
+     * to NewPipe Sync and offers the download. It only needs the internet, so a browser without
+     * access to the home network (Android 17 asks per app) works too; and the code, after '#',
+     * never leaves the phone.
+     */
+    static final String PAIR_PAGE = "https://cotsubo.github.io/newpipe-desktop/pair/";
     private static final long OFFER_MS = 15 * 60_000L;
     private static final long CLOCK_SKEW_MS = 24 * 3600_000L;
 
@@ -193,7 +198,6 @@ final class PhoneSync {
             save();
         }
         lan.createContext(PhoneClient.PATH, this::handle);
-        lan.createContext("/pair", this::pairPage);
         // a few threads, so one slow phone doesn't hold up another (syncs still run one at a time)
         lan.setExecutor(Executors.newFixedThreadPool(4, r -> {
             final Thread t = new Thread(r, "phone-sync");
@@ -274,10 +278,9 @@ final class PhoneSync {
         final String query = "v=1&k=" + keyId + "&s=" + Crypto.b64(secret)
                 + "&m=" + store.getString("macId") + "&n=" + enc(macName) + "&p=" + port
                 + "&h=" + String.join(",", ips);
-        // Camera apps open web links, not app links: the code opens a small page this Mac serves,
-        // which hands the pairing to NewPipe Sync (or offers to download it). The part after '#'
-        // never leaves the phone: browsers don't send it.
-        final String url = "http://" + ips.get(0) + ":" + port + "/pair#" + query;
+        // Camera apps open web links, not app links: the code opens PAIR_PAGE, which hands the
+        // pairing to NewPipe Sync (or offers to download it)
+        final String url = PAIR_PAGE + "#" + query;
         final JsonObject o = new JsonObject();
         o.put("link", "newpipesync://pair?" + query);
         o.put("url", url);
@@ -425,56 +428,6 @@ final class PhoneSync {
             default:
                 throw new Refused("Unknown request: " + op);
         }
-    }
-
-    /** The page the pairing code opens on the phone. */
-    private void pairPage(final HttpExchange ex) throws IOException {
-        try (ex) {
-            final boolean active;
-            synchronized (this) {
-                dropExpiredOffers();
-                active = !offers.isEmpty();
-            }
-            if (!fromHomeNetwork(ex.getRemoteAddress().getAddress()) || !"GET".equals(ex.getRequestMethod())
-                    || !"/pair".equals(ex.getRequestURI().getPath())) {
-                plain(ex, 404, "{}");
-                return;
-            }
-            final String name = html(macName);
-            final String page = "<!doctype html><html><head><meta charset=utf-8>"
-                    + "<meta name=viewport content='width=device-width,initial-scale=1'>"
-                    + "<title>Pair with " + name + "</title><style>"
-                    + "body{font:17px/1.45 system-ui,sans-serif;margin:0;padding:28px 22px;background:#111;color:#eee}"
-                    + "h1{font-size:22px;margin:0 0 6px}p{color:#bbb;margin:0 0 18px}"
-                    + "a.b{display:block;text-align:center;padding:15px;border-radius:12px;font-weight:600;"
-                    + "text-decoration:none;margin:0 0 12px}a.open{background:#e53935;color:#fff}"
-                    + "a.dl{background:#2a2a2a;color:#eee}small{color:#888;display:block;margin-top:18px}"
-                    + "</style></head><body><h1>Sync with " + name + "</h1>"
-                    + (active ? "" : "<p>This pairing code has expired. On the Mac, click Pair a phone again.</p>")
-                    + "<p id=t>Tap <b>Open in NewPipe Sync</b>. No NewPipe Sync on this phone yet? Tap "
-                    + "<b>Download</b>, install it (Android asks once to allow installs from the browser), "
-                    + "then come back here and tap Open.</p>"
-                    + "<a class='b open' id=open href='#'>Open in NewPipe Sync</a>"
-                    + "<a class='b dl' href='" + APK_URL + "'>Download NewPipe Sync</a>"
-                    + "<small>The pairing code works once, for 15 minutes.</small>"
-                    + "<script>var q=location.hash.slice(1);var a=document.getElementById('open');"
-                    + "if(!q){document.getElementById('t').textContent='Scan the code on the Mac again.';a.style.display='none'}"
-                    + "else if(/Android/i.test(navigator.userAgent)){a.href='intent://pair?'+q+'#Intent;scheme=newpipesync;package="
-                    + ANDROID_PACKAGE + ";S.browser_fallback_url='+encodeURIComponent('" + APK_URL + "')+';end'}"
-                    + "else{a.href='newpipesync://pair?'+q}</script></body></html>";
-            final byte[] b = page.getBytes(StandardCharsets.UTF_8);
-            ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-            ex.getResponseHeaders().set("Cache-Control", "no-store");
-            ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
-            ex.sendResponseHeaders(200, b.length);
-            try (OutputStream os = ex.getResponseBody()) {
-                os.write(b);
-            }
-        }
-    }
-
-    private static String html(final String s) {
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace("\"", "&quot;");
     }
 
     // ------------------------------------------------------------------ sync

@@ -71,7 +71,7 @@ public final class PairActivity extends AppCompatActivity {
                         + "the Mac and NewPipe is open there. See Settings → Sync with your Mac.";
             } catch (final PhoneClient.SyncException e) {
                 title = "Pairing didn't work";
-                text = e.getMessage();
+                text = NpdSync.message(this, e);
             }
             final String t = title;
             final String m = text;

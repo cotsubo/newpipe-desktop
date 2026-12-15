@@ -110,7 +110,7 @@ public final class NpdSync {
                 return st.lastResult;
             } catch (final PhoneClient.SyncException e) {
                 Log.w(TAG, "sync: " + e.getMessage(), e.getCause());
-                st.lastError = e.getMessage();
+                st.lastError = message(context, e);
                 st.lastErrorKind = e.kind.name();
                 return e.getMessage();
             } finally {
@@ -162,10 +162,10 @@ public final class NpdSync {
                     st.lastResult = describe(r);
                     return st.lastResult;
                 } catch (final PhoneClient.SyncException e) {
-                    st.lastError = e.getMessage();
+                    st.lastError = message(context, e);
                     st.lastErrorKind = e.kind.name();
                     return "Paired with " + p.macName + ", but the first sync failed: "
-                            + e.getMessage();
+                            + st.lastError;
                 }
             } finally {
                 st.lastAttempt = System.currentTimeMillis();
@@ -218,9 +218,9 @@ public final class NpdSync {
     }
 
     static String describe(final PhoneClient.Result r) {
-        final String here = r.phone == null || !r.phone.any() ? "" : "here: " + r.phone;
+        final String here = r.phone == null || !r.phone.any() ? "" : "On this phone: " + r.phone;
         final String mac = r.mac == null || r.mac.isEmpty() || "no changes".equals(r.mac)
-                ? "" : "on the Mac: " + r.mac;
+                ? "" : (here.isEmpty() ? "On the Mac: " : "on the Mac: ") + r.mac;
         if (here.isEmpty() && mac.isEmpty()) {
             return "Everything was already the same.";
         }
@@ -256,6 +256,27 @@ public final class NpdSync {
         d.name = name;
         d.app = BuildConfig.VERSION_NAME;
         return d;
+    }
+
+    /**
+     * What went wrong, for the user. A VPN that sends home-network traffic away too is the
+     * likeliest reason the Mac can't be reached, so that case says how to let it through.
+     */
+    static String message(final Context context, final PhoneClient.SyncException e) {
+        if (e.kind != PhoneClient.SyncException.Kind.UNREACHABLE || !onVpn(context)) {
+            return e.getMessage();
+        }
+        return e.getMessage() + " This phone is using a VPN, which can keep it from reaching the"
+                + " Mac: in the VPN app, allow LAN connections, or leave NewPipe Sync out of the"
+                + " VPN (split tunneling).";
+    }
+
+    private static boolean onVpn(final Context context) {
+        final ConnectivityManager cm = (ConnectivityManager) context.getApplicationContext()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        final Network n = cm == null ? null : cm.getActiveNetwork();
+        final NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+        return c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
     }
 
     /** On Wi-Fi or Ethernet, where the Mac can be. */

@@ -194,7 +194,8 @@ final class PhoneSync {
         }
         lan.createContext(PhoneClient.PATH, this::handle);
         lan.createContext("/pair", this::pairPage);
-        lan.setExecutor(Executors.newSingleThreadExecutor(r -> {
+        // a few threads, so one slow phone doesn't hold up another (syncs still run one at a time)
+        lan.setExecutor(Executors.newFixedThreadPool(4, r -> {
             final Thread t = new Thread(r, "phone-sync");
             t.setDaemon(true);
             return t;

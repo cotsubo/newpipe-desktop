@@ -28,6 +28,12 @@ public final class Main {
     }
 
     public static void main(final String[] args) throws Exception {
+        // a request that hasn't fully arrived after a minute is dropped: a phone that leaves the
+        // network halfway through one would otherwise hold its connection open for good (this
+        // engine's own requests are small and local; set before any server starts)
+        if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
+            System.setProperty("sun.net.httpserver.maxReqTime", "60");
+        }
         Path dataDir = defaultDataDir();
         Path devWeb = null;
         int port = 47318;

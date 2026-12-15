@@ -68,6 +68,9 @@ const ICONS = {
   pin: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
   heart: 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
   check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+  mini: 'M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z',
+  up: 'M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z',
+  down: 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z',
 };
 
 function icon(name, cls = 'i') {
@@ -493,6 +496,7 @@ function streamRow(it, ctx = {}) {
         : [h('div', { class: 'meta', text: metaLine(it) }),
           h('div', { class: 'uploader' }, it.uploaderAvatar ? h('img', { src: it.uploaderAvatar, loading: 'lazy', alt: '' }) : null,
             uploaderLink(it), it.verified ? verifiedMark() : null)]),
+    ctx.trail || null,
     moreBtn(it, ctx));
   return row;
 }
@@ -547,9 +551,10 @@ function moreBtn(it, ctx = {}) {
 
 function itemMenu(it, ctx = {}) {
   return [
-    { icon: 'headphones', label: 'Play in the background', run: () => playInBackground(it, true) },
-    { icon: 'queue', label: 'Play next', run: () => enqueue(it, true) },
-    { icon: 'playlist', label: 'Add to queue', run: () => enqueue(it, false) },
+    ...(ctx.queueIndex != null ? queueMenu(ctx.queueIndex) : [
+      { icon: 'headphones', label: 'Play in the background', run: () => playInBackground(it, true) },
+      { icon: 'queue', label: 'Play next', run: () => enqueue(it, true) },
+      { icon: 'playlist', label: 'Add to queue', run: () => enqueue(it, false) }]),
     { icon: 'playlistAdd', label: 'Add to playlist…', run: () => addToPlaylistDialog(it) },
     { icon: 'download', label: 'Download…', run: () => downloadDialog(it) },
     'sep',
@@ -685,9 +690,10 @@ async function ensurePlayer() {
   P.player = new shaka.Player();
   // false: do not open a media source until a video is loaded (WebKit waits on hidden players)
   await P.player.attach(P.video, false);
+  registerMiniButton();
   P.ui = new shaka.ui.Overlay(P.player, $('#shaka-box'), P.video);
   P.ui.configure({
-    controlPanelElements: ['play_pause', 'mute', 'volume', 'time_and_duration', 'spacer', 'chapter', 'captions', 'overflow_menu', 'fullscreen'],
+    controlPanelElements: ['play_pause', 'mute', 'volume', 'time_and_duration', 'spacer', 'chapter', 'captions', 'overflow_menu', 'mini_player', 'fullscreen'],
     overflowMenuButtons: ['quality', 'language', 'playback_rate', 'captions', 'chapter', 'picture_in_picture', 'loop', 'statistics'],
     customContextMenu: false,
     enableKeyboardPlaybackControls: false,
@@ -713,6 +719,22 @@ async function ensurePlayer() {
     clearTimeout(rateTimer);
     rateTimer = setTimeout(() => { if (v.playbackRate > 0 && v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); }, 500);
   });
+}
+
+// The mini player button in the player's control bar, next to full screen.
+function registerMiniButton() {
+  class MiniButton extends shaka.ui.Element {
+    constructor(parent, controls) {
+      super(parent, controls);
+      const b = document.createElement('button');
+      b.className = 'shaka-tooltip shaka-no-propagation npd-mini-btn';
+      b.ariaLabel = 'Mini player (i)';
+      new shaka.ui.Icon(b, { path: ICONS.mini, viewBox: '0 0 24 24' });
+      b.addEventListener('click', () => minimizePlayer());
+      this.parent.appendChild(b);
+    }
+  }
+  shaka.ui.Controls.registerElement('mini_player', { create: (root, controls) => new MiniButton(root, controls) });
 }
 
 function playerMsg(content) {
@@ -987,7 +1009,38 @@ function enqueue(item, next) {
   const at = next ? Q.index + 1 : Q.items.length;
   Q.items.splice(at, 0, item);
   toast(next ? 'Plays next' : 'Added to the queue');
-  drawQueueBox();
+  drawQueue(true);
+}
+
+// Move a queued video to another place. The video that is playing keeps playing wherever it
+// ends up; what plays after it is whatever follows it in the queue.
+function moveInQueue(from, to) {
+  if (from === to || from < 0 || to < 0 || from >= Q.items.length || to >= Q.items.length) return;
+  const [it] = Q.items.splice(from, 1);
+  Q.items.splice(to, 0, it);
+  if (Q.index === from) Q.index = to;
+  else if (from < Q.index && to >= Q.index) Q.index--;
+  else if (from > Q.index && to <= Q.index) Q.index++;
+  drawQueue(true);
+}
+
+function removeFromQueue(i) {
+  if (i === Q.index) return;
+  Q.items.splice(i, 1);
+  if (i < Q.index) Q.index--;
+  drawQueue(true);
+}
+
+function queueMenu(i) {
+  const last = Q.items.length - 1;
+  const playing = i === Q.index;
+  return [
+    !playing && i !== Q.index + 1 ? { icon: 'queue', label: 'Play next', run: () => moveInQueue(i, i < Q.index ? Q.index : Q.index + 1) } : null,
+    i > 0 ? { icon: 'up', label: 'Move up', run: () => moveInQueue(i, i - 1) } : null,
+    i < last ? { icon: 'down', label: 'Move down', run: () => moveInQueue(i, i + 1) } : null,
+    !playing && i < last ? { icon: 'down', label: 'Move to the end', run: () => moveInQueue(i, last) } : null,
+    playing ? null : { icon: 'close', label: 'Remove from queue', run: () => removeFromQueue(i) },
+  ].filter(Boolean);
 }
 
 function nextItem() {
@@ -1013,7 +1066,7 @@ async function playNext(auto, skipping) {
   if (location.hash.startsWith('#/watch')) {
     const href = watchHref(n.item.url);
     // a skipped video leaves no page behind for Back to return to
-    if (skipping && location.hash !== href) location.replace(href);
+    if (skipping && location.hash !== href) { replacingEntry = true; location.replace(href); }
     else go(href);
   } else await playInBackground(n.item, P.audioOnly, true);
 }
@@ -1088,6 +1141,12 @@ let renderSeq = 0;
 const scrollMemory = new Map();
 let currentEntry = null;
 let entryCount = 0;
+// For each history entry: its page and the entry before it, so the mini player can tell how far
+// Back the page a video was opened from is. (replacingEntry: the next page takes the current
+// one's place in the history instead of following it.)
+const pageTrail = new Map();
+let replacingEntry = false;
+let lastBrowsePage = null;
 
 // Each history entry gets an id in its state: an entry seen before (Back, Forward, or the same
 // page drawn again) gets its scroll position back, a new one starts at the top. (The browser's
@@ -1103,11 +1162,14 @@ async function render(opts = {}) {
   if (!entry) {
     entry = `${Date.now().toString(36)}-${++entryCount}`;
     history.replaceState({ npd: entry }, '');
-  }
+    const before = replacingEntry ? (pageTrail.get(currentEntry) || {}).prev : currentEntry;
+    pageTrail.set(entry, { hash, prev: before || null });
+  } else if (!pageTrail.has(entry)) pageTrail.set(entry, { hash, prev: null });
+  replacingEntry = false;
   currentEntry = entry;
   const [path, qs] = hash.split('?');
   const q = new URLSearchParams(qs || '');
-  if (path !== '#/watch') undockPlayer();
+  if (path !== '#/watch') { undockPlayer(); lastBrowsePage = hash; }
   else if (P.box && P.box.parentElement !== document.body) document.body.append(P.box); // keep playing while the page is rebuilt
   const view = $('#view');
   view.replaceChildren();
@@ -1590,7 +1652,7 @@ async function viewWatch(ctx, url, t) {
   } else if (t) {
     seekTo(parseTime(t));
   }
-  document.title = info.title + ' — NewPipe';
+  if (ctx.alive()) document.title = info.title + ' — NewPipe';
 }
 
 function drawWatchDetails(main, info) {
@@ -1628,6 +1690,7 @@ function drawWatchDetails(main, info) {
     h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
       { icon: 'link', label: 'Copy link', run: () => copyText(info.url) },
       { icon: 'link', label: 'Copy link at this moment', run: () => copyText(info.url + '&t=' + Math.floor(P.video ? P.video.currentTime : 0)) },
+      { icon: 'mini', label: 'Mini player', run: () => minimizePlayer() },
       { icon: 'next', label: 'Play next video', run: () => playNext(false) },
       { icon: 'refresh', label: 'Play from the start', run: () => seekTo(0) },
       { icon: 'openNew', label: 'Open in web browser', run: () => openExternal(info.url) },
@@ -1707,29 +1770,128 @@ function drawWatchSide(side, info) {
   const relList = info.related.slice();
   for (const it of relList) { const el = it.type === 'stream' ? streamRow(it, { compact: true }) : anyItem(it, {}); if (el) related.append(el); }
   side.append(qbox, h('div', { class: 'autoplay-line' }, h('h3', { text: 'Up next' }), autoplay), related);
-  drawQueueBox();
+  drawQueue();
 }
 
-function drawQueueBox() {
-  const qbox = $('#queue-box');
-  if (!qbox) return;
-  qbox.replaceChildren();
-  qbox.className = '';
-  if (Q.items.length < 2) return;
-  qbox.className = 'queue-box';
-  qbox.append(h('h3', {}, icon('playlist', 'i sm'), `${Q.name || 'Queue'} · ${Q.index + 1}/${Q.items.length}`));
+// The play queue: on the video page above "Up next", and in the mini player's queue panel.
+// Videos can be dragged, or moved with the arrows, to change what plays next. keepScroll: the
+// list stays where it was scrolled to (after a move); otherwise it shows the playing video.
+function drawQueue(keepScroll) {
+  drawQueueList($('#queue-box'), keepScroll, true);
+  const panel = $('#mini-queue');
+  if (panel && !panel.hidden) drawQueueList(panel, keepScroll, false);
+  updateMiniBar();
+}
+
+let queueDrag = -1;
+
+function drawQueueList(box, keepScroll, onWatchPage) {
+  if (!box) return;
+  const y = box.scrollTop;
+  box.replaceChildren();
+  if (onWatchPage) {
+    box.className = '';
+    if (Q.items.length < 2) return;
+    box.className = 'queue-box';
+  }
+  box.append(h('h3', {}, icon('playlist', 'i sm'), `${Q.name || 'Queue'} · ${Q.index + 1}/${Q.items.length}`));
+  if (Q.items.length < 2) { box.append(h('div', { class: 'muted', text: 'Nothing is queued after this video. Use “Play next” or “Add to queue” on any video.' })); return; }
   const rows = h('div', { class: 'rows' });
+  const last = Q.items.length - 1;
+  const clearMarks = () => $$('.drop-above, .drop-below', rows).forEach((x) => x.classList.remove('drop-above', 'drop-below'));
   Q.items.forEach((it, i) => {
-    const r = streamRow(it, { compact: true, extra: () => [{ icon: 'close', label: 'Remove from queue', run: () => { Q.items.splice(i, 1); if (i < Q.index) Q.index--; drawQueueBox(); } }] });
-    $$('a', r).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); Q.index = i; go(watchHref(it.url)); }));
+    const arrow = (dir, to, label) => h('button', {
+      class: 'icon-btn', type: 'button', title: label, disabled: to < 0 || to > last,
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); moveInQueue(i, to); },
+    }, icon(dir, 'i sm'));
+    const r = streamRow(it, {
+      compact: true, queueIndex: i,
+      lead: h('span', { class: 'handle', title: 'Drag to move' }, icon('drag', 'i sm')),
+      trail: h('div', { class: 'q-move' }, arrow('up', i - 1, 'Move up'), arrow('down', i + 1, 'Move down')),
+    });
+    r.classList.add('q-row');
+    $$('a', r).forEach((a) => {
+      a.draggable = false;
+      a.addEventListener('click', (e) => {
+        if (a.closest('.uploader, .meta')) return; // the channel link
+        e.preventDefault();
+        Q.index = i;
+        if (location.hash.startsWith('#/watch')) go(watchHref(it.url));
+        else playInBackground(it, P.audioOnly, true);
+      });
+    });
+    $$('img', r).forEach((img) => { img.draggable = false; });
     if (i === Q.index) r.classList.add('playing');
+    r.draggable = true;
+    // dropped on the top half of a row: goes above it; on the bottom half: below it
+    const below = (e) => { const b = r.getBoundingClientRect(); return e.clientY > b.top + b.height / 2; };
+    r.addEventListener('dragstart', (e) => { queueDrag = i; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); });
+    r.addEventListener('dragend', () => { queueDrag = -1; r.classList.remove('dragging'); clearMarks(); });
+    r.addEventListener('dragover', (e) => {
+      if (queueDrag < 0) return;
+      e.preventDefault();
+      clearMarks();
+      r.classList.add(below(e) ? 'drop-below' : 'drop-above');
+    });
+    r.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const from = queueDrag;
+      queueDrag = -1;
+      clearMarks();
+      if (from < 0) return;
+      const at = i + (below(e) ? 1 : 0);
+      moveInQueue(from, from < at ? at - 1 : at);
+    });
     rows.append(r);
   });
-  qbox.append(rows);
+  box.append(rows);
+  if (keepScroll) { box.scrollTop = y; return; }
   const cur = $('.playing', rows);
-  if (cur) setTimeout(() => { qbox.scrollTop = cur.offsetTop - qbox.offsetTop - 60; }, 0);
+  if (cur) setTimeout(() => { box.scrollTop = cur.offsetTop - box.offsetTop - 60; }, 0);
 }
-function updateQueueHighlight() { drawQueueBox(); }
+
+function updateQueueHighlight() { drawQueue(); }
+
+// ---------------------------------------------------------------- mini player
+
+// Shrink the video into the corner and go back to the page it was opened from (as Back would,
+// with that page scrolled to where it was), so other videos can be browsed while it plays.
+function minimizePlayer() {
+  if (!P.active || !P.info || !location.hash.startsWith('#/watch')) return;
+  // (not while this page's video is still loading: that would leave the previous one in the corner)
+  if (!sameVideo(P.info.url, new URLSearchParams(location.hash.split('?')[1] || '').get('url') || '')) return;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  let steps = 0;
+  for (let e = currentEntry; e && steps < 100; steps++) {
+    const at = pageTrail.get(e);
+    if (!at) break;
+    if (!at.hash.startsWith('#/watch')) { history.go(-steps); return; }
+    e = at.prev;
+  }
+  go(lastBrowsePage || '#/feed');
+}
+
+function expandPlayer() {
+  if (P.info) go(watchHref(P.info.url));
+}
+
+function updateMiniBar() {
+  const btn = $('#mini-queue-btn');
+  if (!btn) return;
+  const n = Q.items.length;
+  btn.hidden = n < 2;
+  $('.n', btn).textContent = n < 2 ? '' : `${Q.index + 1}/${n}`;
+  if (n < 2) toggleMiniQueue(false);
+}
+
+function toggleMiniQueue(show) {
+  const panel = $('#mini-queue');
+  if (!panel) return;
+  const open = show ?? panel.hidden;
+  panel.hidden = !open;
+  $('#mini-queue-btn').classList.toggle('on', open);
+  if (open) drawQueueList(panel, false, false);
+}
 
 // ---------------------------------------------------------------- Settings
 
@@ -2118,6 +2280,7 @@ function onKey(e) {
     case 'ArrowRight': if (!onWatch) return; v.currentTime += 5; break;
     case 'm': case 'M': v.muted = !v.muted; break;
     case 'f': case 'F': if (!onWatch) return; if (document.fullscreenElement) document.exitFullscreen(); else $('#shaka-box').requestFullscreen().catch(() => {}); break;
+    case 'i': case 'I': if (onWatch) minimizePlayer(); else expandPlayer(); break;
     case 'N': playNext(false); break;
     case 'P': playPrevious(); break;
     case '>': v.playbackRate = Math.min(4, v.playbackRate + 0.25); toast(`Speed ${v.playbackRate}×`, 1200); break;
@@ -2144,10 +2307,14 @@ async function boot() {
   $('#nav-fwd').append(icon('fwd'));
   $('#nav-fwd').addEventListener('click', () => history.forward());
   $('#search-go').append(icon('search'));
+  $('#mini-queue-btn').prepend(icon('playlist', 'i sm'));
+  $('#mini-next').append(icon('next'));
   $('#mini-expand').append(icon('expand'));
   $('#mini-close').append(icon('close'));
-  $('#mini-expand').addEventListener('click', () => { if (P.info) go(watchHref(P.info.url)); });
-  $('#mini-title').addEventListener('click', () => { if (P.info) go(watchHref(P.info.url)); });
+  $('#mini-queue-btn').addEventListener('click', () => toggleMiniQueue());
+  $('#mini-next').addEventListener('click', () => playNext(false));
+  $('#mini-expand').addEventListener('click', () => expandPlayer());
+  $('#mini-title').addEventListener('click', () => expandPlayer());
   $('#mini-close').addEventListener('click', () => closePlayer());
 
   const input = $('#search-input');

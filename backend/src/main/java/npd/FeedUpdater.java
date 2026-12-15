@@ -35,6 +35,15 @@ final class FeedUpdater {
     }
 
     synchronized boolean start(final Long groupId) {
+        return start(groupId, false);
+    }
+
+    /** Fetch only channels never fetched yet (just subscribed to, for example from the phone). */
+    synchronized boolean startNew() {
+        return start(null, true);
+    }
+
+    private synchronized boolean start(final Long groupId, final boolean onlyNew) {
         if (running) {
             return false;
         }
@@ -44,7 +53,7 @@ final class FeedUpdater {
         failed.set(0);
         total = 0;
         lastError = null;
-        worker = new Thread(() -> run(groupId), "feed-refresh");
+        worker = new Thread(() -> run(groupId, onlyNew), "feed-refresh");
         worker.setDaemon(true);
         worker.start();
         return true;
@@ -82,7 +91,7 @@ final class FeedUpdater {
         return o;
     }
 
-    private void run(final Long groupId) {
+    private void run(final Long groupId, final boolean onlyNew) {
         final ExecutorService pool = Executors.newFixedThreadPool(PARALLEL, r -> {
             final Thread t = new Thread(r, "feed-fetch");
             t.setDaemon(true);
@@ -99,6 +108,9 @@ final class FeedUpdater {
                     }
                 }
                 subs = subs.stream().filter(s -> members.contains(Db.asLong(s.get("uid")))).toList();
+            }
+            if (onlyNew) {
+                subs = subs.stream().filter(s -> s.get("last_updated") == null).toList();
             }
             total = subs.size();
             for (final Map<String, Object> s : subs) {

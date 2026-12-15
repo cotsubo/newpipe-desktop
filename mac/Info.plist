@@ -19,6 +19,12 @@
   <key>NSHumanReadableCopyright</key><string>Unofficial app built on NewPipe Extractor. GNU GPL v3.</string>
   <!-- where the app looks for new versions (GitHub's newest published release) -->
   <key>NPDUpdateFeed</key><string>https://api.github.com/repos/cotsubo/newpipe-desktop/releases/latest</string>
+  <!-- phone sync: the Mac announces itself on the home network so NewPipe Sync on the phone finds it -->
+  <key>NSLocalNetworkUsageDescription</key><string>NewPipe lets NewPipe Sync on your phone find this Mac on your home network, to keep your subscriptions and playlists the same on both.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_npdsync._tcp</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <!-- the window talks to the app's own engine on 127.0.0.1 -->

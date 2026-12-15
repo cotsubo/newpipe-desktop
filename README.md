@@ -65,6 +65,16 @@ On the phone: NewPipe → Settings → Backup and restore → **Export database*
 To go the other way, use **Export** in Settings. It saves a `NewPipeData-….zip` in your
 Downloads folder, which NewPipe on the phone can import.
 
+## Sync with your phone
+
+**NewPipe Sync** is NewPipe for Android with sync added. It keeps subscriptions, playlists and
+saved playlists the same on the phone and the Mac, both ways, over your home Wi-Fi. In the app:
+Settings → **Sync with your phone** → **Pair a phone**, and scan the code with the phone's camera
+(the page it opens also has the download). Details: [android/README.md](android/README.md).
+
+Both apps also watch the official NewPipe and NewPipe Extractor for new releases and say when
+one is out, since those need merging into NewPipe Sync and this app by hand.
+
 ## How it is built
 
 ```
@@ -75,6 +85,9 @@ backend/   Java engine: NewPipe Extractor, the library (SQLite, NewPipe schema v
 web/       the interface (plain HTML/CSS/JS) and the Shaka video player
 linux/     the Linux window: GTK 3 + WebKitGTK (Python)
 mac/       the macOS window: AppKit + WKWebView (Swift)
+sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
+           (sync/test/run.sh)
+android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release
 packaging/ Debian package and macOS app/dmg build scripts, icons
 ```
 
@@ -101,7 +114,8 @@ unavailable in December 2026. If GitHub retires its Intel machines, change `maco
 YouTube changes often, and NewPipe Extractor follows. When videos stop loading:
 
 1. Find the latest tag at https://github.com/TeamNewPipe/NewPipeExtractor/releases
-2. Put it in `backend/build.gradle.kts` (`NewPipeExtractor:vX.Y.Z`).
+2. Put it in `backend/build.gradle.kts` (`NewPipeExtractor:vX.Y.Z`), and in
+   `Upstream.EXTRACTOR` (`backend/src/main/java/npd/Upstream.java`).
 3. Rebuild and run `scripts/smoke-test.sh`, then rebuild the installers.
 
 ## License

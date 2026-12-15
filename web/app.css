@@ -374,3 +374,12 @@ html[data-theme="light"] .w-desc a, html[data-theme="light"] .comment .ctext a {
 .dl-buttons { display: flex; align-items: center; gap: 8px; flex: none; }
 #nav a .badge[hidden] { display: none; }
 #nav a .badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+
+/* ---------- pair a phone ---------- */
+.pair-one { display: grid; grid-template-columns: 250px 1fr; gap: 22px; align-items: start; }
+.pair-one .qr { width: 250px; aspect-ratio: 1; background: #fff; border-radius: 10px; padding: 6px; box-sizing: border-box; }
+.pair-one .qr svg { width: 100%; height: 100%; display: block; }
+.pair-one h3 { margin: 4px 0 10px; font-size: 16px; }
+.pair-one .d { color: var(--muted); font-size: 13px; line-height: 1.5; display: block; margin-bottom: 10px; }
+.pair-one a.d { color: #3ea6ff; }
+.pair-ok { color: #4caf50; font-weight: 600; }

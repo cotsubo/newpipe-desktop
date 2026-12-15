@@ -35,6 +35,7 @@ final class Settings {
         DEFAULTS.put("feedHideShorts", false);   // leave YouTube Shorts out of What's New
         DEFAULTS.put("audioLanguage", "en");     // audio track to play first ("original" = as uploaded)
         DEFAULTS.put("downloadFolder", "");      // "" = the Downloads folder
+        DEFAULTS.put("phoneSync", false);        // let a paired phone sync over the home network
         DEFAULTS.put("feedAutoRefresh", true);
         DEFAULTS.put("feedAutoRefreshMinutes", 60);
         DEFAULTS.put("showComments", true);

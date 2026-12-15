@@ -83,6 +83,8 @@ final class Server {
     private final FeedUpdater feed;
     private final Downloads downloads;
     private final BackupIO backups;
+    private final PhoneSync phoneSync;
+    private final Upstream upstream;
     private final Path dataDir;
     private final Path devWebDir;
     private final String token = HexFormat.of().formatHex(new SecureRandom().generateSeed(16));
@@ -124,6 +126,8 @@ final class Server {
         this.feed = new FeedUpdater(db);
         this.backups = new BackupIO(db, dataDir);
         this.downloads = new Downloads(dataDir, settings, downloader, this::info);
+        this.phoneSync = new PhoneSync(db, settings, dataDir, backups, feed::startNew);
+        this.upstream = new Upstream(dataDir);
     }
 
     String start(final int preferredPort) throws IOException {
@@ -398,6 +402,26 @@ final class Server {
                 ok(r, feed.status());
             }
             case "/api/feed/status" -> ok(r, feed.status());
+            case "/api/upstream" -> ok(r, upstream.status());
+            case "/api/upstream/check" -> ok(r, upstream.check());
+            case "/api/upstream/dismiss" -> {
+                upstream.dismiss();
+                ok(r, upstream.status());
+            }
+            case "/api/sync" -> ok(r, phoneSync.status());
+            case "/api/sync/enable" -> {
+                phoneSync.setEnabled(r.json().getBoolean("on", false));
+                ok(r, phoneSync.status());
+            }
+            case "/api/sync/pair" -> ok(r, phoneSync.pair());
+            case "/api/sync/pair/cancel" -> {
+                phoneSync.cancelPairing();
+                ok(r, phoneSync.status());
+            }
+            case "/api/sync/unpair" -> {
+                phoneSync.unpair(r.json().getString("key"));
+                ok(r, phoneSync.status());
+            }
             case "/api/feed/groups" -> ok(r, db.feedGroups());
             case "/api/feed/groups/save" -> saveGroup(r);
             case "/api/feed/groups/delete" -> {
@@ -1163,9 +1187,14 @@ final class Server {
         final String mode = r.p("mode") == null ? "replace" : r.p("mode");
         final byte[] zip = r.bytes();
         feed.cancelAndWait();
-        final Map<String, Object> result = "merge".equals(mode)
-                ? backups.importMerge(new ByteArrayInputStream(zip))
-                : backups.importReplace(new ByteArrayInputStream(zip));
+        final Map<String, Object> result = phoneSync.exclusive(() -> {
+            if ("merge".equals(mode)) {
+                return backups.importMerge(new ByteArrayInputStream(zip));
+            }
+            final Map<String, Object> res = backups.importReplace(new ByteArrayInputStream(zip));
+            phoneSync.libraryReplaced(); // playlist numbers now mean other playlists
+            return res;
+        });
         streams.clear();
         ok(r, result);
     }
@@ -1203,7 +1232,15 @@ final class Server {
         ok(r, obj("ok", true));
     }
 
+    /** After NPD_READY, so the window knows the engine before it hears about phone sync. */
+    void startBackground() {
+        phoneSync.startIfEnabled();
+        upstream.start();
+    }
+
     void stop() {
+        upstream.stop();
+        phoneSync.shutdown();
         downloads.shutdown();
         feed.cancelAndWait();
         if (http != null) {

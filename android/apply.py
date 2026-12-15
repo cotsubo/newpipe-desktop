@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Turns a checkout of the official NewPipe into NewPipe Sync: copies in the sync code and makes a
+few small edits to NewPipe's own files. Every edit looks for one exact piece of NewPipe's code;
+if a newer NewPipe moved or changed it, this stops with an error instead of building something
+half-patched. Fix the anchor here and run again on a fresh checkout.
+
+    python3 android/apply.py path/to/NewPipe [--cert-sha256 HEX]
+
+Prints the versionCode and versionName to build with (see android.yml).
+"""
+import argparse
+import pathlib
+import re
+import shutil
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+UPDATE_URL = "https://github.com/cotsubo/newpipe-desktop/releases/download/android-update/data.json"
+
+
+def props():
+    out = {}
+    for line in (HERE / "upstream.properties").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("newpipe", help="a checkout of TeamNewPipe/NewPipe at the tag in upstream.properties")
+    ap.add_argument("--cert-sha256", help="SHA-256 of the signing certificate (default: upstream.properties)")
+    args = ap.parse_args()
+    p = props()
+    cert = (args.cert_sha256 or p.get("cert_sha256") or "").lower()
+    np = pathlib.Path(args.newpipe).resolve()
+    main_dir = np / "app/src/main"
+    if not (main_dir / "java/org/schabi/newpipe/App.kt").exists():
+        sys.exit(f"apply: {np} is not a NewPipe checkout")
+    if (main_dir / "java/org/schabi/newpipe/sync").exists():
+        sys.exit("apply: NewPipe Sync is already applied here; use a fresh checkout")
+
+    def edit(rel, old, new):
+        f = np / rel
+        s = f.read_text(encoding="utf-8")
+        n = s.count(old)
+        if n != 1:
+            sys.exit(f"apply: {rel}: expected this exactly once, found it {n} times:\n{old}")
+        f.write_text(s.replace(old, new), encoding="utf-8")
+
+    # 1. the code: NewPipe Sync's Android part, and the sync code shared with the Mac app
+    shutil.copytree(HERE / "app/src/main", main_dir, dirs_exist_ok=True)
+    shutil.copytree(REPO / "sync/java/npd", main_dir / "java/npd")
+
+    # 2. start syncing when the app starts
+    edit("app/src/main/java/org/schabi/newpipe/App.kt",
+         "        configureRxJavaErrorHandler()\n",
+         "        configureRxJavaErrorHandler()\n\n"
+         "        // NewPipe Sync: sync with the paired Mac\n"
+         "        org.schabi.newpipe.sync.NpdSync.init(this)\n")
+
+    # 3. "Import database" replaces the library: the next sync starts afresh. Marked just before
+    #    the file is replaced (the rest of the import may never finish), and again at the end.
+    backup = "app/src/main/java/org/schabi/newpipe/settings/BackupRestoreSettingsFragment.java"
+    edit(backup,
+         "            // replace the current database\n            if (!manager.extractDb(file)) {",
+         "            // NewPipe Sync: the next sync starts afresh\n"
+         "            org.schabi.newpipe.sync.NpdSync.databaseReplaced(requireContext());\n"
+         "            // replace the current database\n            if (!manager.extractDb(file)) {")
+    edit(backup,
+         "    private void finishImport(final Uri importDataUri) {\n",
+         "    private void finishImport(final Uri importDataUri) {\n"
+         "        org.schabi.newpipe.sync.NpdSync.databaseReplaced(requireContext());\n")
+
+    # 4. Settings → Sync with your Mac (above Backup and restore)
+    edit("app/src/main/res/xml/main_settings.xml",
+         '    <PreferenceScreen\n        android:fragment="org.schabi.newpipe.settings.BackupRestoreSettingsFragment"',
+         '    <PreferenceScreen\n'
+         '        android:fragment="org.schabi.newpipe.sync.SyncSettingsFragment"\n'
+         '        android:icon="@drawable/ic_computer"\n'
+         '        android:title="Sync with your Mac"\n'
+         '        app:iconSpaceReserved="false" />\n\n'
+         '    <PreferenceScreen\n        android:fragment="org.schabi.newpipe.settings.BackupRestoreSettingsFragment"')
+
+    # 5. the screen the Mac's pairing code opens
+    edit("app/src/main/AndroidManifest.xml",
+         "    </application>",
+         "        <!-- NewPipe Sync: the Mac's pairing page opens this -->\n"
+         "        <activity\n"
+         '            android:name=".sync.PairActivity"\n'
+         '            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"\n'
+         '            android:excludeFromRecents="true"\n'
+         '            android:exported="true"\n'
+         '            android:label="Pair with your Mac"\n'
+         '            android:taskAffinity=""\n'
+         '            android:theme="@style/RouterActivityThemeDark">\n'
+         "            <intent-filter>\n"
+         '                <action android:name="android.intent.action.VIEW" />\n'
+         '                <category android:name="android.intent.category.DEFAULT" />\n'
+         '                <category android:name="android.intent.category.BROWSABLE" />\n'
+         '                <data android:scheme="newpipesync" android:host="pair" />\n'
+         "            </intent-filter>\n"
+         "        </activity>\n"
+         "    </application>")
+
+    # 6. the app's name (built with -DpackageSuffix=.sync, so it installs beside NewPipe)
+    edit("app/build.gradle.kts",
+         'resValue("string", "app_name", "NewPipe $suffix")',
+         'resValue("string", "app_name", "NewPipe Sync")')
+
+    # 7. NewPipe's own update check looks at NewPipe Sync's releases instead of newpipe.net
+    edit("app/src/main/java/org/schabi/newpipe/NewVersionWorker.kt",
+         '"https://newpipe.net/api/data.json"', f'"{UPDATE_URL}"')
+    if cert:
+        if not re.fullmatch(r"[0-9a-f]{64}", cert):
+            sys.exit("apply: --cert-sha256 must be 64 hex digits")
+        edit("app/src/main/java/org/schabi/newpipe/util/ReleaseVersionUtil.kt",
+             '"cb84069bd68116bafae5ee4ee5b08a567aa6d898404e7cb12f9e756df5cf5cab"', f'"{cert}"')
+
+    # 8. keep classes only named in XML (R8 would drop them; NewPipe keeps its own the same way)
+    with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
+        f.write("\n## NewPipe Sync\n-keep class org.schabi.newpipe.sync.** { *; }\n-keep class npd.sync.** { *; }\n")
+
+    # the version to build with: NewPipe's versionCode × 100 + our revision
+    config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
+    m = re.search(r"NEWPIPE_VERSION_CODE = (\d+)", config)
+    vn = re.search(r'NEWPIPE_VERSION_NAME = "([^"]+)"', config)
+    if not m or not vn:
+        sys.exit("apply: could not find NewPipe's version in buildSrc/src/main/kotlin/ProjectConfig.kt")
+    rev = int(p["sync_revision"])
+    if not 1 <= rev <= 99:
+        sys.exit("apply: sync_revision must be 1 to 99")
+    if "v" + vn.group(1) != p["newpipe_tag"]:
+        sys.exit(f"apply: this checkout is NewPipe {vn.group(1)}, upstream.properties says {p['newpipe_tag']}")
+    print(f"version_code={int(m.group(1)) * 100 + rev}")
+    print(f"version_name={vn.group(1)}-sync.{rev}")
+    print(f"version_suffix=-sync.{rev}")
+    print(f"update_check={'on' if cert else 'off'}")
+
+
+if __name__ == "__main__":
+    main()

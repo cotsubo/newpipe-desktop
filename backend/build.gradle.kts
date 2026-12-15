@@ -3,6 +3,13 @@ plugins {
     application
 }
 
+// Phone sync code shared with NewPipe Sync on Android (see android/README.md).
+sourceSets {
+    main {
+        java.srcDir(rootProject.file("sync/java"))
+    }
+}
+
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
     options.release.set(17)

@@ -31,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var engine: Process?
     var engineInput: Pipe?
     var engineOutput = Data()
+    /// Phone sync's Bonjour announcement (while the engine's sync service is running).
+    var syncService: NetService?
     var baseURL: URL?
     var pendingLinks: [String] = []
     var quitting = false
@@ -81,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        syncService?.stop()
         stopEngine()
         updater?.installIfReady()   // a downloaded update goes in now that NewPipe is closing
     }
@@ -478,20 +481,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func engineSaid(_ chunk: Data) {
         engineOutput.append(chunk)
-        guard let text = String(data: engineOutput, encoding: .utf8) else { return }
-        for line in text.split(separator: "\n") where line.hasPrefix("NPD_READY ") {
-            let address = line.dropFirst("NPD_READY ".count).trimmingCharacters(in: .whitespaces)
-            if baseURL == nil, let url = URL(string: address) {
-                baseURL = url
-                showWebView()
-                webView.load(URLRequest(url: url))
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.flushLinks() }
+        // handle whole lines only; keep a partial last line for the next chunk
+        while let nl = engineOutput.firstIndex(of: 0x0A) {
+            let lineData = engineOutput[engineOutput.startIndex..<nl]
+            engineOutput.removeSubrange(engineOutput.startIndex...nl)
+            guard let line = String(data: lineData, encoding: .utf8) else { continue }
+            if line.hasPrefix("NPD_READY ") {
+                let address = line.dropFirst("NPD_READY ".count).trimmingCharacters(in: .whitespaces)
+                if baseURL == nil, let url = URL(string: address) {
+                    baseURL = url
+                    showWebView()
+                    webView.load(URLRequest(url: url))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.flushLinks() }
+                }
+            } else if line.hasPrefix("NPD_SYNC ") {
+                announceSync(String(line.dropFirst("NPD_SYNC ".count)))
             }
         }
     }
 
+    /// "NPD_SYNC <port> <mac id> <name>" or "NPD_SYNC off": announce (or stop announcing) phone
+    /// sync on the home network, so the phone finds this Mac even after its address changed.
+    private func announceSync(_ what: String) {
+        syncService?.stop()
+        syncService = nil
+        let parts = what.split(separator: " ", maxSplits: 2).map(String.init)
+        guard parts.count >= 2, let port = Int32(parts[0]) else { return }
+        let name = parts.count > 2 ? parts[2] : (Host.current().localizedName ?? "Mac")
+        let service = NetService(domain: "local.", type: "_npdsync._tcp.", name: name, port: port)
+        service.setTXTRecord(NetService.data(fromTXTRecord: ["id": Data(parts[1].utf8)]))
+        service.publish()
+        syncService = service
+    }
+
     private func engineStopped(_ proc: Process) {
         guard !quitting, proc === engine else { return }
+        syncService?.stop()
+        syncService = nil
+        engineOutput = Data()
         baseURL = nil
         let log = dataDir.appendingPathComponent("engine.log").path
         showError("NewPipe’s engine stopped",

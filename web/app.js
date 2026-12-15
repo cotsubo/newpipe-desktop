@@ -1944,6 +1944,7 @@ async function viewSettings(ctx) {
       h('div', { class: 'stats-grid' },
         [['subscriptions', 'subscriptions'], ['playlists', 'playlists'], ['remote_playlists', 'saved playlists'], ['stream_history', 'history entries'], ['feed_group', 'feed groups'], ['search_history', 'searches']]
           .map(([k, l]) => h('div', { class: 'stat' }, h('b', { text: full.format(st[k] || 0) }), h('span', { text: l }))))),
+    phoneSyncSection(row),
     h('section', {},
       h('h2', { text: 'Appearance' }),
       row('Theme', null, select('theme', [['black', 'Black'], ['dark', 'Dark'], ['light', 'Light']]))),
@@ -1982,12 +1983,133 @@ async function viewSettings(ctx) {
       row('Download folder', 'Where downloaded videos, sound and captions are saved. Leave empty for your Downloads folder.',
         h('input', { type: 'text', value: S.downloadFolder || '', placeholder: 'Downloads', style: { minWidth: '260px' }, onchange: (e) => setSetting('downloadFolder', e.target.value.trim()) }))),
     macShell ? updatesSection(row) : null,
+    upstreamSection(row),
     h('section', {},
       h('h2', { text: 'About' }),
       row('NewPipe Desktop ' + st.version, 'An unofficial desktop app built on NewPipe Extractor (the engine inside NewPipe). Free software under the GNU GPL v3. Video player: Shaka Player (Apache 2.0).', null),
       row('Library file', null, h('span', { class: 'code', text: st.database })),
       row('Java runtime', null, h('span', { class: 'code', text: st.java }))));
   mount(ctx, view);
+}
+
+// ---------------------------------------------------------------- official NewPipe releases
+
+// NewPipe Extractor (this app's engine) and NewPipe (what NewPipe Sync on the phone is built on)
+// come out now and then. They need merging by hand, so the notice says to ask Claude.
+function upstreamText(st) {
+  const parts = [];
+  if (st.newpipe.newer) parts.push(`NewPipe ${st.newpipe.latest.replace(/^v/, '')} is out (NewPipe Sync is on ${st.newpipe.current.replace(/^v/, '')})`);
+  if (st.extractor.newer) parts.push(`NewPipe Extractor ${st.extractor.latest.replace(/^v/, '')} is out (this app has ${st.extractor.current.replace(/^v/, '')})`);
+  return parts.length ? parts.join('. ') + '. Ask Claude to merge it into NewPipe Sync and this app.' : '';
+}
+
+let upstreamShown = '';
+async function upstreamNotice() {
+  let st;
+  try { st = await api('upstream'); } catch { return; }
+  if (!st.news || st.dismissed || upstreamShown === st.news) return;
+  upstreamShown = st.news;
+  const box = h('div', { class: 'toast update-prompt', role: 'alertdialog' },
+    h('span', { text: upstreamText(st) }),
+    h('button', { class: 'toast-act', type: 'button', onclick: () => {
+      const u = st.newpipe.newer ? st.newpipe.url : st.extractor.url;
+      if (u) openExternal(u);
+    } }, 'What’s new'),
+    h('button', { class: 'toast-act later', type: 'button', onclick: () => { box.remove(); post('upstream/dismiss').catch(() => {}); } }, 'OK'));
+  $('#toast-root').append(box);
+}
+
+function upstreamSection(row) {
+  const label = h('div');
+  const status = h('div', { class: 'd' });
+  const draw = (st) => {
+    const text = upstreamText(st);
+    label.textContent = text ? 'A new official NewPipe release is out' : 'Up to date with the official NewPipe';
+    status.textContent = (text || `This app has NewPipe Extractor ${st.extractor.current.replace(/^v/, '')}; NewPipe Sync is built on NewPipe ${st.newpipe.current.replace(/^v/, '')}.`)
+      + (st.checked ? ` Checked ${fmtAgo(st.checked)}.` : ' Not checked yet.') + (st.error ? ' ' + st.error : '');
+  };
+  const btn = h('button', { class: 'btn', onclick: async () => {
+    btn.disabled = true;
+    try { draw(await post('upstream/check')); } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  } }, 'Check now');
+  api('upstream').then(draw).catch(() => {});
+  return h('section', {},
+    h('h2', { text: 'Official NewPipe releases' }),
+    row('Watches NewPipe and NewPipe Extractor for new versions', 'They don’t come into this app or NewPipe Sync by themselves: when one is out, ask Claude to merge it.', null),
+    h('div', { class: 'set-row' }, h('div', { class: 'l' }, label, status), btn));
+}
+
+// ---------------------------------------------------------------- phone sync
+
+// NewPipe Sync on an Android phone keeps its subscriptions and playlists the same as this Mac's,
+// over the home network. The phone does the syncing (when NewPipe opens or goes to the background
+// there, and every hour); this Mac only has to be running NewPipe.
+function phoneSyncSection(row) {
+  const box = h('section', {}, h('h2', { text: 'Sync with your phone' }));
+  const body = h('div');
+  box.append(body);
+  const draw = (st) => {
+    const on = h('input', { type: 'checkbox', checked: !!st.enabled, onchange: async (e) => {
+      try { draw(await post('sync/enable', { on: e.target.checked })); } catch (err) { toast(err.message); }
+    } });
+    const rows = [row('Sync with NewPipe Sync on your phone',
+      'Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The phone syncs over your home Wi-Fi while NewPipe is open on this Mac.', on)];
+    if (st.error) rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: st.error }))));
+    if (st.enabled) {
+      rows.push(row('Pair a phone', 'Shows a code to scan with the phone’s camera. NewPipe Sync is the Android app: NewPipe with sync added.',
+        h('button', { class: 'btn red', onclick: () => pairPhoneDialog(draw) }, 'Pair a phone…')));
+    }
+    for (const d of st.devices) {
+      const when = d.lastSync ? 'Last synced ' + fmtAgo(d.lastSync) : 'Not synced yet';
+      const what = [d.macChanges && d.macChanges !== 'no changes' ? 'here: ' + d.macChanges : '',
+        d.phoneChanges && d.phoneChanges !== 'no changes' ? 'on the phone: ' + d.phoneChanges : ''].filter(Boolean).join(' · ');
+      rows.push(row(d.name + (d.app ? ' · NewPipe Sync ' + d.app : ''), when + (what ? ' · ' + what : ''),
+        h('button', { class: 'btn ghost', onclick: async () => {
+          if (!await confirmBox('Unpair this phone?', `${d.name} stops syncing with this Mac. Nothing is deleted on either; to sync again, pair it again.`, 'Unpair', true)) return;
+          try { draw(await post('sync/unpair', { key: d.key })); } catch (err) { toast(err.message); }
+        } }, 'Unpair')));
+    }
+    if (st.enabled && st.running && st.addresses.length) {
+      rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: `This Mac: ${st.macName} · ${st.addresses.join(', ')} · port ${st.port}` }))));
+    }
+    body.replaceChildren(...rows);
+  };
+  api('sync').then(draw).catch((e) => body.replaceChildren(h('div', { class: 'muted', text: e.message })));
+  return box;
+}
+
+async function pairPhoneDialog(redraw) {
+  let offer;
+  try { offer = await post('sync/pair'); } catch (e) { toast(e.message); return; }
+  const before = (await api('sync')).devices.map((d) => d.key);
+  const svg = (markup) => { const d = h('div', { class: 'qr' }); d.innerHTML = markup; return d; };
+  const status = h('div', { class: 'muted', text: 'Waiting for the phone…' });
+  let paired = false;
+  const body = h('div', { class: 'pair-one' },
+    svg(offer.qr),
+    h('div', {},
+      h('h3', { text: 'Scan this with your phone’s camera' }),
+      h('div', { class: 'd', text: 'Open the link it shows. The page has two buttons: Open in NewPipe Sync, and Download for when NewPipe Sync isn’t on the phone yet (Android asks once to allow installing from the browser; then go back to the page and tap Open).' }),
+      h('div', { class: 'd', text: 'NewPipe Sync starts empty and gets everything from this Mac on the first sync; nothing is removed. The code works once, for 15 minutes.' }),
+      h('a', { href: offer.download, class: 'd', text: 'NewPipe Sync download link' }),
+      status));
+  const dlg = modal({ title: 'Pair a phone', wide: true, body, buttons: [{ label: 'Close', cls: 'ghost' }],
+    onclose: () => { clearInterval(timer); if (!paired) post('sync/pair/cancel').catch(() => {}); api('sync').then(redraw).catch(() => {}); } });
+  const timer = setInterval(async () => {
+    try {
+      const st = await api('sync');
+      const d = st.devices.find((x) => !before.includes(x.key));
+      if (d && !paired) {
+        paired = true;
+        status.textContent = `Paired with ${d.name}. It syncs now and from now on by itself.`;
+        status.className = 'pair-ok';
+        redraw(st);
+        setTimeout(() => dlg.close(), 4000);
+      } else if (!st.pairing && !paired) {
+        status.textContent = 'The code expired. Close this and pair again.';
+      }
+    } catch { /* engine busy: try again */ }
+  }, 1500);
 }
 
 // ---------------------------------------------------------------- downloads
@@ -2337,6 +2459,9 @@ async function boot() {
   if (!location.hash) history.replaceState(null, '', '#/feed');
   render();
   askIfUpdateReady();
+  // the engine asks GitHub a minute after it starts, then twice a day
+  setTimeout(upstreamNotice, 90000);
+  setInterval(upstreamNotice, 3600000);
 }
 
 boot();

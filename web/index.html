@@ -32,10 +32,13 @@
   </div>
 </div>
 <div id="player-box" class="player-box" hidden>
+  <div id="mini-queue" class="mini-queue" hidden></div>
   <div id="shaka-box" class="shaka-box"><video id="video" playsinline></video></div>
   <div id="mini-bar" class="mini-bar">
-    <div class="mini-title" id="mini-title"></div>
-    <button class="icon-btn" id="mini-expand" title="Back to the video"></button>
+    <div class="mini-title" id="mini-title" title="Back to the video"></div>
+    <button class="mini-queue-btn" id="mini-queue-btn" title="Show the queue" hidden><span class="n"></span></button>
+    <button class="icon-btn" id="mini-next" title="Next video (Shift+N)"></button>
+    <button class="icon-btn" id="mini-expand" title="Back to the video (i)"></button>
     <button class="icon-btn" id="mini-close" title="Stop"></button>
   </div>
 </div>

@@ -168,6 +168,13 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .row .handle, .row .drop { cursor: grab; color: var(--faint); align-self: center; }
 .row.dragging { opacity: .4; }
 .row.drop-above { box-shadow: 0 -2px 0 var(--accent); }
+.row.drop-below { box-shadow: 0 2px 0 var(--accent); }
+/* the play queue: drag handle, smaller picture, up/down arrows */
+.row.compact.q-row { gap: 8px; align-items: center; padding-right: 28px; }
+.row.compact.q-row .thumb { width: 120px; }
+.q-row .text { align-self: flex-start; }
+.q-move { display: flex; flex-direction: column; flex: none; }
+.q-move .icon-btn { width: 28px; height: 28px; }
 .day { font-size: 16px; font-weight: 600; margin: 20px 0 6px; }
 .day:first-child { margin-top: 0; }
 .idx { width: 24px; text-align: center; color: var(--muted); align-self: center; font-size: 13px; }
@@ -213,6 +220,20 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 12px; background: var(--surface); color: var(--text);
 }
 .mini-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.mini-bar .icon-btn { width: 34px; height: 34px; }
+.mini-queue-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 9px; border-radius: 15px; border: 0;
+  background: none; color: var(--text); cursor: pointer; font-size: 12px; font-weight: 600; flex: none;
+}
+.mini-queue-btn:hover, .mini-queue-btn.on { background: var(--hover); }
+.mini-queue-btn[hidden] { display: none; }
+.player-box .mini-queue { display: none; }
+.player-box.mini .mini-queue:not([hidden]) {
+  display: block; max-height: min(50vh, 440px); overflow-y: auto; padding: 12px 10px 10px; background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.mini-queue h3 { font-size: 14px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+.mini-queue .rows { gap: 8px; }
+.player-box.mini .npd-mini-btn { display: none; }
 .player-box.audio-only video { opacity: 0; }
 .player-box.audio-only .shaka-box { background-size: cover; background-position: center; }
 .player-msg {

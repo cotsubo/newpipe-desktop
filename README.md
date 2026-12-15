@@ -12,7 +12,8 @@ What it does:
   under a minute).
 - **Player**: picks the quality you set (default 1080p) or adapts to your connection.
   It has captions, chapters, playback speed, audio only and full screen, and resumes
-  where you left off. A small player keeps playing in the corner while you browse.
+  where you left off. The mini player button (or the `i` key) shrinks the video into the
+  corner and takes you back to the page you were on, so you can browse while it plays.
   Videos that YouTube dubbed into other languages play in English (or the language you
   choose in Settings), else in their original language.
 - **Downloads**, as in NewPipe on Android: a video at any quality up to 4K (picture and sound
@@ -20,7 +21,9 @@ What it does:
   captions (SRT or WebVTT). Downloads run three connections at a time, can be paused, and
   carry on where they stopped, also after NewPipe was closed. They go to your Downloads
   folder unless you choose another one in Settings.
-- **Queue**: play a whole playlist, shuffle it, or add videos to play next.
+- **Queue**: play a whole playlist, shuffle it, or add videos to play next. Move queued
+  videos up and down (arrows or drag) to change what comes next, on the video page or from
+  the mini player.
 - **Search, channels, playlists, comments, Trending** (the topic lists YouTube still has).
 - **Library**: subscriptions, feed groups, local playlists, saved playlists, watch and
   search history, all in NewPipe's layout.

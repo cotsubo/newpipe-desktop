@@ -37,8 +37,21 @@ final class Dash {
         return info.getAudioStreams().stream().anyMatch(Dash::usable);
     }
 
-    static String proxied(final String prefix, final String url) {
-        return prefix + URLEncoder.encode(url, StandardCharsets.UTF_8);
+    /**
+     * A name for a stream that stays the same when the video is looked up again: its format
+     * (itag) plus YouTube's extra tags, which tell audio languages and versions apart. The local
+     * server turns it back into a current address, so expired or refused addresses can be
+     * replaced in the middle of playback without the player noticing.
+     */
+    static String key(final Stream s) {
+        final ItagItem i = s.getItagItem();
+        final int itag = i != null ? i.id : s.getFormatId();
+        final String xtags = i == null ? null : i.getXtags();
+        return xtags == null || xtags.isEmpty() ? String.valueOf(itag) : itag + ":" + xtags;
+    }
+
+    static String mediaUrl(final String mediaPrefix, final Stream s) {
+        return mediaPrefix + URLEncoder.encode(key(s), StandardCharsets.UTF_8);
     }
 
     private static String xml(final String s) {
@@ -65,7 +78,7 @@ final class Dash {
     /**
      * @param audioOnly leave out the picture (NewPipe's background / audio-only play)
      */
-    static String build(final StreamInfo info, final String proxyPrefix, final boolean audioOnly) {
+    static String build(final StreamInfo info, final String mediaPrefix, final boolean audioOnly) {
         long durationMs = 0;
         final List<Stream> all = new ArrayList<>(info.getAudioStreams());
         if (!audioOnly) {
@@ -156,7 +169,7 @@ final class Dash {
                     b.append("    <AudioChannelConfiguration schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" value=\"")
                             .append(Math.max(1, i.getAudioChannels())).append("\"/>\n");
                 }
-                b.append("    <BaseURL>").append(xml(proxied(proxyPrefix, s.getContent())))
+                b.append("    <BaseURL>").append(xml(mediaUrl(mediaPrefix, s)))
                         .append("</BaseURL>\n")
                         .append("    <SegmentBase indexRange=\"").append(i.getIndexStart()).append("-")
                         .append(i.getIndexEnd()).append("\"><Initialization range=\"")

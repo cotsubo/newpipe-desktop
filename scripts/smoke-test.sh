@@ -30,4 +30,15 @@ U=$(curl -fsS "$B$M" | grep -o '<BaseURL>[^<]*' | head -1 | sed 's/<BaseURL>//; 
 ORIGIN=$(echo "$B" | cut -d/ -f1-3)
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-1000' "$ORIGIN$U")
 if [ "$code" = 206 ]; then echo "ok    video bytes"; else echo "FAIL  video bytes (HTTP $code)"; fail=1; fi
+# YouTube lets some sessions play only the first minute of a video (NewPipe issue 13824): every
+# fresh lookup of a long video must still be served two minutes in.
+LONG=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DPg3o2jN8bnw
+past=0
+for i in 1 2 3 4 5 6; do
+  M=$(curl -fsS "${B}api/stream?fresh=1&url=$LONG" | python3 -c "import json,sys; print(json.load(sys.stdin)['player']['dash'])")
+  A=$(curl -fsS "$B$M" | grep -o '<BaseURL>[^<]*s=140[^<]*' | head -1 | sed 's/<BaseURL>//; s/&amp;/\&/g')
+  c=$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=2000000-2016383' "$ORIGIN$A")
+  [ "$c" = 206 ] && past=$((past + 1))
+done
+if [ "$past" = 6 ]; then echo "ok    past the first minute (6 of 6 lookups)"; else echo "FAIL  past the first minute ($past of 6 lookups)"; fail=1; fi
 exit $fail

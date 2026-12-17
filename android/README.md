@@ -67,6 +67,7 @@ and runs on both the Mac (JDBC) and the phone (Room's connection).
 | `upstream.properties` | the NewPipe release it's built on, our build number, the signing certificate's hash |
 | `apply.py` | adds the sync to a NewPipe checkout (anchored edits; stops if NewPipe changed a spot) |
 | `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
+| `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/`, never on GitHub) |
 | `release.sh` | signs a GitHub-built APK on the Mac and publishes it |
 | `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself |
@@ -77,7 +78,19 @@ What `apply.py` changes in NewPipe: starts sync in `App.onCreate`; marks the lib
 `BackupRestoreSettingsFragment.finishImport`; adds "Sync with your Mac" to `main_settings.xml`
 and the pairing activity to the manifest; names the app "NewPipe Sync"; points NewPipe's own
 update check (`NewVersionWorker`) at our `android-update/data.json` and trusts our certificate
-(`ReleaseVersionUtil`); keeps our classes in `proguard-rules.pro`.
+(`ReleaseVersionUtil`); keeps our classes in `proguard-rules.pro`. It also clones the NewPipe
+Extractor version NewPipe uses (from `gradle/libs.versions.toml`) next to the checkout, applies
+`extractor/*.patch` to it, and switches on NewPipe's own `includeBuild` for a local extractor.
+
+## Fixes to NewPipe Extractor
+
+`extractor/one-minute-sessions.patch`: videos that play for a minute, then stop (TeamNewPipe/NewPipe#13824,
+open since September 2026). YouTube gives some sessions of the VISIONOS client NewPipe uses a rule
+that refuses (HTTP 403) every request for media more than 60 seconds into a video. Such sessions
+carry experiment id 52227522 in their stream addresses, and refuse one byte 90 seconds into the
+audio; the patch checks for either after each lookup and looks the video up again (up to 6 times).
+Measured on 2026-12-17: about 1 in 4 sessions restricted; 10 of 10 patched lookups played past the
+first minute. When TeamNewPipe ships its own fix, delete the patch.
 
 ## Building and publishing
 
@@ -100,7 +113,9 @@ cd android/build/NewPipe && ./gradlew assembleRelease -DpackageSuffix=.sync -Dve
 Both apps watch TeamNewPipe's releases and say when one is out ("ask Claude to merge it"). Then:
 
 1. **NewPipe (the phone app)**: set `newpipe_tag` in `upstream.properties` to the new tag and
-   `sync_revision` back to 1. Clone the new tag and run `apply.py` on it. If an anchor moved,
+   `sync_revision` back to 1. Clone the new tag and run `apply.py` on it. If a patch in
+   `extractor/` no longer applies, the new extractor may already fix that problem: check, then
+   update or delete the patch. If an anchor moved,
    `apply.py` says which one; adjust it to the new code. Read the new release's database changes
    (`app/src/main/java/org/schabi/newpipe/database/Migrations*`, `AppDatabase` version): the sync
    reads and writes `subscriptions`, `playlists`, `playlist_stream_join`, `streams` and

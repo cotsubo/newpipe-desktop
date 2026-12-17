@@ -4,3 +4,4 @@ backend/build/
 dist/
 *.deb
 *.dmg
+__pycache__/

@@ -70,7 +70,7 @@ import java.util.concurrent.Executors;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
-    static final String VERSION = "1.1.1";
+    static final String VERSION = "1.1.2";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
     // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"
@@ -292,7 +292,7 @@ final class Server {
             code = 502;
             msg = "Network problem: " + msg;
         }
-        if (r.path.equals("/proxy") && Net.clientGone(e)) {
+        if ((r.path.equals("/proxy") || r.path.equals("/media")) && Net.clientGone(e)) {
             return; // the player stopped reading (seek or a new video): nothing went wrong
         }
         if (code >= 500) {
@@ -380,6 +380,7 @@ final class Server {
             case "/api/subtitle.vtt" -> subtitle(r);
             case "/api/chapters.vtt" -> chaptersVtt(r);
             case "/proxy" -> proxy(r);
+            case "/media" -> media(r);
             case "/api/comments" -> comments(r);
             case "/api/comments/more" -> commentsMore(r);
             case "/api/channel" -> channel(r);
@@ -712,14 +713,81 @@ final class Server {
     }
 
     private StreamInfo info(final String url, final boolean fresh) throws Exception {
+        // -Dnpd.skipSessionCheck=true: tests only, to see the in-playback recovery work
+        return info(url, fresh, !Boolean.getBoolean("npd.skipSessionCheck"));
+    }
+
+    private StreamInfo info(final String url, final boolean fresh, final boolean checkSession) throws Exception {
         final String key = streamUrl(url);
         final Cached<StreamInfo> c = streams.get(key);
         if (!fresh && c != null && System.currentTimeMillis() - c.at() < INFO_TTL_MS) {
             return c.value();
         }
-        final StreamInfo i = StreamInfo.getInfo(YT, key);
+        final StreamInfo i = lookUp(key, !checkSession);
         streams.put(key, new Cached<>(i, System.currentTimeMillis()));
         return i;
+    }
+
+    /**
+     * Look a video up, and again if YouTube handed out a session that stops serving the video
+     * after its first minute (see {@link SessionCheck}).
+     */
+    private StreamInfo lookUp(final String url, final boolean skipCheck) throws Exception {
+        StreamInfo i = StreamInfo.getInfo(YT, url);
+        for (int n = 1; !skipCheck && n < SessionCheck.MAX_SESSIONS
+                && SessionCheck.restricted(i, downloader.client()); n++) {
+            System.err.println("YouTube gave " + i.getId() + " a one-minute session; looking it up again ("
+                    + n + ")");
+            i = StreamInfo.getInfo(YT, url);
+        }
+        return i;
+    }
+
+    private final Map<String, Object> refreshLocks = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A current address for one stream of a video. With {@code newerThan} > 0 the video is looked
+     * up again unless another request already did that after {@code newerThan}.
+     */
+    private String mediaAddress(final String id, final String key, final long newerThan) throws Exception {
+        final String url = "https://www.youtube.com/watch?v=" + id;
+        final StreamInfo i;
+        if (newerThan > 0) {
+            synchronized (refreshLocks.computeIfAbsent(id, k -> new Object())) {
+                final Cached<StreamInfo> c = streams.get(url);
+                i = c != null && c.at() > newerThan ? c.value() : info(url, true, true);
+            }
+        } else {
+            i = info(url, false);
+        }
+        final String found = findStream(i, key);
+        if (found == null) {
+            throw new ContentNotAvailableException("That stream of the video is no longer offered.");
+        }
+        return found;
+    }
+
+    private static String findStream(final StreamInfo i, final String key) {
+        final List<org.schabi.newpipe.extractor.stream.Stream> all = new ArrayList<>(i.getAudioStreams());
+        all.addAll(i.getVideoOnlyStreams());
+        all.addAll(i.getVideoStreams());
+        for (final var s : all) {
+            if (Dash.key(s).equals(key)) {
+                return s.getContent();
+            }
+        }
+        // YouTube's extra tags can change between lookups: settle for the same format
+        final String itag = key.split(":", 2)[0];
+        for (final var s : all) {
+            if (Dash.key(s).split(":", 2)[0].equals(itag)) {
+                return s.getContent();
+            }
+        }
+        return null;
+    }
+
+    private String mediaPrefix(final StreamInfo i) {
+        return "/" + token + "/media?v=" + URLEncoder.encode(i.getId(), StandardCharsets.UTF_8) + "&s=";
     }
 
     private void stream(final Req r) throws Exception {
@@ -781,7 +849,7 @@ final class Server {
         final JsonArray progressive = new JsonArray();
         for (final VideoStream v : i.getVideoStreams()) {
             if (v.getContent() != null && v.getFormat() != null) {
-                progressive.add(obj("url", "proxy?u=" + URLEncoder.encode(v.getContent(), StandardCharsets.UTF_8),
+                progressive.add(obj("url", Dash.mediaUrl(mediaPrefix(i), v),
                         "quality", v.getResolution(), "mime", v.getFormat().getMimeType()));
             }
         }
@@ -833,7 +901,7 @@ final class Server {
     private void manifest(final Req r) throws Exception {
         final StreamInfo i = info(r.need("url"), false);
         send(r.ex, 200, "application/dash+xml",
-                Dash.build(i, proxyPath(), r.b("audio")).getBytes(StandardCharsets.UTF_8));
+                Dash.build(i, mediaPrefix(i), r.b("audio")).getBytes(StandardCharsets.UTF_8));
     }
 
     private void chaptersVtt(final Req r) throws Exception {
@@ -898,9 +966,31 @@ final class Server {
         }
     }
 
-    /** Pass video bytes through, with the range the player asked for. */
+    /** Pass bytes from a YouTube address through, with the range the player asked for. */
     private void proxy(final Req r) throws Exception {
-        final String url = r.need("u");
+        relay(fetchMedia(r.need("u"), r), r);
+    }
+
+    /**
+     * Video and audio for the player, by stream name. If YouTube refuses the address (it expired,
+     * or the session turned out to stop after a minute), look the video up again and retry once,
+     * so the player never sees the refusal.
+     */
+    private void media(final Req r) throws Exception {
+        final String id = r.need("v");
+        final String key = r.need("s");
+        final long started = System.currentTimeMillis();
+        HttpResponse<InputStream> up = fetchMedia(mediaAddress(id, key, 0), r);
+        if (up.statusCode() == 403 || up.statusCode() == 410) {
+            up.body().close();
+            System.err.println("YouTube refused stream " + key + " of " + id + " (HTTP " + up.statusCode()
+                    + "); getting fresh addresses");
+            up = fetchMedia(mediaAddress(id, key, started), r);
+        }
+        relay(up, r);
+    }
+
+    private HttpResponse<InputStream> fetchMedia(final String url, final Req r) throws Exception {
         checkHost(url);
         final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(40))
@@ -924,6 +1014,11 @@ final class Server {
                 Net.pause(attempt);
             }
         }
+        return up;
+    }
+
+    private void relay(final HttpResponse<InputStream> up, final Req r) throws IOException {
+        final boolean head = "HEAD".equals(r.ex.getRequestMethod());
         final Headers h = r.ex.getResponseHeaders();
         for (final String name : new String[]{"content-type", "content-range", "accept-ranges", "last-modified"}) {
             up.headers().firstValue(name).ifPresent(v -> h.set(name, v));

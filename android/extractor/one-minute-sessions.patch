@@ -1,0 +1,115 @@
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
+index a58c222..d06296f 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
+@@ -34,6 +34,7 @@ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.generateContentPlaybackNonce;
+ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getImagesFromThumbnailsArray;
+ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getJsonPostResponse;
++import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getVisionOsUserAgent;
+ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.getTextFromObject;
+ import static org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.prepareDesktopJsonBuilder;
+ import static org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty;
+@@ -95,6 +96,7 @@ import java.time.format.DateTimeParseException;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Locale;
+ import java.util.Objects;
+ import java.util.Optional;
+@@ -108,6 +110,15 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+     private static final String PREMIERED_ON = "Premiered on ";
+     private static final String FORMATS = "formats";
+     private static final String ADAPTIVE_FORMATS = "adaptiveFormats";
++
++    /**
++     * Some VISIONOS sessions may only play the first minute of a video: YouTube answers every
++     * request for media more than 60 seconds in with HTTP 403 (see TeamNewPipe/NewPipe#13824).
++     * Their stream URLs carry this experiment id, and the restriction is decided when the player
++     * response is fetched, so another player response usually plays fine.
++     */
++    private static final String ONE_MINUTE_SESSION_EXPERIMENT = "52227522";
++    private static final int MAX_VISIONOS_SESSIONS = 6;
+     private static final String STREAMING_DATA = "streamingData";
+     private static final String NEXT = "next";
+     private static final String SIGNATURE_CIPHER = "signatureCipher";
+@@ -832,6 +843,10 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+         final ContentCountry contentCountry = getExtractorContentCountry();
+ 
+         fetchVisionOsClient(localization, contentCountry, videoId);
++        for (int attempt = 1; attempt < MAX_VISIONOS_SESSIONS
++                && isOneMinuteSession(downloader); attempt++) {
++            fetchVisionOsClient(localization, contentCountry, videoId);
++        }
+         setStreamType();
+ 
+         fetchWebClientMetadataAndSetThumbnails(localization, contentCountry, videoId);
+@@ -946,6 +961,67 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+                 .getObject(PLAYER_CAPTIONS_TRACKLIST_RENDERER);
+     }
+ 
++    /**
++     * Whether the current VISIONOS session will stop serving this video after its first minute:
++     * its stream URLs carry {@link #ONE_MINUTE_SESSION_EXPERIMENT}, or (should YouTube rename the
++     * experiment) one byte 90 seconds into the audio is refused.
++     */
++    private boolean isOneMinuteSession(@Nonnull final Downloader downloader) {
++        JsonObject probeFormat = null;
++        for (final Object item : visionOsStreamingData.getArray(ADAPTIVE_FORMATS)) {
++            if (!(item instanceof JsonObject)) {
++                continue;
++            }
++            final JsonObject format = (JsonObject) item;
++            final String url = format.getString("url");
++            if (url == null) {
++                continue;
++            }
++            if (hasOneMinuteExperiment(url)) {
++                return true;
++            }
++            if (probeFormat == null && format.getString("mimeType", "").startsWith("audio/")
++                    && format.has("contentLength") && format.has("approxDurationMs")) {
++                probeFormat = format;
++            }
++        }
++        if (probeFormat == null) {
++            return false;
++        }
++        try {
++            final long durationMs = Long.parseLong(probeFormat.getString("approxDurationMs"));
++            final long length = Long.parseLong(probeFormat.getString("contentLength"));
++            if (durationMs < 75_000 || length <= 0) {
++                return false; // the whole video fits in the first minute
++            }
++            final long offset = length * Math.min(90_000, durationMs - 5_000) / durationMs;
++            final String url = probeFormat.getString("url") + "&" + CPN + "=" + visionOsCpn
++                    + "&range=" + offset + "-" + offset;
++            return downloader.get(url, Map.of("User-Agent",
++                    List.of(getVisionOsUserAgent(getExtractorLocalization()))))
++                    .responseCode() == 403;
++        } catch (final Exception e) {
++            return false; // could not tell: keep this session
++        }
++    }
++
++    private static boolean hasOneMinuteExperiment(@Nonnull final String url) {
++        final int query = url.indexOf('?');
++        if (query < 0) {
++            return false;
++        }
++        for (final String parameter : url.substring(query + 1).split("&")) {
++            if (parameter.startsWith("fexp=")) {
++                for (final String id : Utils.decodeUrlUtf8(parameter.substring(5)).split(",")) {
++                    if (ONE_MINUTE_SESSION_EXPERIMENT.equals(id.trim())) {
++                        return true;
++                    }
++                }
++            }
++        }
++        return false;
++    }
++
+     private void fetchWebClientMetadataAndSetThumbnails(
+             @Nonnull final Localization localization,
+             @Nonnull final ContentCountry contentCountry,

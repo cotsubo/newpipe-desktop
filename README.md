@@ -32,7 +32,7 @@ What it does:
 ## Install on Debian
 
 ```sh
-sudo apt install ./newpipe-desktop_1.1.1_all.deb
+sudo apt install ./newpipe-desktop_1.1.2_all.deb
 ```
 
 apt also installs what the app needs from Debian (a Java runtime, WebKitGTK and GStreamer).
@@ -40,7 +40,7 @@ NewPipe then shows up in the app grid. Your library lives in `~/.local/share/new
 
 ## Install on a Mac
 
-1. Open `NewPipe-1.1.1-mac.dmg` and drag **NewPipe** onto **Applications**.
+1. Open `NewPipe-1.1.2-mac.dmg` and drag **NewPipe** onto **Applications**.
 2. The app is not signed with an Apple developer account, so macOS blocks it the first time.
    Open it once, then go to **System Settings → Privacy & Security** and click
    **Open Anyway**. (On macOS 14 and older you can instead right-click the app and choose
@@ -109,6 +109,15 @@ Or push a tag like `v1.0.0` to GitHub: `.github/workflows/build.yml` builds both
 It builds on an Intel Mac machine by default, because GitHub's Apple Silicon machines were often
 unavailable in December 2026. If GitHub retires its Intel machines, change `macos-15-intel` to
 `macos-latest` in the workflow.
+
+## Videos that stop after a minute
+
+Since late 2026 YouTube gives some playback sessions a rule that stops serving a video one
+minute in (NewPipe issue 13824: "plays for a minute, then buffers forever"). The app checks
+each session when it looks a video up and asks again when it got such a session; if YouTube
+still refuses part of a video while it plays, the app fetches fresh addresses and carries on.
+NewPipe Sync gets the same check inside its copy of NewPipe Extractor
+(`android/extractor/one-minute-sessions.patch`).
 
 ## When YouTube changes something
 

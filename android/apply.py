@@ -13,6 +13,7 @@ import argparse
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -124,6 +125,42 @@ def main():
     # 8. keep classes only named in XML (R8 would drop them; NewPipe keeps its own the same way)
     with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
         f.write("\n## NewPipe Sync\n-keep class org.schabi.newpipe.sync.** { *; }\n-keep class npd.sync.** { *; }\n")
+
+    # 9. NewPipe Extractor with our fixes (android/extractor/*.patch, e.g. videos that stop after a
+    #    minute): a copy of the extractor version this NewPipe uses, next to the checkout, built
+    #    in with NewPipe's own switch for a local extractor.
+    patches = sorted((HERE / "extractor").glob("*.patch"))
+    if patches:
+        toml = (np / "gradle/libs.versions.toml").read_text(encoding="utf-8")
+        ref = re.search(r'^teamnewpipe-newpipe-extractor = "([^"]+)"', toml, re.M)
+        if not ref:
+            sys.exit("apply: could not find NewPipe Extractor's version in gradle/libs.versions.toml")
+        ext = np.parent / "NewPipeExtractor"
+        if ext.exists():
+            sys.exit(f"apply: {ext} exists already; remove it (apply.py makes a fresh copy)")
+        url = "https://github.com/TeamNewPipe/NewPipeExtractor.git"
+        git = dict(check=True, stdout=sys.stderr)   # stdout carries the version lines below
+        if re.fullmatch(r"[0-9a-f]{7,40}", ref.group(1)):   # pinned to a commit, not a tag
+            subprocess.run(["git", "init", "-q", str(ext)], **git)
+            subprocess.run(["git", "-C", str(ext), "fetch", "-q", "--depth", "1", url, ref.group(1)], **git)
+            subprocess.run(["git", "-C", str(ext), "checkout", "-q", "FETCH_HEAD"], **git)
+        else:
+            subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", ref.group(1), url, str(ext)], **git)
+        for patch in patches:
+            subprocess.run(["git", "-C", str(ext), "apply", str(patch)], **git)
+        edit("settings.gradle.kts",
+             '//    includeBuild("../NewPipeExtractor") {\n'
+             '//        dependencySubstitution {\n'
+             '//            substitute(module("com.github.TeamNewPipe:NewPipeExtractor"))\n'
+             '//                .using(project(":extractor"))\n'
+             '//        }\n'
+             '//    }',
+             'includeBuild("../NewPipeExtractor") {\n'
+             '    dependencySubstitution {\n'
+             '        substitute(module("com.github.TeamNewPipe:NewPipeExtractor"))\n'
+             '            .using(project(":extractor"))\n'
+             '    }\n'
+             '}')
 
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")

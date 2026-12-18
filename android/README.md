@@ -68,8 +68,9 @@ and runs on both the Mac (JDBC) and the phone (Room's connection).
 | `apply.py` | adds the sync to a NewPipe checkout (anchored edits; stops if NewPipe changed a spot) |
 | `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
-| `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/`, never on GitHub) |
-| `release.sh` | signs a GitHub-built APK on the Mac and publishes it |
+| `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
+| `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
+| `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |
 | `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself |
 | `../.github/workflows/android.yml` | builds the (unsigned) APK on GitHub, then runs `e2e.sh`; for pull requests that change `android/` or `sync/`, or by hand |
 | `../docs/pair/index.html` | the page the pairing code opens (GitHub Pages, from `docs/` on `main`) |
@@ -94,11 +95,19 @@ first minute. When TeamNewPipe ships its own fix, delete the patch.
 
 ## Building and publishing
 
-1. GitHub → Actions → **Build NewPipe Sync (Android)** → Run workflow (on `main`). It also runs
-   for pull requests that change `android/` or `sync/`, with an emulator test (`e2e.sh`).
-2. On the Mac, with the run's id: `android/release.sh <run id>`. It signs the APK and publishes
-   `android-v<version>` plus the `android-update` downloads (never marked "latest": the Mac
-   app's updater reads the latest release).
+Publishing is automatic: every push to `main` that changes `android/`, `sync/` or the workflow
+builds the APK (**Build NewPipe Sync (Android)**), tests it on an emulator (`e2e.sh`), then signs
+it with NewPipe Sync's key and publishes `android-v<version>` plus the `android-update`
+downloads (never marked "latest": the Mac app's updater reads the latest release). NewPipe Sync
+on the phone then offers the update. A version that is out already is skipped: raise
+`sync_revision` in `upstream.properties` to publish a change. Pull requests only build and test.
+
+This needs the key in the repository's secrets (`NEWPIPE_SYNC_KEYSTORE_B64`,
+`NEWPIPE_SYNC_KEY_PASSWORD`): run `android/upload-key.sh` once on the Mac that holds the key.
+`release.sh` refuses to publish an APK signed with any other key (`cert_sha256` above).
+Without the secrets, the build says so, and on the Mac `android/release.sh <run id>` signs and
+publishes that run's APK. Run a build by hand: GitHub → Actions → Build NewPipe Sync (Android) →
+Run workflow.
 
 To try a build locally instead (needs the Android SDK with licenses accepted, and some disk):
 

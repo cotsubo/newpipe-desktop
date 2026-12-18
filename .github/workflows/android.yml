@@ -1,12 +1,17 @@
 name: Build NewPipe Sync (Android)
 
 # Builds the NewPipe Sync APK: the official NewPipe at the release in android/upstream.properties,
-# with the sync code added (android/apply.py). Runs for pull requests that change the sync, or by
-# hand; never on a schedule or by itself when NewPipe releases (that needs merging first, and the
-# apps say so). The APK comes out unsigned; android/release.sh signs it on the Mac that holds the
-# key and publishes it.
+# with the sync code added (android/apply.py). Runs when main or a pull request changes the phone
+# app, or by hand; never on a schedule or by itself when NewPipe releases (that needs merging
+# first, and the apps say so). After a build on main passes its test, it is signed with NewPipe
+# Sync's key from the repository's secrets (android/upload-key.sh puts it there) and published,
+# unless that version is out already (raise sync_revision to publish a change). Without the
+# secrets, android/release.sh signs and publishes on the Mac that holds the key.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', 'sync/**', '.github/workflows/android.yml']
   pull_request:
     paths: ['android/**', 'sync/**', '.github/workflows/android.yml']
 
@@ -105,3 +110,36 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash android/e2e.sh apk/test.apk backend/build/dist/newpipe-desktop.jar
+
+  # A build on main that passed its test: sign it with NewPipe Sync's key and publish it, so
+  # NewPipe Sync's update check on the phone finds it (android/release.sh).
+  publish:
+    needs: [apk, e2e]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.apk.outputs.name }}
+          path: apk
+
+      - name: Sign and publish
+        env:
+          KEYSTORE: ${{ secrets.NEWPIPE_SYNC_KEYSTORE_B64 }}
+          PASSWORD: ${{ secrets.NEWPIPE_SYNC_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::notice::NewPipe Sync's key is not in this repository's secrets yet (android/upload-key.sh on the Mac puts it there), so this build was not published. On the Mac: android/release.sh ${{ github.run_id }}"
+            exit 0
+          fi
+          KEYDIR="$RUNNER_TEMP/nps-key"
+          mkdir -p "$KEYDIR" && chmod 700 "$KEYDIR"
+          echo "$KEYSTORE" | base64 -d > "$KEYDIR/newpipe-sync.jks"
+          printf '%s' "$PASSWORD" > "$KEYDIR/password"
+          NPS_KEY_DIR="$KEYDIR" NPS_APK_DIR=apk NPS_SHA="$GITHUB_SHA" bash android/release.sh
+          rm -rf "$KEYDIR"

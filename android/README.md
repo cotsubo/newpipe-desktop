@@ -84,22 +84,40 @@ songs and course names. Background and popup play, the play queue, history and r
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
 
 Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
-with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS) at 720p,
-480p and 360p (1080p too when the original is bigger or can't be played as it is).
+with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS
+segments: this NewPipe's ExoPlayer 2.19 can't read Jellyfin's fragmented-MP4 segments) at 720p,
+480p and 360p (1080p too when the original is bigger or can't be played as it is). Background
+play uses a sound-only AAC stream.
 
 **Smart Play** (Settings → Home media, on by default) downloads ahead of the player into a cache
-on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded. A video
-starts, or carries on after a stall, only when the download will stay ahead to the end: with r =
+on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded (its reads
+wait for the download, so nothing is fetched twice). Like the web app, it **pauses** the player
+until the download will stay ahead to the end, says how long, and presses play itself: with r =
 bitrate / (85% of the measured speed), keep 30 s downloaded ahead, and when r > 1 wait until the
-rest will finish before playback gets there (the Smart Play web app's planner, ported; its tests
-pass against the Java code). It says how long it waits. When you haven't picked a quality it picks
-the best one that starts within a minute at the speed it measured last (never above NewPipe's
-choice on mobile data).
+rest will finish before playback gets there (the web app's planner, ported; its tests pass against
+the Java code). If the connection slows during a video it pauses once, early, rather than stutter.
+Pressing play during a wait plays at once. When you haven't picked a quality it picks the best one
+that starts within a minute at the speed it measured last (never above NewPipe's choice on mobile
+data). (Holding ExoPlayer in "buffering" instead doesn't work: it starts anyway once its memory
+buffer is full, and fails after 4 s if told not to load with nothing buffered.)
 
 Addresses (Settings → Home media → Server addresses) are tried in order: Tailscale
-(`home_media_server` in `upstream.properties`), then the home Wi-Fi address (`home_media_lan`;
-the app allows plain http to that one address only). Links in history and playlists use the
-first address, so they keep working whichever one answers.
+(`home_media_server` in `upstream.properties`), then a fixed home Wi-Fi address if you set one
+(`home_media_lan`, empty by default: the router changes the laptop's address), then the server
+found on the Wi-Fi with Jellyfin's own discovery (UDP 7359), accepted only with the family
+server's id (`home_media_server_id`; neighbours on a shared Wi-Fi may run Jellyfin too). Plain
+http is allowed for that (`res/xml/home_media_network.xml`). Links in history and playlists keep
+the built-in address, so they work whichever way the server is reached.
+
+Testing on this laptop's emulator (no phone needed): an Android SDK with an emulator image in
+`~/.local/opt/android-sdk` (AVD `npsync`), started with `-dns-server 100.100.100.100` so it
+resolves the tailnet name; sign the GitHub build with a throwaway key; approve the app's Quick
+Connect code from the laptop. The emulator's `network speed` only slows its cellular link, so to
+test Smart Play on a slow connection point the app at
+`SMARTPLAY_THROTTLE_BPS=3000000 python3 ~/HomeMedia/smartplay/server.py --port 8098`
+(`http://10.0.2.2:8098/jf`). Tested on Dec 19: sign-in by code, Movies/Courses/playlists, original
+and 720p playback, background play, the not-signed-in message, and at 3 Mbit/s Smart Play picking
+720p, pausing about 25 s with its message, then playing without a stall.
 
 Code: `extractor/home/` is the NewPipe Extractor service (id 5; links are the Jellyfin web app's
 own: `/web/#/details?id=`, `/web/#/list?parentId=`); `app/src/main/java/org/schabi/newpipe/homemedia/`

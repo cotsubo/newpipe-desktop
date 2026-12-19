@@ -153,7 +153,7 @@ public final class SmartPlay {
             if (listener != null) {
                 source.addTransferListener(listener);
             }
-            return new Tracking(source, uri.toString(), cacheKey, hls, durationMs,
+            return new Tracking(source, uri.toString(), info.getUrl(), cacheKey, hls, durationMs,
                     bitrateOf(stream));
         };
         final MediaItem item = new MediaItem.Builder().setUri(uri).setCustomCacheKey(cacheKey)
@@ -178,6 +178,72 @@ public final class SmartPlay {
     }
 
     /*//////////////////////////////////////////////////////////////////////////
+    // Choosing the quality (VideoPlaybackResolver)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static final long SPEED_TTL_MS = 3 * 3600_000L;
+    private static final double PATIENCE_SEC = 60;
+    private static volatile double lastSpeedBps;
+    private static volatile long lastSpeedAt;
+    private static volatile long lastSpeedSaved;
+
+    static void rememberSpeed(final double bps) {
+        lastSpeedBps = bps;
+        lastSpeedAt = System.currentTimeMillis();
+        if (appContext != null && lastSpeedAt - lastSpeedSaved > 30_000) {
+            lastSpeedSaved = lastSpeedAt;
+            HomeMedia.prefs(appContext).edit().putLong("speed_bps", (long) bps)
+                    .putLong("speed_at", lastSpeedAt).apply();
+        }
+    }
+
+    private static double knownSpeed() {
+        if (lastSpeedAt == 0 && appContext != null) {
+            lastSpeedBps = HomeMedia.prefs(appContext).getLong("speed_bps", 0);
+            lastSpeedAt = HomeMedia.prefs(appContext).getLong("speed_at", 0);
+        }
+        return System.currentTimeMillis() - lastSpeedAt < SPEED_TTL_MS ? lastSpeedBps : 0;
+    }
+
+    /**
+     * Smart Play's choice when you haven't picked a quality: the best one that can start within
+     * about a minute on this connection (measured while downloading earlier videos). On mobile
+     * data it never goes above NewPipe's own choice (your data limit). Without a measurement
+     * yet, NewPipe's own choice.
+     *
+     * @param streams highest quality first, as NewPipe sorts them
+     */
+    public static int pickQuality(@NonNull final StreamInfo info,
+                                  @NonNull final List<? extends Stream> streams,
+                                  final int newPipeChoice) {
+        final double speed = knownSpeed();
+        if (info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia
+                .getServiceId() || !HomeMedia.smartPlayOn(appContext) || speed <= 0
+                || streams.isEmpty() || info.getDuration() <= 0) {
+            return newPipeChoice;
+        }
+        final int from = metered() ? Math.max(0, newPipeChoice) : 0;
+        for (int i = from; i < streams.size(); i++) {
+            final long bitrate = bitrateOf(streams.get(i));
+            if (bitrate > 0 && plan(info.getDuration(), 0, 0, bitrate, speed, false).waitSec
+                    <= PATIENCE_SEC) {
+                return i;
+            }
+        }
+        return streams.size() - 1;
+    }
+
+    private static boolean metered() {
+        try {
+            final android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            return cm == null || cm.isActiveNetworkMetered();
+        } catch (final RuntimeException e) {
+            return true;
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
     // The gate (LoadController)
     //////////////////////////////////////////////////////////////////////////*/
 
@@ -193,7 +259,7 @@ public final class SmartPlay {
             return true;    // something else is starting (the next video in the queue)
         }
         final Plan plan = p.plan();
-        if (!plan.ok && plan.waitSec >= 3) {
+        if (!plan.ok && plan.waitSec >= 3 && !Double.isInfinite(plan.waitSec)) {
             toast(plan.waitSec, rebuffering);
         }
         return plan.ok;
@@ -233,7 +299,7 @@ public final class SmartPlay {
 
     private static void toast(final double waitSec, final boolean rebuffering) {
         final long now = System.currentTimeMillis();
-        if (now - lastToastAt < 25_000 || appContext == null) {
+        if (now - lastToastAt < 60_000 || appContext == null) {
             return;
         }
         lastToastAt = now;
@@ -304,6 +370,7 @@ public final class SmartPlay {
     private static final class Tracking implements DataSource {
         private final CacheDataSource inner;
         private final String uri;
+        private final String pageUrl;
         private final String cacheKey;
         private final boolean hls;
         private final long durationMs;
@@ -311,10 +378,12 @@ public final class SmartPlay {
         private Prefetch prefetch;
         private long readOffset;
 
-        Tracking(final CacheDataSource inner, final String uri, final String cacheKey,
-                 final boolean hls, final long durationMs, final long bitrate) {
+        Tracking(final CacheDataSource inner, final String uri, final String pageUrl,
+                 final String cacheKey, final boolean hls, final long durationMs,
+                 final long bitrate) {
             this.inner = inner;
             this.uri = uri;
+            this.pageUrl = pageUrl;
             this.cacheKey = cacheKey;
             this.hls = hls;
             this.durationMs = durationMs;
@@ -329,7 +398,7 @@ public final class SmartPlay {
         @Override
         public long open(@NonNull final DataSpec dataSpec) throws IOException {
             if (HomeMedia.smartPlayOn(appContext) && durationMs > 0) {
-                prefetch = Prefetch.forItem(uri, cacheKey, hls, durationMs, bitrate);
+                prefetch = Prefetch.forItem(uri, pageUrl, cacheKey, hls, durationMs, bitrate);
                 prefetch.playerOpened(dataSpec);
             }
             readOffset = dataSpec.position;
@@ -374,6 +443,7 @@ public final class SmartPlay {
     /** Downloads one video ahead of the player into the cache, in order from where it plays. */
     private static final class Prefetch implements Runnable {
         final String uri;
+        final String pageUrl;
         final String cacheKey;
         final boolean hls;
         final long durationMs;
@@ -398,9 +468,10 @@ public final class SmartPlay {
         private volatile boolean done;
         private volatile boolean failed;
 
-        private Prefetch(final String uri, final String cacheKey, final boolean hls,
-                         final long durationMs, final long nominalBitrate) {
+        private Prefetch(final String uri, final String pageUrl, final String cacheKey,
+                         final boolean hls, final long durationMs, final long nominalBitrate) {
             this.uri = uri;
+            this.pageUrl = pageUrl;
             this.cacheKey = cacheKey;
             this.hls = hls;
             this.durationMs = durationMs;
@@ -409,9 +480,9 @@ public final class SmartPlay {
             thread.setPriority(Thread.MIN_PRIORITY + 1);
         }
 
-        static synchronized Prefetch forItem(final String uri, final String cacheKey,
-                                             final boolean hls, final long durationMs,
-                                             final long bitrate) {
+        static synchronized Prefetch forItem(final String uri, final String pageUrl,
+                                             final String cacheKey, final boolean hls,
+                                             final long durationMs, final long bitrate) {
             final Prefetch current = active;
             if (current != null && current.uri.equals(uri) && !current.cancelled) {
                 return current;
@@ -419,14 +490,15 @@ public final class SmartPlay {
             if (current != null) {
                 current.cancel();
             }
-            final Prefetch p = new Prefetch(uri, cacheKey, hls, durationMs, bitrate);
+            final Prefetch p = new Prefetch(uri, pageUrl, cacheKey, hls, durationMs, bitrate);
             active = p;
             p.thread.start();
             return p;
         }
 
+        /** Our stream's address, or the page link NewPipe's queue reports for it. */
         boolean isFor(@Nullable final String itemUri) {
-            return itemUri == null || itemUri.equals(uri);
+            return itemUri == null || itemUri.equals(uri) || itemUri.equals(pageUrl);
         }
 
         void cancel() {
@@ -552,6 +624,7 @@ public final class SmartPlay {
             }
             final double bps = bytes * 8.0 / (nanos / 1e9);
             speedBps = speedBps <= 0 ? bps : speedBps * 0.7 + bps * 0.3;
+            rememberSpeed(speedBps);
         }
 
         private CacheDataSource writeSource() {

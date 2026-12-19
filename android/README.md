@@ -1,9 +1,13 @@
 # NewPipe Sync (Android)
 
-NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) with one thing added:
-it keeps its **subscriptions, playlists and saved playlists** the same as NewPipe Desktop's on
-your Mac, both ways, over your home Wi-Fi. It installs beside the official NewPipe (app id
-`org.schabi.newpipe.sync`, name "NewPipe Sync").
+NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) with two things added:
+
+- it keeps its **subscriptions, playlists and saved playlists** the same as NewPipe Desktop's on
+  your Mac, both ways, over your home Wi-Fi;
+- **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
+  a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
+
+It installs beside the official NewPipe (app id `org.schabi.newpipe.sync`, name "NewPipe Sync").
 
 This folder doesn't hold a copy of NewPipe. It holds the sync code and a script that adds it to
 a checkout of an official NewPipe release, so moving to a new NewPipe is a small merge.
@@ -60,6 +64,53 @@ Requests: `hello`, `sync {reset, applied, state}` → `{token, state, ids, macCh
 {token, phoneChanges}`, `bye`. The shared code is in [`../sync/java/npd/sync`](../sync/java/npd/sync)
 and runs on both the Mac (JDBC) and the phone (Room's connection).
 
+## Home Media
+
+Settings → **Home media** → **Sign in with a code** (the phone shows a code; type it into the
+Jellyfin app's Settings → Quick Connect on any signed-in device) or with user name and password.
+Then open the menu (☰), tap the service name at the top and choose **Home Media**. It is sorted
+the NewPipe way:
+
+| Category | What is in it |
+|---|---|
+| Movies | every movie, A–Z, with year and rating |
+| Courses | each home-video library (or folder in one) is a course: a playlist of its lessons in order |
+| Shows | each show is a playlist of its episodes (season, episode) |
+| Music | albums, as playlists (artist, year) |
+| Recently added | newest first |
+
+Only categories with something in them are shown. Search finds movies, lessons, shows, albums,
+songs and course names. Background and popup play, the play queue, history and resume work as
+for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
+
+Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
+with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS) at 720p,
+480p and 360p (1080p too when the original is bigger or can't be played as it is).
+
+**Smart Play** (Settings → Home media, on by default) downloads ahead of the player into a cache
+on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded. A video
+starts, or carries on after a stall, only when the download will stay ahead to the end: with r =
+bitrate / (85% of the measured speed), keep 30 s downloaded ahead, and when r > 1 wait until the
+rest will finish before playback gets there (the Smart Play web app's planner, ported; its tests
+pass against the Java code). It says how long it waits. When you haven't picked a quality it picks
+the best one that starts within a minute at the speed it measured last (never above NewPipe's
+choice on mobile data).
+
+Addresses (Settings → Home media → Server addresses) are tried in order: Tailscale
+(`home_media_server` in `upstream.properties`), then the home Wi-Fi address (`home_media_lan`;
+the app allows plain http to that one address only). Links in history and playlists use the
+first address, so they keep working whichever one answers.
+
+Code: `extractor/home/` is the NewPipe Extractor service (id 5; links are the Jellyfin web app's
+own: `/web/#/details?id=`, `/web/#/list?parentId=`); `app/src/main/java/org/schabi/newpipe/homemedia/`
+is the settings screen (`HomeMediaSettingsFragment`), sign-in storage (`HomeMedia`) and
+`SmartPlay` (cache, download ahead, the gate). `apply.py` wires them in: ServiceList (+ an .mkv
+format, kiosks kept in order), the service icon and colour, category icons, `PlaybackResolver`,
+`VideoPlaybackResolver` (quality) and `LoadController` (the gate).
+
+NewPipe Desktop doesn't show Home Media yet: a Home Media item saved in a synced playlist shows
+there but won't play.
+
 ## Files
 
 | | |
@@ -68,6 +119,8 @@ and runs on both the Mac (JDBC) and the phone (Room's connection).
 | `apply.py` | adds the sync to a NewPipe checkout (anchored edits; stops if NewPipe changed a spot) |
 | `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
+| `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
+| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in and Smart Play |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
 | `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |

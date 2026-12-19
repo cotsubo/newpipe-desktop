@@ -264,6 +264,12 @@ def add_home_media_to_app(np, edit, p):
          "            return org.schabi.newpipe.homemedia.SmartPlay.buildMediaSource(\n"
          "                    stream, streamInfo, cacheKey, metadata, null);\n"
          "        }\n")
+    # when you haven't picked a quality, Smart Play picks the best one that starts within a minute
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "            videoIndex = qualityResolver.getDefaultResolutionIndex(videoStreamsList);\n",
+         "            videoIndex = org.schabi.newpipe.homemedia.SmartPlay.pickQuality(info,\n"
+         "                    videoStreamsList,\n"
+         "                    qualityResolver.getDefaultResolutionIndex(videoStreamsList));\n")
     load = java + "player/helper/LoadController.java"
     edit(load,
          "        if (!preloadingEnabled) {\n            return false;\n        }\n"

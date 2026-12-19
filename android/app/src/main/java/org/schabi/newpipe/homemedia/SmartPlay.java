@@ -875,7 +875,11 @@ public final class SmartPlay {
             final double bps = bytes * 8.0 / (nanos / 1e9);
             speedBps = speedBps <= 0 ? bps : speedBps * 0.7 + bps * 0.3;
             progressAt = System.currentTimeMillis();
-            rememberSpeed(speedBps);
+            if (bytes >= 512 * 1024) {
+                // Small pieces (sound-only segments) say more about the delay of each request
+                // than about the connection: only big ones choose the next video's quality.
+                rememberSpeed(speedBps);
+            }
         }
 
         private CacheDataSource writeSource() {

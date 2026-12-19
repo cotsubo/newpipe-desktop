@@ -1,0 +1,326 @@
+package org.schabi.newpipe.homemedia;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceCategory;
+import androidx.preference.PreferenceGroup;
+import androidx.preference.PreferenceScreen;
+import androidx.preference.SwitchPreferenceCompat;
+
+import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
+import org.schabi.newpipe.settings.BasePreferenceFragment;
+
+import java.util.Locale;
+
+/** Settings → Home media: sign in to the home media server, addresses, Smart Play. */
+public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
+    private Preference status;
+    private Preference quickConnect;
+    private Preference password;
+    private Preference signOut;
+    private Preference saved;
+
+    @Override
+    public void onCreatePreferences(@Nullable final Bundle savedInstanceState,
+                                    @Nullable final String rootKey) {
+        final Context c = requireContext();
+        final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(c);
+        screen.setTitle("Home media");
+        setPreferenceScreen(screen);
+
+        status = add(screen, "Not signed in", null);
+        quickConnect = add(screen, "Sign in with a code",
+                "Easiest: this phone shows a code; type it into the Jellyfin app (Settings → "
+                        + "Quick Connect) on any device that is already signed in.");
+        quickConnect.setOnPreferenceClickListener(p -> {
+            quickConnect();
+            return true;
+        });
+        password = add(screen, "Sign in with user name and password", null);
+        password.setOnPreferenceClickListener(p -> {
+            passwordDialog();
+            return true;
+        });
+
+        final PreferenceCategory playback = category(screen, "Playing");
+        final SwitchPreferenceCompat smart = new SwitchPreferenceCompat(c);
+        smart.setTitle("Smart Play");
+        smart.setSummary("Download ahead while you watch, and start only when the video can "
+                + "play to the end without pausing. On a slow connection it waits a little "
+                + "first and says how long; a lower quality starts sooner.");
+        smart.setPersistent(false);
+        smart.setChecked(HomeMedia.smartPlayOn(c));
+        smart.setIconSpaceReserved(false);
+        smart.setSingleLineTitle(false);
+        smart.setOnPreferenceChangeListener((p, v) -> {
+            HomeMedia.setSmartPlay(c.getApplicationContext(), (Boolean) v);
+            return true;
+        });
+        playback.addPreference(smart);
+        saved = add(playback, "Saved video", null);
+        saved.setOnPreferenceClickListener(p -> {
+            new AlertDialog.Builder(requireContext())
+                    .setTitle("Delete saved video?")
+                    .setMessage("Smart Play keeps what it downloaded so watching again starts "
+                            + "at once. Deleting it frees the space; nothing on your server "
+                            + "changes.")
+                    .setPositiveButton("Delete", (d, w) -> new Thread(() -> {
+                        SmartPlay.clearCache();
+                        ui(this::refresh);
+                    }, "home-media-clear").start())
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return true;
+        });
+
+        final PreferenceCategory server = category(screen, "Server");
+        final Preference addresses = add(server, "Server addresses", null);
+        addresses.setOnPreferenceClickListener(p -> {
+            addressesDialog(addresses);
+            return true;
+        });
+        addresses.setSummary(addressSummary(c));
+        signOut = add(server, "Sign out", "Also deletes the video saved on this phone.");
+        signOut.setOnPreferenceClickListener(p -> {
+            new AlertDialog.Builder(requireContext())
+                    .setTitle("Sign out of home media?")
+                    .setPositiveButton("Sign out", (d, w) -> new Thread(() -> {
+                        HomeMedia.signOut(c.getApplicationContext());
+                        ui(this::refresh);
+                    }, "home-media-signout").start())
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return true;
+        });
+        refresh();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        refresh();
+    }
+
+    private void refresh() {
+        final Context c = getContext();
+        if (c == null || status == null) {
+            return;
+        }
+        final boolean in = HomeMediaConfig.isSignedIn();
+        status.setTitle(in ? "Signed in as " + HomeMedia.userName(c) : "Not signed in");
+        status.setSummary(in
+                ? "Your movies, courses, shows and music are under Home Media: open the menu "
+                + "(☰), tap the service name at the top, and choose Home Media."
+                : "Sign in to watch your own movies, courses and music from your home media "
+                + "server here, sorted like the rest of NewPipe.");
+        quickConnect.setVisible(!in);
+        password.setVisible(!in);
+        signOut.setVisible(in);
+        new Thread(() -> {
+            final long bytes = SmartPlay.cachedBytes();
+            ui(() -> saved.setSummary(String.format(Locale.ROOT, "%.0f MB on this phone. "
+                    + "Tap to delete it.", bytes / 1e6)));
+        }, "home-media-size").start();
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Signing in
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private void quickConnect() {
+        final Context app = requireContext().getApplicationContext();
+        final TextView text = message("Asking your server for a code…");
+        final boolean[] closed = {false};
+        final AlertDialog dialog = new AlertDialog.Builder(requireContext())
+                .setTitle("Sign in with a code")
+                .setView(padded(text))
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        dialog.setOnDismissListener(d -> closed[0] = true);
+        dialog.show();
+        new Thread(() -> {
+            try {
+                final String address = HomeMedia.reachableAddress(app);
+                if (address == null) {
+                    ui(() -> text.setText(R_UNREACHABLE));
+                    return;
+                }
+                final String[] secretAndCode = HomeMediaConfig.quickConnectStart(address);
+                ui(() -> text.setText("Your code:  " + secretAndCode[1] + "\n\nOn a phone or "
+                        + "computer that is signed in to Jellyfin (for example the Jellyfin "
+                        + "app): Settings → Quick Connect, then type this code. This screen "
+                        + "finishes by itself."));
+                final long until = System.currentTimeMillis() + 10 * 60_000;
+                while (!closed[0] && System.currentTimeMillis() < until) {
+                    Thread.sleep(3000);
+                    if (HomeMediaConfig.quickConnectApproved(address, secretAndCode[0])) {
+                        final HomeMediaConfig.Account account =
+                                HomeMediaConfig.quickConnectFinish(address, secretAndCode[0]);
+                        HomeMedia.signedIn(app, account);
+                        ui(() -> {
+                            dialog.dismiss();
+                            Toast.makeText(app, "Signed in as " + account.userName,
+                                    Toast.LENGTH_LONG).show();
+                            refresh();
+                        });
+                        return;
+                    }
+                }
+                ui(() -> text.setText("The code ran out. Try again."));
+            } catch (final InterruptedException e) {
+                // closed
+            } catch (final Exception e) {
+                ui(() -> text.setText("Signing in didn't work: " + e.getMessage()));
+            }
+        }, "home-media-quick-connect").start();
+    }
+
+    private void passwordDialog() {
+        final Context c = requireContext();
+        final Context app = c.getApplicationContext();
+        final EditText user = new EditText(c);
+        user.setHint("User name");
+        user.setInputType(InputType.TYPE_CLASS_TEXT);
+        user.setSingleLine(true);
+        final EditText pw = new EditText(c);
+        pw.setHint("Password");
+        pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pw.setSingleLine(true);
+        final AlertDialog dialog = new AlertDialog.Builder(c)
+                .setTitle("Sign in")
+                .setView(padded(user, pw))
+                .setPositiveButton("Sign in", null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    final String name = user.getText().toString().trim();
+                    final String secret = pw.getText().toString();
+                    v.setEnabled(false);
+                    new Thread(() -> {
+                        try {
+                            final String address = HomeMedia.reachableAddress(app);
+                            if (address == null) {
+                                throw new IllegalStateException(R_UNREACHABLE);
+                            }
+                            final HomeMediaConfig.Account account =
+                                    HomeMediaConfig.signIn(address, name, secret);
+                            HomeMedia.signedIn(app, account);
+                            ui(() -> {
+                                dialog.dismiss();
+                                Toast.makeText(app, "Signed in as " + account.userName,
+                                        Toast.LENGTH_LONG).show();
+                                refresh();
+                            });
+                        } catch (final Exception e) {
+                            ui(() -> {
+                                v.setEnabled(true);
+                                Toast.makeText(app, e.getMessage(), Toast.LENGTH_LONG).show();
+                            });
+                        }
+                    }, "home-media-sign-in").start();
+                }));
+        dialog.show();
+    }
+
+    private void addressesDialog(final Preference pref) {
+        final Context c = requireContext();
+        final EditText server = new EditText(c);
+        server.setHint("Server (Tailscale), e.g. https://media.example.ts.net");
+        server.setText(HomeMedia.server(c));
+        server.setSingleLine(true);
+        server.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText lan = new EditText(c);
+        lan.setHint("At home (Wi-Fi), e.g. http://192.168.0.200:8096");
+        lan.setText(HomeMedia.lan(c));
+        lan.setSingleLine(true);
+        lan.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        new AlertDialog.Builder(c)
+                .setTitle("Server addresses")
+                .setMessage("Tried in this order. The first works anywhere while Tailscale is "
+                        + "on; the second works on your home Wi-Fi without it.")
+                .setView(padded(server, lan))
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    HomeMedia.setAddresses(c.getApplicationContext(),
+                            server.getText().toString(), lan.getText().toString());
+                    pref.setSummary(addressSummary(c));
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private static final String R_UNREACHABLE = "Can't reach your home media server. Turn on "
+            + "Tailscale, or join your home Wi-Fi, then try again.";
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Helpers
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static String addressSummary(final Context c) {
+        final String s = HomeMedia.server(c);
+        final String l = HomeMedia.lan(c);
+        return (s.isEmpty() ? "(none)" : s) + (l.isEmpty() ? "" : "\nAt home: " + l);
+    }
+
+    private TextView message(final String text) {
+        final TextView t = new TextView(requireContext());
+        t.setText(text);
+        t.setTextSize(16);
+        t.setTextIsSelectable(true);
+        return t;
+    }
+
+    private LinearLayout padded(final android.view.View... views) {
+        final LinearLayout box = new LinearLayout(requireContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        final int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        for (final android.view.View v : views) {
+            box.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        return box;
+    }
+
+    private void ui(final Runnable r) {
+        final Activity a = getActivity();
+        if (a != null) {
+            a.runOnUiThread(() -> {
+                if (isAdded()) {
+                    r.run();
+                }
+            });
+        }
+    }
+
+    private PreferenceCategory category(final PreferenceScreen screen, final String title) {
+        final PreferenceCategory cat = new PreferenceCategory(screen.getContext());
+        cat.setTitle(title);
+        cat.setIconSpaceReserved(false);
+        screen.addPreference(cat);
+        return cat;
+    }
+
+    private Preference add(final PreferenceGroup group, final String title,
+                           @Nullable final String summary) {
+        final Preference p = new Preference(group.getContext());
+        p.setTitle(title);
+        p.setSummary(summary);
+        p.setIconSpaceReserved(false);
+        p.setSingleLineTitle(false);
+        p.setPersistent(false);
+        group.addPreference(p);
+        return p;
+    }
+}

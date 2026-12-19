@@ -1,0 +1,756 @@
+package org.schabi.newpipe.homemedia;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.StatFs;
+import android.util.Log;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.MediaItem;
+import com.google.android.exoplayer2.Timeline;
+import com.google.android.exoplayer2.database.StandaloneDatabaseProvider;
+import com.google.android.exoplayer2.source.MediaPeriodId;
+import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.ProgressiveMediaSource;
+import com.google.android.exoplayer2.source.hls.HlsMediaSource;
+import com.google.android.exoplayer2.source.hls.playlist.HlsMediaPlaylist;
+import com.google.android.exoplayer2.source.hls.playlist.HlsMultivariantPlaylist;
+import com.google.android.exoplayer2.source.hls.playlist.HlsPlaylist;
+import com.google.android.exoplayer2.source.hls.playlist.HlsPlaylistParser;
+import com.google.android.exoplayer2.upstream.DataSource;
+import com.google.android.exoplayer2.upstream.DataSourceInputStream;
+import com.google.android.exoplayer2.upstream.DataSpec;
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
+import com.google.android.exoplayer2.upstream.TransferListener;
+import com.google.android.exoplayer2.upstream.cache.CacheDataSource;
+import com.google.android.exoplayer2.upstream.cache.CacheWriter;
+import com.google.android.exoplayer2.upstream.cache.ContentMetadata;
+import com.google.android.exoplayer2.upstream.cache.ContentMetadataMutations;
+import com.google.android.exoplayer2.upstream.cache.LeastRecentlyUsedCacheEvictor;
+import com.google.android.exoplayer2.upstream.cache.SimpleCache;
+import com.google.android.exoplayer2.util.UriUtil;
+
+import org.schabi.newpipe.extractor.stream.DeliveryMethod;
+import org.schabi.newpipe.extractor.stream.Stream;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Smart Play for Home Media: download ahead of the player into a cache on the phone, and start
+ * (or carry on after a stall) only when the download will stay ahead all the way to the end,
+ * so a movie never pauses to buffer. The player reads only what is already downloaded.
+ *
+ * <p>The rule (the same as the Smart Play web app's planner): with r = seconds of downloading
+ * per second of video (bitrate / (85% of the measured speed)), keep LEAD seconds downloaded
+ * ahead of playback, and when r &gt; 1 wait until the rest of the download will finish before
+ * playback reaches the end.</p>
+ *
+ * <p>Wired into NewPipe in three places (android/apply.py): {@code PlaybackResolver} builds Home
+ * Media sources here; {@code LoadController} asks {@link #mayStartPlayback} and
+ * {@link #mayContinueLoading}, and stops the download when the player stops.</p>
+ */
+public final class SmartPlay {
+    private static final String TAG = "SmartPlay";
+    static final double SAFETY = 0.85;
+    static final double LEAD_SEC = 30;
+    /** Keep the player's reading this far behind the end of what is downloaded. */
+    private static final long READ_MARGIN_BYTES = 4L << 20;
+    private static final int CHUNK_BYTES = 2 << 20;
+    private static final long MIN_CACHE = 1L << 30;
+    private static final long MAX_CACHE = 8L << 30;
+
+    private static SimpleCache cache;
+    private static String userAgent = "NewPipe Sync";
+    @Nullable
+    private static volatile Prefetch active;
+    private static volatile long lastToastAt;
+    private static Context appContext;
+
+    private SmartPlay() {
+    }
+
+    /** Called once from the app's start-up. */
+    public static synchronized void init(@NonNull final Context context, final String agent) {
+        appContext = context.getApplicationContext();
+        userAgent = agent;
+    }
+
+    private static synchronized SimpleCache cache() {
+        if (cache == null) {
+            final File dir = new File(appContext.getCacheDir(), "home-media");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            long size = MIN_CACHE;
+            try {
+                size = Math.max(MIN_CACHE, Math.min(MAX_CACHE,
+                        (long) (new StatFs(dir.getPath()).getAvailableBytes() * 0.3)));
+            } catch (final RuntimeException ignored) {
+                // keep the minimum
+            }
+            cache = new SimpleCache(dir, new LeastRecentlyUsedCacheEvictor(size),
+                    new StandaloneDatabaseProvider(appContext));
+        }
+        return cache;
+    }
+
+    /** Bytes of Home Media video kept on the phone. */
+    public static long cachedBytes() {
+        return appContext == null ? 0 : cache().getCacheSpace();
+    }
+
+    public static void clearCache() {
+        stop();
+        final SimpleCache c = cache();
+        for (final String key : c.getKeys()) {
+            c.removeResource(key);
+        }
+    }
+
+    private static DefaultHttpDataSource.Factory http() {
+        return new DefaultHttpDataSource.Factory().setUserAgent(userAgent)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000);
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Media sources (PlaybackResolver)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /**
+     * The player's media source for a Home Media stream. It reads through the Smart Play cache
+     * (reading never writes; the download below does), and remembers what it reads so the
+     * download follows the player, also after a seek.
+     */
+    @NonNull
+    public static MediaSource buildMediaSource(@NonNull final Stream stream,
+                                               @NonNull final StreamInfo info,
+                                               @NonNull final String cacheKey,
+                                               @Nullable final Object tag,
+                                               @Nullable final TransferListener listener) {
+        final Uri uri = Uri.parse(stream.getContent());
+        final boolean hls = stream.getDeliveryMethod() == DeliveryMethod.HLS;
+        final long durationMs = info.getDuration() * 1000;
+        final DataSource.Factory read = () -> {
+            final CacheDataSource source = new CacheDataSource.Factory()
+                    .setCache(cache())
+                    .setUpstreamDataSourceFactory(http())
+                    .setCacheWriteDataSinkFactory(null)      // the player only reads
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource();
+            if (listener != null) {
+                source.addTransferListener(listener);
+            }
+            return new Tracking(source, uri.toString(), cacheKey, hls, durationMs,
+                    bitrateOf(stream));
+        };
+        final MediaItem item = new MediaItem.Builder().setUri(uri).setCustomCacheKey(cacheKey)
+                .setTag(tag).build();
+        if (hls) {
+            return new HlsMediaSource.Factory(read).setAllowChunklessPreparation(true)
+                    .createMediaSource(item);
+        }
+        return new ProgressiveMediaSource.Factory(read)
+                .setContinueLoadingCheckIntervalBytes(256 * 1024).createMediaSource(item);
+    }
+
+    /** Bits per second the extractor wrote into the stream's id ("h264-720-1960000"). */
+    static long bitrateOf(final Stream stream) {
+        final String id = stream.getId();
+        final int dash = id.lastIndexOf('-');
+        try {
+            return dash >= 0 ? Long.parseLong(id.substring(dash + 1)) : 0;
+        } catch (final NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // The gate (LoadController)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /** May the player start (or carry on after running dry)? */
+    public static boolean mayStartPlayback(@Nullable final Timeline timeline,
+                                           @Nullable final MediaPeriodId period,
+                                           final boolean rebuffering) {
+        final Prefetch p = active;
+        if (p == null || !HomeMedia.smartPlayOn(appContext)) {
+            return true;
+        }
+        if (timeline != null && period != null && !p.isFor(itemOf(timeline, period))) {
+            return true;    // something else is starting (the next video in the queue)
+        }
+        final Plan plan = p.plan();
+        if (!plan.ok && plan.waitSec >= 3) {
+            toast(plan.waitSec, rebuffering);
+        }
+        return plan.ok;
+    }
+
+    /** May the player read further? Never past what is downloaded (it would download twice). */
+    public static boolean mayContinueLoading(final long playbackPositionUs) {
+        final Prefetch p = active;
+        if (p == null || !HomeMedia.smartPlayOn(appContext)) {
+            return true;
+        }
+        p.positionUs = playbackPositionUs;
+        return p.readerMayGoOn();
+    }
+
+    /** The player stopped or was released: stop downloading. */
+    public static void stop() {
+        final Prefetch p = active;
+        active = null;
+        if (p != null) {
+            p.cancel();
+        }
+    }
+
+    @Nullable
+    private static String itemOf(final Timeline timeline, final MediaPeriodId period) {
+        try {
+            final Timeline.Period pd = timeline.getPeriodByUid(period.periodUid,
+                    new Timeline.Period());
+            final Timeline.Window w = timeline.getWindow(pd.windowIndex, new Timeline.Window());
+            final MediaItem.LocalConfiguration local = w.mediaItem.localConfiguration;
+            return local == null ? null : local.uri.toString();
+        } catch (final RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void toast(final double waitSec, final boolean rebuffering) {
+        final long now = System.currentTimeMillis();
+        if (now - lastToastAt < 25_000 || appContext == null) {
+            return;
+        }
+        lastToastAt = now;
+        final String text = (rebuffering ? "The connection slowed down. Waiting "
+                : "Smart Play: starting in ") + wait(waitSec)
+                + (rebuffering ? " so the rest plays without pausing."
+                : " so it plays to the end without pausing. A lower quality starts sooner.");
+        new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(appContext, text, Toast.LENGTH_LONG).show());
+    }
+
+    static String wait(final double sec) {
+        if (sec < 60) {
+            return "about " + Math.max(5, Math.round(sec / 5) * 5) + " seconds";
+        }
+        final long min = Math.round(sec / 60);
+        if (min < 60) {
+            return "about " + min + (min == 1 ? " minute" : " minutes");
+        }
+        return String.format(Locale.ROOT, "about %d h %d min", min / 60, min % 60);
+    }
+
+    /** The planner's answer. */
+    static final class Plan {
+        final boolean ok;
+        final double waitSec;
+
+        Plan(final boolean ok, final double waitSec) {
+            this.ok = ok;
+            this.waitSec = waitSec;
+        }
+    }
+
+    /**
+     * The Smart Play rule. Seconds and bits per second.
+     *
+     * @param downloadedSec how far, from the playback position on, the download has got
+     *                      (as a position in the video)
+     */
+    static Plan plan(final double durationSec, final double positionSec,
+                     final double downloadedSec, final double bitrateBps, final double speedBps,
+                     final boolean done) {
+        if (done || downloadedSec >= durationSec - 0.5) {
+            return new Plan(true, 0);
+        }
+        final double eff = speedBps * SAFETY;
+        if (!(eff > 0) || !(bitrateBps > 0)) {
+            return new Plan(false, Double.POSITIVE_INFINITY);
+        }
+        final double r = bitrateBps / eff;
+        final double remainingPlay = Math.max(durationSec - positionSec, 0);
+        final double margin = Math.min(LEAD_SEC, Math.min(remainingPlay,
+                (durationSec - downloadedSec) * r + 5));
+        final double ahead = downloadedSec - positionSec;
+        final double waitLead = (margin - ahead) * r;
+        final double waitEnd = r > 1
+                ? (durationSec - downloadedSec) * r - (remainingPlay - margin)
+                : Double.NEGATIVE_INFINITY;
+        final double waitSec = Math.max(0, Math.max(waitLead, waitEnd));
+        return new Plan(waitSec <= 0, waitSec);
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Reading: follow what the player reads
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /** Wraps the player's data source: reports which item and where the player is reading. */
+    private static final class Tracking implements DataSource {
+        private final CacheDataSource inner;
+        private final String uri;
+        private final String cacheKey;
+        private final boolean hls;
+        private final long durationMs;
+        private final long bitrate;
+        private Prefetch prefetch;
+        private long readOffset;
+
+        Tracking(final CacheDataSource inner, final String uri, final String cacheKey,
+                 final boolean hls, final long durationMs, final long bitrate) {
+            this.inner = inner;
+            this.uri = uri;
+            this.cacheKey = cacheKey;
+            this.hls = hls;
+            this.durationMs = durationMs;
+            this.bitrate = bitrate;
+        }
+
+        @Override
+        public void addTransferListener(@NonNull final TransferListener transferListener) {
+            inner.addTransferListener(transferListener);
+        }
+
+        @Override
+        public long open(@NonNull final DataSpec dataSpec) throws IOException {
+            if (HomeMedia.smartPlayOn(appContext) && durationMs > 0) {
+                prefetch = Prefetch.forItem(uri, cacheKey, hls, durationMs, bitrate);
+                prefetch.playerOpened(dataSpec);
+            }
+            readOffset = dataSpec.position;
+            return inner.open(dataSpec);
+        }
+
+        @Override
+        public int read(@NonNull final byte[] buffer, final int offset, final int length)
+                throws IOException {
+            final int n = inner.read(buffer, offset, length);
+            if (n > 0) {
+                readOffset += n;
+                if (prefetch != null && !hls) {
+                    prefetch.readerAt = readOffset;
+                }
+            }
+            return n;
+        }
+
+        @Nullable
+        @Override
+        public Uri getUri() {
+            return inner.getUri();
+        }
+
+        @NonNull
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return inner.getResponseHeaders();
+        }
+
+        @Override
+        public void close() throws IOException {
+            inner.close();
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Downloading ahead
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /** Downloads one video ahead of the player into the cache, in order from where it plays. */
+    private static final class Prefetch implements Runnable {
+        final String uri;
+        final String cacheKey;
+        final boolean hls;
+        final long durationMs;
+        final long nominalBitrate;
+        private final Thread thread;
+        private volatile boolean cancelled;
+        private volatile CacheWriter writer;
+
+        /** Progressive: the file's length and the byte the player reads at. */
+        volatile long contentLength = C.LENGTH_UNSET;
+        volatile long readerAt;
+        /** HLS: the segments (absolute URIs), where each starts, and the next one to fetch. */
+        private volatile List<String> segments;
+        private volatile long[] segmentStartUs;
+        private volatile long[] segmentLength;
+        private volatile int readerSegment;
+
+        volatile long positionUs;
+        private volatile long wantFrom;            // byte or segment to download from
+        private volatile boolean wantMoved;
+        private volatile double speedBps;          // measured, smoothed
+        private volatile boolean done;
+        private volatile boolean failed;
+
+        private Prefetch(final String uri, final String cacheKey, final boolean hls,
+                         final long durationMs, final long nominalBitrate) {
+            this.uri = uri;
+            this.cacheKey = cacheKey;
+            this.hls = hls;
+            this.durationMs = durationMs;
+            this.nominalBitrate = nominalBitrate;
+            thread = new Thread(this, "smart-play");
+            thread.setPriority(Thread.MIN_PRIORITY + 1);
+        }
+
+        static synchronized Prefetch forItem(final String uri, final String cacheKey,
+                                             final boolean hls, final long durationMs,
+                                             final long bitrate) {
+            final Prefetch current = active;
+            if (current != null && current.uri.equals(uri) && !current.cancelled) {
+                return current;
+            }
+            if (current != null) {
+                current.cancel();
+            }
+            final Prefetch p = new Prefetch(uri, cacheKey, hls, durationMs, bitrate);
+            active = p;
+            p.thread.start();
+            return p;
+        }
+
+        boolean isFor(@Nullable final String itemUri) {
+            return itemUri == null || itemUri.equals(uri);
+        }
+
+        void cancel() {
+            cancelled = true;
+            final CacheWriter w = writer;
+            if (w != null) {
+                w.cancel();
+            }
+            thread.interrupt();
+        }
+
+        /** The player opened part of this video: download from there if it is not saved yet. */
+        void playerOpened(final DataSpec spec) {
+            if (hls) {
+                final List<String> segs = segments;
+                if (segs == null) {
+                    return;
+                }
+                final int i = segs.indexOf(spec.uri.toString());
+                if (i >= 0) {
+                    readerSegment = i;
+                    if (!segmentCached(i)) {
+                        moveTo(i);
+                    }
+                }
+            } else {
+                readerAt = spec.position;
+                if (cache().getCachedLength(cacheKey, spec.position, CHUNK_BYTES) <= 0) {
+                    moveTo(spec.position);
+                }
+            }
+        }
+
+        private void moveTo(final long from) {
+            wantFrom = from;
+            wantMoved = true;
+            final CacheWriter w = writer;
+            if (w != null) {
+                w.cancel();
+            }
+        }
+
+        boolean readerMayGoOn() {
+            if (done || failed || cancelled) {
+                return true;
+            }
+            if (hls) {
+                final List<String> segs = segments;
+                if (segs == null) {
+                    return false;
+                }
+                final int next = Math.min(readerSegment + 1, segs.size() - 1);
+                return segmentCached(next) && segmentCached(Math.min(next + 1, segs.size() - 1));
+            }
+            final long cached = cache().getCachedLength(cacheKey, readerAt, Long.MAX_VALUE);
+            return cached >= READ_MARGIN_BYTES
+                    || contentLength > 0 && readerAt + Math.max(cached, 0) >= contentLength;
+        }
+
+        Plan plan() {
+            if (failed) {
+                return new Plan(true, 0);      // play as usual if downloading ahead failed
+            }
+            final double duration = durationMs / 1000.0;
+            final double position = positionUs / 1e6;
+            final double downloaded = downloadedUntilSec(position);
+            final double bitrate = bitrateBps();
+            return SmartPlay.plan(duration, position, downloaded, bitrate, speedBps, done);
+        }
+
+        private double bitrateBps() {
+            if (!hls && contentLength > 0 && durationMs > 0) {
+                return contentLength * 8.0 / (durationMs / 1000.0);
+            }
+            return nominalBitrate > 0 ? nominalBitrate : 2_000_000;
+        }
+
+        /** How far (a position in the video) the download reaches from {@code position} on. */
+        private double downloadedUntilSec(final double position) {
+            if (hls) {
+                final List<String> segs = segments;
+                final long[] starts = segmentStartUs;
+                if (segs == null || starts == null) {
+                    return position;
+                }
+                int i = 0;
+                while (i + 1 < starts.length && starts[i + 1] <= position * 1e6) {
+                    i++;
+                }
+                while (i < segs.size() && segmentCached(i)) {
+                    i++;
+                }
+                return i >= segs.size() ? durationMs / 1000.0 : starts[i] / 1e6;
+            }
+            if (contentLength <= 0) {
+                return position;
+            }
+            final double bytesPerSec = contentLength / (durationMs / 1000.0);
+            final long from = (long) (position * bytesPerSec);
+            final long cached = Math.max(0, cache().getCachedLength(cacheKey, from,
+                    Long.MAX_VALUE));
+            return Math.min(durationMs / 1000.0, (from + cached) / bytesPerSec);
+        }
+
+        private boolean segmentCached(final int i) {
+            final List<String> segs = segments;
+            final long[] lengths = segmentLength;
+            if (segs == null || i < 0 || i >= segs.size()) {
+                return true;
+            }
+            final long length = lengths == null ? 0 : lengths[i];
+            final String key = segs.get(i);
+            if (length > 0) {
+                return cache().isCached(key, 0, length);
+            }
+            final long total = ContentMetadata.getContentLength(cache().getContentMetadata(key));
+            return total > 0 && cache().isCached(key, 0, total);
+        }
+
+        private void measured(final long bytes, final long nanos) {
+            if (bytes <= 0 || nanos <= 0) {
+                return;
+            }
+            final double bps = bytes * 8.0 / (nanos / 1e9);
+            speedBps = speedBps <= 0 ? bps : speedBps * 0.7 + bps * 0.3;
+        }
+
+        private CacheDataSource writeSource() {
+            return new CacheDataSource.Factory().setCache(cache())
+                    .setUpstreamDataSourceFactory(http())
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource();
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (hls) {
+                    runHls();
+                } else {
+                    runProgressive();
+                }
+            } catch (final InterruptedIOException | InterruptedException e) {
+                // cancelled
+            } catch (final IOException | RuntimeException e) {
+                Log.w(TAG, "downloading ahead stopped", e);
+                failed = true;
+            }
+        }
+
+        private void runProgressive() throws IOException, InterruptedException {
+            final byte[] buffer = new byte[CacheWriter.DEFAULT_BUFFER_SIZE_BYTES];
+            if (ContentMetadata.getContentLength(cache().getContentMetadata(cacheKey)) <= 0) {
+                final long length = probeLength();
+                if (length > 0) {
+                    final ContentMetadataMutations m = new ContentMetadataMutations();
+                    ContentMetadataMutations.setContentLength(m, length);
+                    cache().applyContentMetadataMutations(cacheKey, m);
+                }
+            }
+            long position = readerAt;
+            while (!cancelled) {
+                if (wantMoved) {
+                    wantMoved = false;
+                    position = wantFrom;
+                }
+                // skip what is saved already
+                final long have = cache().getCachedLength(cacheKey, position, Long.MAX_VALUE);
+                if (have > 0) {
+                    position += have;
+                }
+                final long length = ContentMetadata.getContentLength(
+                        cache().getContentMetadata(cacheKey));
+                if (length > 0) {
+                    contentLength = length;
+                    if (position >= length) {
+                        if (cache().isCached(cacheKey, 0, length)) {
+                            done = true;
+                            return;
+                        }
+                        position = 0;    // fill a gap left behind by a seek
+                        continue;
+                    }
+                }
+                final long chunk = length > 0 ? Math.min(CHUNK_BYTES, length - position)
+                        : CHUNK_BYTES;
+                final DataSpec spec = new DataSpec.Builder().setUri(uri).setKey(cacheKey)
+                        .setPosition(position).setLength(chunk).build();
+                final long start = System.nanoTime();
+                final long[] got = new long[1];
+                writer = new CacheWriter(writeSource(), spec, buffer,
+                        (requestLength, bytesCached, newBytesCached) -> got[0] += newBytesCached);
+                try {
+                    writer.cache();
+                } catch (final InterruptedIOException e) {
+                    if (cancelled) {
+                        throw e;
+                    }
+                    continue;    // moved to a new place: go on from there
+                }
+                measured(got[0], System.nanoTime() - start);
+                position += got[0];
+                if (got[0] == 0) {
+                    Thread.sleep(500);
+                }
+            }
+        }
+
+        private void runHls() throws IOException, InterruptedException {
+            final HlsMediaPlaylist media = loadMediaPlaylist();
+            final List<String> segs = new ArrayList<>();
+            final long[] starts = new long[media.segments.size()];
+            final long[] lengths = new long[media.segments.size()];
+            if (!media.segments.isEmpty() && media.segments.get(0).initializationSegment != null) {
+                final HlsMediaPlaylist.Segment init = media.segments.get(0).initializationSegment;
+                fetch(UriUtil.resolve(media.baseUri, init.url), init.byteRangeOffset,
+                        init.byteRangeLength);
+            }
+            for (int i = 0; i < media.segments.size(); i++) {
+                final HlsMediaPlaylist.Segment s = media.segments.get(i);
+                segs.add(UriUtil.resolve(media.baseUri, s.url));
+                starts[i] = s.relativeStartTimeUs;
+                lengths[i] = s.byteRangeLength == C.LENGTH_UNSET ? 0 : s.byteRangeLength;
+            }
+            segmentStartUs = starts;
+            segmentLength = lengths;
+            readerSegment = segmentAt(starts, positionUs);
+            segments = segs;
+            int i = readerSegment;
+            while (!cancelled) {
+                if (wantMoved) {
+                    wantMoved = false;
+                    i = (int) wantFrom;
+                }
+                while (i < segs.size() && segmentCached(i)) {
+                    i++;
+                }
+                if (i >= segs.size()) {
+                    int gap = 0;
+                    while (gap < segs.size() && segmentCached(gap)) {
+                        gap++;
+                    }
+                    if (gap >= segs.size()) {
+                        done = true;
+                        return;
+                    }
+                    i = gap;    // fill a gap left behind by a seek
+                    continue;
+                }
+                final long start = System.nanoTime();
+                final long got;
+                try {
+                    got = fetch(segs.get(i), 0, lengths[i] > 0 ? lengths[i] : C.LENGTH_UNSET);
+                } catch (final InterruptedIOException e) {
+                    if (cancelled) {
+                        throw e;
+                    }
+                    continue;
+                }
+                measured(got, System.nanoTime() - start);
+                i++;
+            }
+        }
+
+        /** The file's size, from a HEAD request. */
+        private long probeLength() throws IOException {
+            final java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL(uri).openConnection();
+            try {
+                c.setRequestMethod("HEAD");
+                c.setRequestProperty("User-Agent", userAgent);
+                c.setConnectTimeout(15_000);
+                c.setReadTimeout(30_000);
+                return c.getResponseCode() == 200 ? c.getContentLengthLong() : C.LENGTH_UNSET;
+            } finally {
+                c.disconnect();
+            }
+        }
+
+        private int segmentAt(final long[] starts, final long us) {
+            int i = 0;
+            while (i + 1 < starts.length && starts[i + 1] <= us) {
+                i++;
+            }
+            return i;
+        }
+
+        private long fetch(final String segmentUri, final long offset, final long length)
+                throws IOException {
+            final DataSpec spec = new DataSpec.Builder().setUri(segmentUri).setPosition(offset)
+                    .setLength(length).build();
+            final long[] got = new long[1];
+            writer = new CacheWriter(writeSource(), spec, null,
+                    (requestLength, bytesCached, newBytesCached) -> got[0] += newBytesCached);
+            writer.cache();
+            return got[0];
+        }
+
+        private HlsMediaPlaylist loadMediaPlaylist() throws IOException {
+            HlsPlaylist playlist = parse(Uri.parse(uri));
+            if (playlist instanceof HlsMultivariantPlaylist) {
+                final HlsMultivariantPlaylist multi = (HlsMultivariantPlaylist) playlist;
+                if (multi.variants.isEmpty()) {
+                    throw new IOException("The video's playlist lists no streams");
+                }
+                playlist = parse(multi.variants.get(0).url);
+            }
+            if (!(playlist instanceof HlsMediaPlaylist)) {
+                throw new IOException("Not a media playlist");
+            }
+            return (HlsMediaPlaylist) playlist;
+        }
+
+        private HlsPlaylist parse(final Uri playlistUri) throws IOException {
+            final DataSource source = http().createDataSource();
+            final DataSourceInputStream in = new DataSourceInputStream(source,
+                    new DataSpec(playlistUri));
+            try {
+                in.open();
+                return new HlsPlaylistParser().parse(source.getUri() != null
+                        ? source.getUri() : playlistUri, in);
+            } finally {
+                in.close();
+            }
+        }
+    }
+}

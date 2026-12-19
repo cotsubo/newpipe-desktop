@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- NewPipe Sync: Home Media's colour, a deep teal (see ThemeHelper, android/apply.py) -->
+    <color name="light_home_media_primary_color">#00796B</color>
+    <color name="light_home_media_accent_color">#000000</color>
+    <color name="dark_home_media_primary_color">#00594F</color>
+    <color name="dark_home_media_accent_color">#FFFFFF</color>
+
+    <style name="LightTheme.HomeMedia" parent="LightTheme" tools:keep="@style/LightTheme_HomeMedia">
+        <item name="colorPrimary">@color/light_home_media_primary_color</item>
+        <item name="colorPrimaryDark">@color/light_home_media_primary_color</item>
+        <item name="colorAccent">@color/light_home_media_accent_color</item>
+    </style>
+
+    <style name="DarkTheme.HomeMedia" parent="DarkTheme" tools:keep="@style/DarkTheme_HomeMedia">
+        <item name="colorPrimary">@color/dark_home_media_primary_color</item>
+        <item name="colorPrimaryDark">@color/dark_home_media_primary_color</item>
+        <item name="colorAccent">@color/dark_home_media_accent_color</item>
+    </style>
+
+    <style name="BlackTheme.HomeMedia" parent="BlackTheme" tools:keep="@style/BlackTheme_HomeMedia">
+        <item name="colorPrimary">@color/dark_home_media_primary_color</item>
+        <item name="colorPrimaryDark">@color/dark_home_media_primary_color</item>
+        <item name="colorAccent">@color/dark_home_media_accent_color</item>
+    </style>
+</resources>

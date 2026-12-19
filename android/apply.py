@@ -81,6 +81,11 @@ def main():
     edit("app/src/main/res/xml/main_settings.xml",
          '    <PreferenceScreen\n        android:fragment="org.schabi.newpipe.settings.BackupRestoreSettingsFragment"',
          '    <PreferenceScreen\n'
+         '        android:fragment="org.schabi.newpipe.homemedia.HomeMediaSettingsFragment"\n'
+         '        android:icon="@drawable/ic_home"\n'
+         '        android:title="Home media"\n'
+         '        app:iconSpaceReserved="false" />\n\n'
+         '    <PreferenceScreen\n'
          '        android:fragment="org.schabi.newpipe.sync.SyncSettingsFragment"\n'
          '        android:icon="@drawable/ic_computer"\n'
          '        android:title="Sync with your Mac"\n'
@@ -124,13 +129,13 @@ def main():
 
     # 8. keep classes only named in XML (R8 would drop them; NewPipe keeps its own the same way)
     with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
-        f.write("\n## NewPipe Sync\n-keep class org.schabi.newpipe.sync.** { *; }\n-keep class npd.sync.** { *; }\n")
+        f.write("\n## NewPipe Sync\n-keep class org.schabi.newpipe.sync.** { *; }\n-keep class npd.sync.** { *; }\n-keep class org.schabi.newpipe.homemedia.** { *; }\n-keep class org.schabi.newpipe.extractor.services.home.** { *; }\n")
 
     # 9. NewPipe Extractor with our fixes (android/extractor/*.patch, e.g. videos that stop after a
     #    minute): a copy of the extractor version this NewPipe uses, next to the checkout, built
     #    in with NewPipe's own switch for a local extractor.
     patches = sorted((HERE / "extractor").glob("*.patch"))
-    if patches:
+    if True:   # always now: Home Media (android/extractor/home) is added to the extractor too
         toml = (np / "gradle/libs.versions.toml").read_text(encoding="utf-8")
         ref = re.search(r'^teamnewpipe-newpipe-extractor = "([^"]+)"', toml, re.M)
         if not ref:
@@ -148,6 +153,7 @@ def main():
             subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", ref.group(1), url, str(ext)], **git)
         for patch in patches:
             subprocess.run(["git", "-C", str(ext), "apply", str(patch)], **git)
+        add_home_media_to_extractor(ext)
         edit("settings.gradle.kts",
              '//    includeBuild("../NewPipeExtractor") {\n'
              '//        dependencySubstitution {\n'
@@ -161,6 +167,9 @@ def main():
              '            .using(project(":extractor"))\n'
              '    }\n'
              '}')
+
+    # 10. Home Media: the family's own movies, courses and music (android/app/.../homemedia)
+    add_home_media_to_app(np, edit, p)
 
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
@@ -177,6 +186,141 @@ def main():
     print(f"version_name={vn.group(1)}-sync.{rev}")
     print(f"version_suffix=-sync.{rev}")
     print(f"update_check={'on' if cert else 'off'}")
+
+
+def edit_file(path, old, new):
+    s = path.read_text(encoding="utf-8")
+    n = s.count(old)
+    if n != 1:
+        sys.exit(f"apply: {path}: expected this exactly once, found it {n} times:\n{old}")
+    path.write_text(s.replace(old, new), encoding="utf-8")
+
+
+def add_home_media_to_extractor(ext):
+    """Home Media as a NewPipe service (id 5) in the extractor copy, plus two small additions:
+    a Matroska (.mkv) format for original movie files, and categories kept in the order given."""
+    src = ext / "extractor/src/main/java"
+    shutil.copytree(HERE / "extractor/home", src, dirs_exist_ok=True)
+    pkg = src / "org/schabi/newpipe/extractor"
+    edit_file(pkg / "ServiceList.java",
+              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n",
+              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n"
+              "import org.schabi.newpipe.extractor.services.home.HomeMediaService;\n")
+    edit_file(pkg / "ServiceList.java",
+              "    public static final BandcampService Bandcamp = new BandcampService(4);\n",
+              "    public static final BandcampService Bandcamp = new BandcampService(4);\n"
+              "    public static final HomeMediaService HomeMedia = new HomeMediaService(5);\n")
+    edit_file(pkg / "ServiceList.java",
+              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp);",
+              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp, HomeMedia);")
+    edit_file(pkg / "MediaFormat.java",
+              '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n',
+              '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n'
+              '    MATROSKA  (0x30,  "Matroska",  "mkv",  "video/x-matroska"),\n')
+    edit_file(pkg / "kiosk/KioskList.java",
+              "private final HashMap<String, KioskEntry> kioskList = new HashMap<>();",
+              "private final Map<String, KioskEntry> kioskList = new LinkedHashMap<>();")
+    edit_file(pkg / "kiosk/KioskList.java", "import java.util.HashMap;",
+              "import java.util.LinkedHashMap;\nimport java.util.Map;")
+
+
+def add_home_media_to_app(np, edit, p):
+    """Settings → Home media, the service's icon and colour, category icons, Smart Play in the
+    player, and (for the home Wi-Fi address) plain-http access to that one address."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    edit(java + "util/ServiceHelper.kt",
+         "            4 -> R.drawable.ic_placeholder_bandcamp\n",
+         "            4 -> R.drawable.ic_placeholder_bandcamp\n"
+         "            5 -> R.drawable.ic_home\n")
+    edit(java + "util/ServiceHelper.kt",
+         "    fun initService(context: Context, serviceId: Int) {\n",
+         "    fun initService(context: Context, serviceId: Int) {\n"
+         "        if (serviceId == ServiceList.HomeMedia.serviceId) {\n"
+         "            // NewPipe Sync: the home media server's addresses and sign-in\n"
+         "            org.schabi.newpipe.homemedia.HomeMedia.init(context)\n"
+         "            return\n"
+         "        }\n")
+    edit(java + "util/KioskTranslator.kt",
+         '            "trending_podcasts_episodes" -> R.drawable.ic_podcasts\n',
+         '            "trending_podcasts_episodes" -> R.drawable.ic_podcasts\n'
+         '            "Movies" -> R.drawable.ic_movie\n'
+         '            "Courses" -> R.drawable.ic_school\n'
+         '            "Shows" -> R.drawable.ic_tv\n'
+         '            "Music" -> R.drawable.ic_music_note\n')
+    # Home Media's own colour (res/values/home_media_styles.xml)
+    edit(java + "util/ThemeHelper.java",
+         "            default -> baseTheme;\n",
+         '            case "LightTheme.Home Media" -> R.style.LightTheme_HomeMedia;\n'
+         '            case "DarkTheme.Home Media" -> R.style.DarkTheme_HomeMedia;\n'
+         '            case "BlackTheme.Home Media" -> R.style.BlackTheme_HomeMedia;\n'
+         "            default -> baseTheme;\n")
+    edit(java + "player/resolver/PlaybackResolver.java",
+         "            return createYoutubeMediaSource(stream, streamInfo, dataSource, cacheKey, metadata);\n"
+         "        }\n",
+         "            return createYoutubeMediaSource(stream, streamInfo, dataSource, cacheKey, metadata);\n"
+         "        }\n"
+         "        if (streamInfo.getServiceId() == ServiceList.HomeMedia.getServiceId()) {\n"
+         "            // NewPipe Sync: Home Media plays through Smart Play (downloads ahead, no pauses)\n"
+         "            return org.schabi.newpipe.homemedia.SmartPlay.buildMediaSource(\n"
+         "                    stream, streamInfo, cacheKey, metadata, null);\n"
+         "        }\n")
+    load = java + "player/helper/LoadController.java"
+    edit(load,
+         "        if (!preloadingEnabled) {\n            return false;\n        }\n"
+         "        return super.shouldContinueLoading(",
+         "        if (!preloadingEnabled) {\n            return false;\n        }\n"
+         "        // NewPipe Sync: Smart Play lets the player read only what it has downloaded\n"
+         "        if (!org.schabi.newpipe.homemedia.SmartPlay.mayContinueLoading(playbackPositionUs)) {\n"
+         "            return false;\n        }\n"
+         "        return super.shouldContinueLoading(")
+    edit(load,
+         "    public void disablePreloadingOfCurrentTrack() {\n",
+         "    @Override\n"
+         "    public boolean shouldStartPlayback(final com.google.android.exoplayer2.Timeline timeline,\n"
+         "            final com.google.android.exoplayer2.source.MediaPeriodId mediaPeriodId,\n"
+         "            final long bufferedDurationUs, final float playbackSpeed,\n"
+         "            final boolean rebuffering, final long targetLiveOffsetUs) {\n"
+         "        // NewPipe Sync: Smart Play starts a video only when it can play to the end\n"
+         "        return org.schabi.newpipe.homemedia.SmartPlay.mayStartPlayback(\n"
+         "                timeline, mediaPeriodId, rebuffering)\n"
+         "                && super.shouldStartPlayback(timeline, mediaPeriodId, bufferedDurationUs,\n"
+         "                playbackSpeed, rebuffering, targetLiveOffsetUs);\n"
+         "    }\n\n"
+         "    public void disablePreloadingOfCurrentTrack() {\n")
+    edit(load,
+         "    public void onStopped() {\n        preloadingEnabled = true;\n",
+         "    public void onStopped() {\n        preloadingEnabled = true;\n"
+         "        org.schabi.newpipe.homemedia.SmartPlay.stop();\n")
+    edit(load,
+         "    public void onReleased() {\n        preloadingEnabled = true;\n",
+         "    public void onReleased() {\n        preloadingEnabled = true;\n"
+         "        org.schabi.newpipe.homemedia.SmartPlay.stop();\n")
+
+    # the default addresses (upstream.properties), so signing in is one step
+    server = p.get("home_media_server", "")
+    lan = p.get("home_media_lan", "")
+    values = np / "app/src/main/res/values/home_media_defaults.xml"
+    values.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+                      f'    <string name="home_media_default_server" translatable="false">{xml(server)}</string>\n'
+                      f'    <string name="home_media_default_lan" translatable="false">{xml(lan)}</string>\n'
+                      '</resources>\n', encoding="utf-8")
+    host = re.match(r"^https?://([^/:]+)", lan)
+    if lan.startswith("http://") and host:
+        # Android refuses plain http unless allowed: allow it for the home Wi-Fi address only
+        xmldir = np / "app/src/main/res/xml"
+        (xmldir / "home_media_network.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<network-security-config>\n'
+            '    <domain-config cleartextTrafficPermitted="true">\n'
+            f'        <domain includeSubdomains="false">{xml(host.group(1))}</domain>\n'
+            '    </domain-config>\n</network-security-config>\n', encoding="utf-8")
+        edit("app/src/main/AndroidManifest.xml",
+             '        android:name=".App"\n',
+             '        android:name=".App"\n'
+             '        android:networkSecurityConfig="@xml/home_media_network"\n')
+
+
+def xml(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 if __name__ == "__main__":

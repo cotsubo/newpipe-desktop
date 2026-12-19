@@ -167,7 +167,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                     if (HomeMediaConfig.quickConnectApproved(address, secretAndCode[0])) {
                         final HomeMediaConfig.Account account =
                                 HomeMediaConfig.quickConnectFinish(address, secretAndCode[0]);
-                        HomeMedia.signedIn(app, account);
+                        HomeMedia.signedIn(app, address, account);
                         ui(() -> {
                             dialog.dismiss();
                             Toast.makeText(app, "Signed in as " + account.userName,
@@ -216,7 +216,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                             }
                             final HomeMediaConfig.Account account =
                                     HomeMediaConfig.signIn(address, name, secret);
-                            HomeMedia.signedIn(app, account);
+                            HomeMedia.signedIn(app, address, account);
                             ui(() -> {
                                 dialog.dismiss();
                                 Toast.makeText(app, "Signed in as " + account.userName,
@@ -242,14 +242,15 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         server.setSingleLine(true);
         server.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         final EditText lan = new EditText(c);
-        lan.setHint("At home (Wi-Fi), e.g. http://192.168.0.200:8096");
+        lan.setHint("At home (Wi-Fi), optional: found by itself when empty");
         lan.setText(HomeMedia.lan(c));
         lan.setSingleLine(true);
         lan.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         new AlertDialog.Builder(c)
                 .setTitle("Server addresses")
                 .setMessage("Tried in this order. The first works anywhere while Tailscale is "
-                        + "on; the second works on your home Wi-Fi without it.")
+                        + "on. At home without Tailscale the app finds the server on the Wi-Fi "
+                        + "by itself; a fixed home address here is only needed if that fails.")
                 .setView(padded(server, lan))
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     HomeMedia.setAddresses(c.getApplicationContext(),

@@ -8,13 +8,16 @@ import com.grack.nanojson.JsonWriter;
 
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.downloader.Response;
-import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.utils.Utils;
 
 import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -56,6 +59,7 @@ public final class HomeMediaConfig {
     private static volatile String deviceName = "Android";
     private static volatile String clientVersion = "1";
     private static volatile List<String> kiosks = ALL_KIOSKS;
+    private static volatile String serverId = "";
     private static volatile String chosen;
     private static volatile long chosenAt;
     private static final Map<String, String> PARENT_NAMES =
@@ -93,6 +97,11 @@ public final class HomeMediaConfig {
         clientVersion = Utils.isBlank(newClientVersion) ? "1" : newClientVersion;
         chosen = null;
         PARENT_NAMES.clear();
+    }
+
+    /** The server's own id (from its /System/Info/Public): discovery on the Wi-Fi accepts only it. */
+    public static void setServerId(final String id) {
+        serverId = id == null ? "" : id;
     }
 
     public static boolean isSignedIn() {
@@ -242,13 +251,70 @@ public final class HomeMediaConfig {
                 return a;
             }
         }
+        // At home without Tailscale: ask the Wi-Fi where the server is now (its address changes)
+        final String found = discover(serverId);
+        if (found != null && reachable(found)) {
+            chosen = found;
+            chosenAt = System.currentTimeMillis();
+            return found;
+        }
         chosen = null;
-        throw new ContentNotAvailableException("Can't reach your home media server. Turn on "
+        throw new HomeMediaException("Can't reach your home media server. Turn on "
                 + "Tailscale, or join your home Wi-Fi, then try again.");
     }
 
     static void forgetAddress() {
         chosen = null;
+    }
+
+    /**
+     * Jellyfin's own discovery on the local network (UDP 7359, the TV uses it too): returns the
+     * address of the server with id {@code wantedId} (any server when it's empty), or null.
+     * Neighbours on a shared Wi-Fi may run a Jellyfin too, hence the id check.
+     */
+    public static String discover(final String wantedId) {
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true);
+            socket.setSoTimeout(700);
+            final byte[] ask = "Who is JellyfinServer?".getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(ask, ask.length,
+                    InetAddress.getByName("255.255.255.255"), 7359));
+            final long until = System.currentTimeMillis() + 2000;
+            final byte[] buf = new byte[4096];
+            while (System.currentTimeMillis() < until) {
+                final DatagramPacket reply = new DatagramPacket(buf, buf.length);
+                try {
+                    socket.receive(reply);
+                } catch (final SocketTimeoutException e) {
+                    continue;
+                }
+                try {
+                    final JsonObject o = JsonParser.object().from(new String(reply.getData(), 0,
+                            reply.getLength(), StandardCharsets.UTF_8));
+                    final String address = o.getString("Address", "");
+                    if (!address.isEmpty()
+                            && (wantedId.isEmpty() || wantedId.equalsIgnoreCase(o.getString("Id")))) {
+                        return stripSlash(address);
+                    }
+                } catch (final JsonParserException ignored) {
+                    // not a Jellyfin answer
+                }
+            }
+        } catch (final IOException | RuntimeException e) {
+            return null;
+        }
+        return null;
+    }
+
+    /** The server's id, from its public info (network). */
+    public static String serverIdOf(final String base) {
+        try {
+            final Response r = NewPipe.getDownloader().get(stripSlash(base) + "/System/Info/Public",
+                    headers(""));
+            return r.responseCode() == 200 ? parse(r.responseBody()).getString("Id", "") : "";
+        } catch (final IOException | ExtractionException | RuntimeException e) {
+            return "";
+        }
     }
 
     public static boolean reachable(final String base) {
@@ -290,7 +356,7 @@ public final class HomeMediaConfig {
 
     static String get(final String pathAndQuery) throws IOException, ExtractionException {
         if (!isSignedIn()) {
-            throw new ContentNotAvailableException(
+            throw new HomeMediaException(
                     "Sign in to your home media server first: Settings → Home media");
         }
         IOException last = null;
@@ -300,11 +366,11 @@ public final class HomeMediaConfig {
                 final Response r = NewPipe.getDownloader().get(base + pathAndQuery,
                         headers(token));
                 if (r.responseCode() == 401) {
-                    throw new ContentNotAvailableException("Your home media sign-in has "
+                    throw new HomeMediaException("Your home media sign-in has "
                             + "ended. Sign in again: Settings → Home media");
                 }
                 if (r.responseCode() == 404) {
-                    throw new ContentNotAvailableException(
+                    throw new HomeMediaException(
                             "This is no longer on your home media server");
                 }
                 if (r.responseCode() >= 400) {
@@ -399,7 +465,7 @@ public final class HomeMediaConfig {
                 stripSlash(address) + "/Users/AuthenticateByName", headers(""),
                 body.getBytes(StandardCharsets.UTF_8));
         if (r.responseCode() == 401) {
-            throw new ContentNotAvailableException("That user name or password is not right");
+            throw new HomeMediaException("That user name or password is not right");
         }
         return account(r);
     }
@@ -410,7 +476,7 @@ public final class HomeMediaConfig {
         final Response r = NewPipe.getDownloader().postWithContentTypeJson(
                 stripSlash(address) + "/QuickConnect/Initiate", headers(""), new byte[0]);
         if (r.responseCode() >= 400) {
-            throw new ContentNotAvailableException("Quick Connect is turned off on the server");
+            throw new HomeMediaException("Quick Connect is turned off on the server");
         }
         final JsonObject o = parse(r.responseBody());
         return new String[]{o.getString("Secret"), o.getString("Code")};

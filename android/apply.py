@@ -270,6 +270,28 @@ def add_home_media_to_app(np, edit, p):
          "            videoIndex = org.schabi.newpipe.homemedia.SmartPlay.pickQuality(info,\n"
          "                    videoStreamsList,\n"
          "                    qualityResolver.getDefaultResolutionIndex(videoStreamsList));\n")
+    # Home Media's errors say what to do ("Sign in first: Settings → Home media"), not
+    # "Content unavailable", and offer no "Report" button
+    info = java + "error/ErrorInfo.kt"
+    edit(info,
+         "                throwable is ContentNotAvailableException ->\n"
+         "                    ErrorMessage(R.string.content_not_available)\n",
+         "                throwable is org.schabi.newpipe.extractor.services.home.HomeMediaException ->\n"
+         "                    ErrorMessage(R.string.home_media_message, throwable.message ?: \"\")\n\n"
+         "                throwable is ContentNotAvailableException ->\n"
+         "                    ErrorMessage(R.string.content_not_available)\n")
+    edit(info,
+         "                // restrictions, video deleted, etc.), there is no use in letting users report it\n"
+         "                is ContentNotAvailableException -> !isContentSurelyNotAvailable(throwable)\n",
+         "                // restrictions, video deleted, etc.), there is no use in letting users report it\n"
+         "                is org.schabi.newpipe.extractor.services.home.HomeMediaException -> false\n"
+         "                is ContentNotAvailableException -> !isContentSurelyNotAvailable(throwable)\n")
+    # no like/dislike row ("Disabled") on the page of your own movie or lesson
+    edit(java + "fragments/detail/VideoDetailFragment.java",
+         "        if (info.getDislikeCount() == -1 && info.getLikeCount() == -1) {\n",
+         "        if (info.getDislikeCount() == -1 && info.getLikeCount() == -1\n"
+         "                && info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia\n"
+         "                .getServiceId()) {\n")
     load = java + "player/helper/LoadController.java"
     edit(load,
          "        if (!preloadingEnabled) {\n            return false;\n        }\n"
@@ -303,26 +325,21 @@ def add_home_media_to_app(np, edit, p):
          "        org.schabi.newpipe.homemedia.SmartPlay.stop();\n")
 
     # the default addresses (upstream.properties), so signing in is one step
-    server = p.get("home_media_server", "")
-    lan = p.get("home_media_lan", "")
     values = np / "app/src/main/res/values/home_media_defaults.xml"
-    values.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
-                      f'    <string name="home_media_default_server" translatable="false">{xml(server)}</string>\n'
-                      f'    <string name="home_media_default_lan" translatable="false">{xml(lan)}</string>\n'
-                      '</resources>\n', encoding="utf-8")
-    host = re.match(r"^https?://([^/:]+)", lan)
-    if lan.startswith("http://") and host:
-        # Android refuses plain http unless allowed: allow it for the home Wi-Fi address only
-        xmldir = np / "app/src/main/res/xml"
-        (xmldir / "home_media_network.xml").write_text(
-            '<?xml version="1.0" encoding="utf-8"?>\n<network-security-config>\n'
-            '    <domain-config cleartextTrafficPermitted="true">\n'
-            f'        <domain includeSubdomains="false">{xml(host.group(1))}</domain>\n'
-            '    </domain-config>\n</network-security-config>\n', encoding="utf-8")
-        edit("app/src/main/AndroidManifest.xml",
-             '        android:name=".App"\n',
-             '        android:name=".App"\n'
-             '        android:networkSecurityConfig="@xml/home_media_network"\n')
+    values.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n' + "".join(
+        f'    <string name="home_media_default_{name}" translatable="false">'
+        f'{xml(p.get("home_media_" + name, ""))}</string>\n'
+        for name in ("server", "lan", "server_id")) + '</resources>\n', encoding="utf-8")
+    # At home without Tailscale the server is reached over the Wi-Fi by plain http, at whatever
+    # address the router gave it (found at run time), so Android must allow plain http
+    (np / "app/src/main/res/xml/home_media_network.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<network-security-config>\n'
+        '    <base-config cleartextTrafficPermitted="true" />\n'
+        '</network-security-config>\n', encoding="utf-8")
+    edit("app/src/main/AndroidManifest.xml",
+         '        android:name=".App"\n',
+         '        android:name=".App"\n'
+         '        android:networkSecurityConfig="@xml/home_media_network"\n')
 
 
 def xml(s):

@@ -27,6 +27,7 @@ public final class HomeMedia {
     static final String K_DEVICE = "device_id";
     static final String K_KIOSKS = "kiosks";
     static final String K_SMART = "smart_play";
+    static final String K_SERVER_ID = "server_id";
     static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) NewPipeSync";
 
     private static volatile boolean smartPlay = true;
@@ -58,6 +59,8 @@ public final class HomeMedia {
         }
         HomeMediaConfig.configure(server(app), addresses, p.getString(K_TOKEN, ""),
                 p.getString(K_USER_ID, ""), deviceId(p), Build.MODEL, "sync");
+        HomeMediaConfig.setServerId(p.getString(K_SERVER_ID,
+                app.getString(org.schabi.newpipe.R.string.home_media_default_server_id)));
         final String kiosks = p.getString(K_KIOSKS, "");
         if (!kiosks.isEmpty()) {
             HomeMediaConfig.setKiosks(Arrays.asList(kiosks.split("\n")));
@@ -66,21 +69,18 @@ public final class HomeMedia {
     }
 
     static String server(final Context app) {
-        return prefs(app).getString(K_SERVER, resource(app, "home_media_default_server"));
+        // defaults written into the app by android/apply.py (from upstream.properties)
+        return prefs(app).getString(K_SERVER,
+                app.getString(org.schabi.newpipe.R.string.home_media_default_server));
     }
 
     static String lan(final Context app) {
-        return prefs(app).getString(K_LAN, resource(app, "home_media_default_lan"));
+        return prefs(app).getString(K_LAN,
+                app.getString(org.schabi.newpipe.R.string.home_media_default_lan));
     }
 
     static String userName(final Context app) {
         return prefs(app).getString(K_USER, "");
-    }
-
-    /** Defaults written into the app by android/apply.py (from upstream.properties). */
-    private static String resource(final Context app, final String name) {
-        final int id = app.getResources().getIdentifier(name, "string", app.getPackageName());
-        return id == 0 ? "" : app.getString(id);
     }
 
     private static String deviceId(final SharedPreferences p) {
@@ -109,9 +109,15 @@ public final class HomeMedia {
         apply(app);
     }
 
-    static void signedIn(final Context app, final HomeMediaConfig.Account account) {
-        prefs(app).edit().putString(K_TOKEN, account.token).putString(K_USER_ID, account.userId)
-                .putString(K_USER, account.userName).apply();
+    static void signedIn(final Context app, final String address,
+                         final HomeMediaConfig.Account account) {
+        final String id = HomeMediaConfig.serverIdOf(address);   // network: not on the UI thread
+        final SharedPreferences.Editor e = prefs(app).edit().putString(K_TOKEN, account.token)
+                .putString(K_USER_ID, account.userId).putString(K_USER, account.userName);
+        if (!id.isEmpty()) {
+            e.putString(K_SERVER_ID, id);
+        }
+        e.apply();
         apply(app);
         refreshInBackground(app);
     }
@@ -139,13 +145,18 @@ public final class HomeMedia {
         }, "home-media-refresh").start();
     }
 
-    /** The first address that answers, or null (network; not on the UI thread). */
+    /**
+     * The first address that answers, else the server found on the Wi-Fi by Jellyfin's
+     * discovery (only the family's server, by its id), or null. Network: not on the UI thread.
+     */
     static String reachableAddress(final Context app) {
         for (final String a : new String[]{server(app), lan(app)}) {
             if (!a.trim().isEmpty() && HomeMediaConfig.reachable(a.trim())) {
                 return a.trim();
             }
         }
-        return null;
+        final String found = HomeMediaConfig.discover(prefs(app).getString(K_SERVER_ID,
+                app.getString(org.schabi.newpipe.R.string.home_media_default_server_id)));
+        return found != null && HomeMediaConfig.reachable(found) ? found : null;
     }
 }

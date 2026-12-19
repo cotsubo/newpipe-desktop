@@ -10,7 +10,6 @@ import org.schabi.newpipe.extractor.InfoItemsCollector;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.downloader.Downloader;
-import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.linkhandler.LinkHandler;
 import org.schabi.newpipe.extractor.localization.DateWrapper;
@@ -78,7 +77,7 @@ public class HomeStreamExtractor extends StreamExtractor {
                 + "People,PremiereDate,ProductionYear,OfficialRating,Chapters"
                 + "&EnableImageTypes=Primary,Thumb,Backdrop&ImageTypeLimit=1");
         if (!HomeItems.isStream(item)) {
-            throw new ContentNotAvailableException("This is a folder, not something to play");
+            throw new HomeMediaException("This is a folder, not something to play");
         }
         base = HomeMediaConfig.address();
         final JsonArray sources = item.getArray("MediaSources");
@@ -220,7 +219,7 @@ public class HomeStreamExtractor extends StreamExtractor {
                             + source.getString("Id") + "&VideoCodec=h264&AudioCodec=aac"
                             + audioIndex(audio) + "&VideoBitrate=" + bps + "&AudioBitrate="
                             + AUDIO_BPS + "&MaxWidth=" + rung[2] + "&MaxHeight=" + height
-                            + "&TranscodingMaxAudioChannels=2&SegmentContainer=mp4&MinSegments=1"
+                            + "&TranscodingMaxAudioChannels=2&SegmentContainer=ts&MinSegments=1"
                             + "&BreakOnNonKeyFrames=True" + common(), true)
                     .setMediaFormat(MediaFormat.MPEG_4)
                     .setDeliveryMethod(DeliveryMethod.HLS)
@@ -263,7 +262,7 @@ public class HomeStreamExtractor extends StreamExtractor {
                     .setContent(base + "/Audio/" + getIdQuiet() + "/master.m3u8?MediaSourceId="
                             + source.getString("Id") + "&AudioCodec=aac" + audioIndex(audio)
                             + "&AudioBitrate=128000&TranscodingMaxAudioChannels=2"
-                            + "&SegmentContainer=mp4" + common(), true)
+                            + "&SegmentContainer=ts" + common(), true)
                     .setMediaFormat(MediaFormat.M4A)
                     .setDeliveryMethod(DeliveryMethod.HLS)
                     .setAverageBitrate(128)

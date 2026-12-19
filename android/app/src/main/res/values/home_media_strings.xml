@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- NewPipe Sync: Home Media's own explanation (sign in, turn on Tailscale, …), shown as it is -->
+    <string name="home_media_message" translatable="false">%1$s</string>
+</resources>

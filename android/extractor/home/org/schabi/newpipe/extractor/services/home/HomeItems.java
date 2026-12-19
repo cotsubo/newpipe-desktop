@@ -24,7 +24,7 @@ import javax.annotation.Nonnull;
 final class HomeItems {
     /** Ask the server for these with every list, so the items below have what they need. */
     static final String FIELDS = "Fields=Overview,ParentId,ChildCount,RecursiveItemCount,"
-            + "ProductionYear,PremiereDate,OfficialRating,Genres"
+            + "ProductionYear,PremiereDate,OfficialRating,Genres,Studios"
             + "&EnableImageTypes=Primary,Thumb,Backdrop&ImageTypeLimit=1";
 
     private static final Set<String> STREAMS = Set.of(
@@ -146,7 +146,10 @@ final class HomeItems {
                 new Image(url + 1280, Image.HEIGHT_UNKNOWN, 1280, Image.ResolutionLevel.HIGH));
     }
 
-    /** "2001 · PG-13" for a movie, the show for an episode, the artist for a song. */
+    /**
+     * "2001 · PG-13" for a movie, the show for an episode, the artist for a song, the channel
+     * for a video saved from YouTube, the course for a lesson.
+     */
     static String byline(final JsonObject item, final String courseName) {
         final String type = item.getString("Type", "");
         switch (type) {
@@ -169,16 +172,32 @@ final class HomeItems {
                 return Utils.nonEmptyAndNullJoin(" · ", year > 0 ? String.valueOf(year) : null,
                         item.getString("OfficialRating", null));
             }
-            default:
+            default: {
+                // Saved from YouTube: the laptop records the channel as the video's studio.
+                final String channel = firstName(item.getArray("Studios"));
+                if (!channel.isEmpty()) {
+                    final int year = item.getInt("ProductionYear", 0);
+                    return Utils.nonEmptyAndNullJoin(" · ", channel,
+                            year > 0 ? String.valueOf(year) : null);
+                }
                 if (!Utils.isNullOrEmpty(courseName)) {
                     return courseName;
                 }
                 return HomeMediaConfig.parentName(item.getString("ParentId", ""));
+            }
         }
     }
 
     static String firstOf(final JsonArray array) {
         return array == null || array.isEmpty() ? "" : String.valueOf(array.get(0));
+    }
+
+    /** The first name in a list of {"Name": …} objects (studios, people), or "". */
+    static String firstName(final JsonArray array) {
+        if (array == null || array.isEmpty() || !(array.get(0) instanceof JsonObject)) {
+            return "";
+        }
+        return ((JsonObject) array.get(0)).getString("Name", "");
     }
 
     /*//////////////////////////////////////////////////////////////////////////

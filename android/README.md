@@ -89,9 +89,10 @@ when it has one). Search finds movies, lessons, shows, albums,
 songs and course names. Background and popup play, the play queue, history and resume work as
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
 
-**Save to Home Media**: on any YouTube video, Share → *Save to Home Media* (NewPipe's share button
-in the player and on the video page, or any other app's share), or long-press the video → *Save to
-Home Media*; then Video or Song. The request goes into your Jellyfin preferences
+**Save to Home Media**: on a YouTube video's page, tap the title → *Save to Home* (beside Share;
+shown when signed in to Home Media), or Share → *Save to Home Media* (NewPipe's share button in the
+player and on the video page, or any other app's share), or long-press the video in a list → *Save
+to Home Media*; then Video or Song. The request goes into your Jellyfin preferences
 (`npsync-inbox`, client `newpipe-sync`), so it works wherever the phone reaches the server; one made
 while it can't is kept on the phone and sent later. The laptop (`~/HomeMedia/youtube_inbox.py`, user
 service `home-media-inbox`) downloads it with NewPipe Desktop's engine run headless, adds title,

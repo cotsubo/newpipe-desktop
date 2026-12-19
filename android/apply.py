@@ -326,6 +326,47 @@ def add_home_media_to_app(np, edit, p):
          "                addEntry(StreamDialogDefaultEntry.SAVE_TO_HOME_MEDIA);   // NewPipe Sync\n"
          "            }\n"
          "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n")
+    # … and a "Save to Home" button on a YouTube video's page, beside Share (tap the title)
+    for layout in ("layout", "layout-large-land"):
+        rel = f"app/src/main/res/{layout}/fragment_video_detail.xml"
+        f = np / rel
+        s = f.read_text(encoding="utf-8")
+        found = list(re.finditer(r' *<org\.schabi\.newpipe\.views\.NewPipeTextView\n'
+                                 r'\s*android:id="@\+id/detail_controls_open_in_browser".*?/>\n',
+                                 s, re.S))
+        if len(found) != 1:
+            sys.exit(f"apply: {rel}: expected the Open in browser button once, found {len(found)}")
+        block = found[0].group(0)
+        attr = re.search(r'\n( *)android:id=', block).group(1)
+        button = block
+        for old, new in (("detail_controls_open_in_browser", "detail_controls_save_to_home"),
+                         ('"@string/open_in_browser"', '"@string/save_to_home_media"'),
+                         ('"@drawable/ic_language"', '"@drawable/ic_home"'),
+                         ('android:text="@string/save_to_home_media"',
+                          'android:text="@string/save_to_home_short"'),
+                         (" />\n", f"\n{attr}android:visibility=\"gone\" />\n")):
+            if old not in button:
+                sys.exit(f"apply: {rel}: the Open in browser button changed ({old} is gone)")
+            button = button.replace(old, new)
+        f.write_text(s.replace(block, block + button), encoding="utf-8")
+    detail = java + "fragments/detail/VideoDetailFragment.java"
+    edit(detail,
+         "                ShareUtils.openUrlInBrowser(requireContext(), info.getUrl())));\n",
+         "                ShareUtils.openUrlInBrowser(requireContext(), info.getUrl())));\n"
+         "        binding.detailControlsSaveToHome.setOnClickListener(makeOnClickListener(info ->\n"
+         "                org.schabi.newpipe.homemedia.SaveToHome.ask(requireActivity(),\n"
+         "                        info.getUrl(), info.getName(), null)));   // NewPipe Sync\n")
+    edit(detail,
+         "        updateTabs(info);\n",
+         "        updateTabs(info);\n"
+         "        binding.detailControlsSaveToHome.setVisibility(            // NewPipe Sync\n"
+         "                info.getServiceId() == org.schabi.newpipe.extractor.ServiceList.YouTube\n"
+         "                        .getServiceId() && org.schabi.newpipe.homemedia.SaveToHome.available()\n"
+         "                        ? View.VISIBLE : View.GONE);\n")
+    edit(detail,
+         "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n",
+         "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n"
+         "            binding.detailControlsSaveToHome.setBackgroundColor(transparent);\n")
     load = java + "player/helper/LoadController.java"
     # Smart Play pauses the player while the download gets far enough ahead
     edit(java + "player/Player.java",

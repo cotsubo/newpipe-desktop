@@ -87,8 +87,9 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
 
         final PreferenceCategory youtube = category(screen, "Save from YouTube");
         add(youtube, "How to save a video or song",
-                "On any YouTube video: Share → Save to Home Media, or long-press it → Save to "
-                        + "Home Media. Choose Video (Home Media → Saved videos) or Song (Music). "
+                "On a YouTube video's page, tap its title, then Save to Home. Or Share → "
+                        + "Save to Home Media, or long-press a video in a list → Save to Home "
+                        + "Media. Choose Video (Home Media → Saved videos) or Song (Music). "
                         + "Your laptop downloads it; it shows up in a few minutes.");
         saves = add(youtube, "Recently saved", "Tap to look again.");
         saves.setOnPreferenceClickListener(p -> {

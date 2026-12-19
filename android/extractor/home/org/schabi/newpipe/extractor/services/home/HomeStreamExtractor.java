@@ -74,7 +74,7 @@ public class HomeStreamExtractor extends StreamExtractor {
             throws IOException, ExtractionException {
         item = HomeMediaConfig.getJson("/Items/" + getId() + "?userId="
                 + HomeMediaConfig.userId() + "&Fields=MediaSources,Overview,Genres,ParentId,"
-                + "People,PremiereDate,ProductionYear,OfficialRating,Chapters"
+                + "People,PremiereDate,ProductionYear,OfficialRating,Chapters,Studios"
                 + "&EnableImageTypes=Primary,Thumb,Backdrop&ImageTypeLimit=1");
         if (!HomeItems.isStream(item)) {
             throw new HomeMediaException("This is a folder, not something to play");

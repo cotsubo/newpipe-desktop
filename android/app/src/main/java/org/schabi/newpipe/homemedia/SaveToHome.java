@@ -26,8 +26,10 @@ import java.util.regex.Pattern;
  * wherever the phone reaches the server. A request the server can't take yet is kept on the phone
  * and sent later ({@link #flush}).
  *
- * <p>Two ways in: Share → "Save to Home Media" ({@link SaveToHomeActivity}), and the long-press
- * menu of a YouTube video (StreamDialogDefaultEntry, android/apply.py).</p>
+ * <p>Three ways in: the "Save to Home" button on a YouTube video's page (beside Share, shown
+ * when you tap the title), Share → "Save to Home Media" ({@link SaveToHomeActivity}), and the
+ * long-press menu of a YouTube video (StreamDialogDefaultEntry). The first and last are
+ * android/apply.py's edits.</p>
  */
 public final class SaveToHome {
     private static final Pattern YOUTUBE = Pattern.compile(

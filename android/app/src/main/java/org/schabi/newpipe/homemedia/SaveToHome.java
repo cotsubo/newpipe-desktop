@@ -3,7 +3,6 @@ package org.schabi.newpipe.homemedia;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -90,12 +89,19 @@ public final class SaveToHome {
         if (url == null || !MAGNET.matcher(url.trim()).matches()) {
             return null;
         }
-        try {
-            final String name = Uri.parse(url.trim()).getQueryParameter("dn");
-            return name == null || name.trim().isEmpty() ? null : name.trim();
-        } catch (final RuntimeException e) {
-            return null;
+        // Uri can't read a magnet link's parameters (it has no "//"): look for "dn=" here
+        final String link = url.trim();
+        for (final String pair : link.substring(link.indexOf('?') + 1).split("&")) {
+            if (pair.startsWith("dn=")) {
+                try {
+                    final String name = java.net.URLDecoder.decode(pair.substring(3), "UTF-8");
+                    return name.trim().isEmpty() ? null : name.trim();
+                } catch (final java.io.UnsupportedEncodingException | IllegalArgumentException e) {
+                    return null;
+                }
+            }
         }
+        return null;
     }
 
     /**

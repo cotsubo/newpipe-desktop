@@ -61,8 +61,12 @@ def main():
     edit("app/src/main/java/org/schabi/newpipe/App.kt",
          "        configureRxJavaErrorHandler()\n",
          "        configureRxJavaErrorHandler()\n\n"
-         "        // NewPipe Sync: sync with the paired Mac\n"
-         "        org.schabi.newpipe.sync.NpdSync.init(this)\n")
+         "        // NewPipe Sync: sync with the paired Mac. Not in the crash reporter's own process\n"
+         "        // (ACRA): WorkManager isn't set up there, so after any crash that process crashed\n"
+         "        // too, at every start (\"NewPipe Sync keeps stopping\").\n"
+         "        if (!isACRASenderServiceProcess()) {\n"
+         "            org.schabi.newpipe.sync.NpdSync.init(this)\n"
+         "        }\n")
 
     # 3. "Import database" replaces the library: the next sync starts afresh. Marked just before
     #    the file is replaced (the rest of the import may never finish), and again at the end.
@@ -306,7 +310,9 @@ def add_home_media_to_app(np, edit, p):
          "        if (info.getDislikeCount() == -1 && info.getLikeCount() == -1) {\n",
          "        if (info.getDislikeCount() == -1 && info.getLikeCount() == -1\n"
          "                && info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia\n"
-         "                .getServiceId()) {\n")
+         "                .getServiceId()\n"
+         "                && info.getServiceId() != org.schabi.newpipe.extractor.ServiceList\n"
+         "                .InternetArchive.getServiceId()) {\n")
     # Save to Home Media: Share → "Save to Home Media" (any app's share, NewPipe's player too) …
     edit("app/src/main/AndroidManifest.xml",
          "    </application>",
@@ -390,6 +396,25 @@ def add_home_media_to_app(np, edit, p):
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n",
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n"
          "            binding.detailControlsSaveToHome.setBackgroundColor(transparent);\n")
+    # NewPipe bug (also in TeamNewPipe's dev branch on 2026-12-19): the player keeps calling a
+    # video page whose views are gone (left with Back while it played, then background play from
+    # a playlist) and the app crashes (NullPointerException, overlayPlayPauseButton). Skip those
+    # calls, as NewPipe already does in onPlayerError and onServiceStopped.
+    gone = ("        if (binding == null) {      // NewPipe Sync: the page's views are gone\n"
+            "            return;\n"
+            "        }\n")
+    edit(detail,
+         "        setOverlayPlayPauseImage(player != null && player.isPlaying());\n",
+         gone + "        setOverlayPlayPauseImage(player != null && player.isPlaying());\n")
+    edit(detail,
+         "        if (!player.isPlaying() || playQueue == null) {\n",
+         "        if (binding == null || !player.isPlaying() || playQueue == null) { // NewPipe Sync\n")
+    edit(detail,
+         "    public void onMetadataUpdate(final StreamInfo info, final PlayQueue queue) {\n",
+         "    public void onMetadataUpdate(final StreamInfo info, final PlayQueue queue) {\n" + gone)
+    edit(detail,
+         "    public void onFullscreenStateChanged(final boolean fullscreen) {\n",
+         "    public void onFullscreenStateChanged(final boolean fullscreen) {\n" + gone)
     load = java + "player/helper/LoadController.java"
     # Smart Play pauses the player while the download gets far enough ahead
     edit(java + "player/Player.java",

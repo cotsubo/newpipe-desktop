@@ -237,25 +237,45 @@ public class ArchiveStreamExtractor extends StreamExtractor {
             return collector;
         }
         final String type = ArchiveApi.text(meta, "mediatype");
-        String query = null;
-        if (!creator.isEmpty()) {
-            query = "creator:(\"" + creator.replaceAll("[\"\\\\]", " ") + "\")";
-        } else {
+        if (type.isEmpty()) {
+            return collector;
+        }
+        final String rest = " AND mediatype:" + type + " AND NOT identifier:\"" + itemId()
+                + "\" AND " + ArchiveApi.CLEAN
+                + ("movies".equals(type) ? " AND " + ArchiveApi.OLD_FILMS : "");
+        final java.util.Set<String> listed = new java.util.HashSet<>();
+        listed.add(itemId());
+        // the first of several makers ("Buster Keaton, Joseph M. Schenck" → Buster Keaton)
+        final String maker = creator.split("[,;]| and ")[0].replaceAll("[\"\\\\]", " ").trim();
+        if (!maker.isEmpty()) {
+            more(collector, listed, "creator:(\"" + maker + "\")" + rest);
+        }
+        if (listed.size() < 6) {
+            // its own collection (the first listed is the closest, e.g. Comedy_Films), not a
+            // catch-all of anyone's uploads nor someone's favourites
             for (final String c : ArchiveApi.texts(meta, "collection")) {
-                if (ArchiveApi.PD_COLLECTIONS.contains(c)) {
-                    query = "collection:" + c;
+                if (!c.startsWith("fav-") && !c.endsWith("_unsorted") && !c.isEmpty()) {
+                    more(collector, listed, "collection:\"" + c + "\"" + rest);
                     break;
                 }
             }
         }
-        if (query == null || type.isEmpty()) {
-            return collector;
-        }
-        final JsonObject json = ArchiveApi.getJson(ArchiveApi.searchUrl(query + " AND mediatype:"
-                + type + " AND NOT identifier:\"" + itemId() + "\" AND " + ArchiveApi.CLEAN
-                + ("movies".equals(type) ? " AND " + ArchiveApi.OLD_FILMS : ""), "downloads desc", 1));
-        ArchiveItems.collect(collector, ArchiveApi.docs(json), false);
         return collector;
+    }
+
+    /** Adds the most watched matches of {@code query} that are not listed yet (30 at most). */
+    private static void more(final MultiInfoItemsCollector collector,
+                             final java.util.Set<String> listed, final String query)
+            throws IOException, ExtractionException {
+        final com.grack.nanojson.JsonArray fresh = new com.grack.nanojson.JsonArray();
+        for (final Object o : ArchiveApi.docs(ArchiveApi.getJson(
+                ArchiveApi.searchUrl(query, "downloads desc", 1)))) {
+            if (o instanceof JsonObject && listed.size() <= 30
+                    && listed.add(ArchiveApi.text((JsonObject) o, "identifier"))) {
+                fresh.add(o);
+            }
+        }
+        ArchiveItems.collect(collector, fresh, false);
     }
 
     @Nonnull

@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 
 /**
- * One Home Media category: Movies, Courses (each course a playlist, lessons in order), Shows,
- * Music (albums) or Recently added.
+ * One Home Media category: Movies, Continue watching (where you stopped, on any device), Courses
+ * (each course a playlist, lessons in order), Shows, Music (albums) or Recently added.
  */
 public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
     static final int PAGE_SIZE = 60;
@@ -96,6 +96,10 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
             case HomeMediaConfig.KIOSK_MUSIC:
                 return common + "&IncludeItemTypes=MusicAlbum"
                         + "&SortBy=AlbumArtist,ProductionYear,SortName&SortOrder=Ascending";
+            case HomeMediaConfig.KIOSK_CONTINUE:
+                return "/UserItems/Resume?userId=" + HomeMediaConfig.userId() + "&"
+                        + HomeItems.FIELDS + "&Limit=" + PAGE_SIZE + "&StartIndex=" + start
+                        + "&MediaTypes=Video";
             case HomeMediaConfig.KIOSK_RECENT:
                 return common + "&IncludeItemTypes=Movie,Episode,Video,MusicVideo,Audio"
                         + "&IsFolder=false&SortBy=DateCreated,SortName&SortOrder=Descending";

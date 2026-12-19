@@ -40,12 +40,13 @@ import javax.annotation.Nonnull;
  */
 public final class HomeMediaConfig {
     public static final String KIOSK_MOVIES = "Movies";
+    public static final String KIOSK_CONTINUE = "Continue watching";
     public static final String KIOSK_COURSES = "Courses";
     public static final String KIOSK_SHOWS = "Shows";
     public static final String KIOSK_MUSIC = "Music";
     public static final String KIOSK_RECENT = "Recently added";
     public static final List<String> ALL_KIOSKS = List.of(
-            KIOSK_MOVIES, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_RECENT);
+            KIOSK_MOVIES, KIOSK_CONTINUE, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_RECENT);
 
     static final String CLIENT = "NewPipe Sync";
     private static final long ADDRESS_CACHE_MS = 120_000;
@@ -156,6 +157,7 @@ public final class HomeMediaConfig {
             found.add(KIOSK_MUSIC);
         }
         if (!found.isEmpty()) {
+            found.add(1, KIOSK_CONTINUE);     // where you stopped, on any device
             found.add(KIOSK_RECENT);
         }
         return found;
@@ -392,6 +394,26 @@ public final class HomeMediaConfig {
         } catch (final JsonParserException e) {
             throw new ParsingException("Home media server sent something unreadable", e);
         }
+    }
+
+    /**
+     * Tells the server about playback (start, progress, stop), so "Continue watching" and the
+     * other apps (the TV) know where you stopped. Network: not on the UI thread.
+     */
+    public static void report(final String path, final String json)
+            throws IOException, ExtractionException {
+        if (!isSignedIn()) {
+            return;
+        }
+        NewPipe.getDownloader().postWithContentTypeJson(address() + path, headers(token),
+                json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Where you stopped this item last (seconds, any device), or 0. Network. */
+    public static long resumeSeconds(final String itemId) throws IOException, ExtractionException {
+        final JsonObject item = getJson("/Items/" + itemId + "?userId=" + userId);
+        final JsonObject data = item.getObject("UserData");
+        return data == null ? 0 : data.getLong("PlaybackPositionTicks", 0) / 10_000_000L;
     }
 
     /** The name of a library or folder by id (for "uploader" lines), or "". */

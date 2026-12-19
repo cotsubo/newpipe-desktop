@@ -156,6 +156,7 @@ public final class SmartPlay {
             return new Tracking(source, uri.toString(), info.getUrl(), cacheKey, hls, durationMs,
                     bitrateOf(stream));
         };
+        rememberStream(info.getUrl(), stream.getContent());
         final MediaItem item = new MediaItem.Builder().setUri(uri).setCustomCacheKey(cacheKey)
                 .setTag(tag).build();
         if (hls) {
@@ -306,6 +307,7 @@ public final class SmartPlay {
             main().removeCallbacks(TICK);
             return;
         }
+        reportPlayback(exo);
         if (p == null || !HomeMedia.smartPlayOn(appContext)
                 || !p.isFor(currentItem(exo)) || p.uri.equals(userPlaysAnyway)) {
             if (autoPaused && p == null) {
@@ -355,13 +357,152 @@ public final class SmartPlay {
         return local == null ? null : local.uri.toString();
     }
 
-    /** The player stopped or was released: stop downloading. */
+    /** The player stopped or was released: stop downloading, and tell the server where. */
     public static void stop() {
         final Prefetch p = active;
         active = null;
         if (p != null) {
             p.cancel();
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            reportStopped();
+        } else {
+            main().post(SmartPlay::reportStopped);
+        }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Telling the server where you are (Continue watching, the TV, other phones)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static final java.util.concurrent.ExecutorService NET =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final Map<String, String> STREAM_OF = new java.util.LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+            return size() > 30;
+        }
+    };
+    // main thread only:
+    @Nullable
+    private static String reportingItem;
+    private static String reportBase = "";
+    private static long reportedAt;
+    private static boolean reportedPaused;
+    private static long positionTicks;
+
+    private static synchronized void rememberStream(final String pageUrl, final String streamUrl) {
+        STREAM_OF.put(pageUrl, streamUrl);
+    }
+
+    private static synchronized String streamOf(final String pageUrl) {
+        return STREAM_OF.get(pageUrl);
+    }
+
+    /** The Jellyfin item id in a Home Media page or stream link, or null. */
+    @Nullable
+    static String itemIdOf(@Nullable final String url) {
+        if (url == null) {
+            return null;
+        }
+        final java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:details\\?id=|/(?:Videos|Audio)/)([0-9a-fA-F]{32})").matcher(url);
+        return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : null;
+    }
+
+    @Nullable
+    private static String param(final String url, final String key) {
+        final java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("[?&]" + key + "=([^&#]+)").matcher(url);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private static void reportPlayback(final com.google.android.exoplayer2.ExoPlayer exo) {
+        final String current = currentItem(exo);
+        final String id = itemIdOf(current);
+        if (id == null || exo.getPlaybackState() == com.google.android.exoplayer2.Player.STATE_IDLE) {
+            if (reportingItem != null) {
+                reportStopped();
+            }
+            return;
+        }
+        positionTicks = Math.max(0, exo.getCurrentPosition()) * 10_000L;
+        final long now = System.currentTimeMillis();
+        final boolean paused = !exo.isPlaying();
+        if (!id.equals(reportingItem)) {
+            if (reportingItem != null) {
+                reportStopped();
+            }
+            final String stream = current.contains("/Videos/") || current.contains("/Audio/")
+                    ? current : streamOf(current);
+            if (stream == null) {
+                return;
+            }
+            final String source = param(stream, "MediaSourceId");
+            final String session = param(stream, "PlaySessionId");
+            reportBase = "\"ItemId\":\"" + id + "\",\"CanSeek\":true,\"PlayMethod\":\""
+                    + (stream.contains("static=true") ? "DirectPlay" : "Transcode") + "\""
+                    + (source == null ? "" : ",\"MediaSourceId\":\"" + source + "\"")
+                    + (session == null ? "" : ",\"PlaySessionId\":\"" + session + "\"");
+            reportingItem = id;
+            reportedAt = now;
+            reportedPaused = paused;
+            send("/Sessions/Playing", positionTicks, paused);
+            resumeFromElsewhere(exo, id);
+        } else if (now - reportedAt > 15_000 || paused != reportedPaused) {
+            reportedAt = now;
+            reportedPaused = paused;
+            send("/Sessions/Playing/Progress", positionTicks, paused);
+        }
+    }
+
+    private static void reportStopped() {
+        if (reportingItem != null) {
+            send("/Sessions/Playing/Stopped", positionTicks, true);
+        }
+        reportingItem = null;
+    }
+
+    private static void send(final String path, final long ticks, final boolean paused) {
+        final String json = "{" + reportBase + ",\"PositionTicks\":" + ticks + ",\"IsPaused\":"
+                + paused + "}";
+        NET.execute(() -> {
+            try {
+                org.schabi.newpipe.extractor.services.home.HomeMediaConfig.report(path, json);
+            } catch (final Exception e) {
+                Log.d(TAG, "report " + path + ": " + e);
+            }
+        });
+    }
+
+    /**
+     * Started from the beginning here, but stopped part-way on another device (the TV, say):
+     * pick up there, as Prime Video does. NewPipe's own resume point wins when it has one.
+     */
+    private static void resumeFromElsewhere(final com.google.android.exoplayer2.ExoPlayer exo,
+                                            final String id) {
+        NET.execute(() -> {
+            final long seconds;
+            try {
+                seconds = org.schabi.newpipe.extractor.services.home.HomeMediaConfig
+                        .resumeSeconds(id);
+            } catch (final Exception e) {
+                return;
+            }
+            main().post(() -> {
+                final long durationMs = exo.getDuration();
+                if (!id.equals(reportingItem) || seconds < 30 || exo.getCurrentPosition() > 5000
+                        || durationMs > 0 && seconds * 1000 > durationMs - 60_000) {
+                    return;
+                }
+                exo.seekTo(seconds * 1000);
+                if (appContext != null) {
+                    Toast.makeText(appContext, String.format(Locale.ROOT,
+                            "Picking up at %d:%02d, where you stopped last time.", seconds / 60,
+                            seconds % 60), Toast.LENGTH_LONG).show();
+                }
+            });
+        });
     }
 
     private static void toast(final double waitSec, final boolean slowedDown) {

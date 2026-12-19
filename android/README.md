@@ -74,12 +74,17 @@ the NewPipe way:
 | Category | What is in it |
 |---|---|
 | Movies | every movie, A–Z, with year and rating |
+| Continue watching | what you stopped part-way, on any device (the TV too) |
 | Courses | each home-video library (or folder in one) is a course: a playlist of its lessons in order |
 | Shows | each show is a playlist of its episodes (season, episode) |
 | Music | albums, as playlists (artist, year) |
 | Recently added | newest first |
 
-Only categories with something in them are shown. Search finds movies, lessons, shows, albums,
+Only categories with something in them are shown. NewPipe Sync tells the server where you are
+(start, every 15 s, stop), so the TV's Jellyfin app and "Continue watching" pick up where you
+stopped, and the server stops converting as soon as you stop. Starting a video from the beginning
+that you stopped part-way on another device jumps to that point (NewPipe's own resume point wins
+when it has one). Search finds movies, lessons, shows, albums,
 songs and course names. Background and popup play, the play queue, history and resume work as
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
 

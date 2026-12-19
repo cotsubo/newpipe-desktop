@@ -244,6 +244,7 @@ def add_home_media_to_app(np, edit, p):
          '            "trending_podcasts_episodes" -> R.drawable.ic_podcasts\n',
          '            "trending_podcasts_episodes" -> R.drawable.ic_podcasts\n'
          '            "Movies" -> R.drawable.ic_movie\n'
+         '            "Continue watching" -> R.drawable.ic_history\n'
          '            "Courses" -> R.drawable.ic_school\n'
          '            "Shows" -> R.drawable.ic_tv\n'
          '            "Music" -> R.drawable.ic_music_note\n')

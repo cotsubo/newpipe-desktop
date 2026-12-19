@@ -197,22 +197,26 @@ def edit_file(path, old, new):
 
 
 def add_home_media_to_extractor(ext):
-    """Home Media as a NewPipe service (id 5) in the extractor copy, plus two small additions:
-    a Matroska (.mkv) format for original movie files, and categories kept in the order given."""
+    """Home Media (id 5) and the Internet Archive (id 6) as NewPipe services in the extractor copy,
+    plus two small additions: a Matroska (.mkv) format for original movie files, and categories
+    kept in the order given."""
     src = ext / "extractor/src/main/java"
     shutil.copytree(HERE / "extractor/home", src, dirs_exist_ok=True)
+    shutil.copytree(HERE / "extractor/archive", src, dirs_exist_ok=True)
     pkg = src / "org/schabi/newpipe/extractor"
     edit_file(pkg / "ServiceList.java",
               "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n",
               "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n"
-              "import org.schabi.newpipe.extractor.services.home.HomeMediaService;\n")
+              "import org.schabi.newpipe.extractor.services.home.HomeMediaService;\n"
+              "import org.schabi.newpipe.extractor.services.archive.ArchiveService;\n")
     edit_file(pkg / "ServiceList.java",
               "    public static final BandcampService Bandcamp = new BandcampService(4);\n",
               "    public static final BandcampService Bandcamp = new BandcampService(4);\n"
-              "    public static final HomeMediaService HomeMedia = new HomeMediaService(5);\n")
+              "    public static final HomeMediaService HomeMedia = new HomeMediaService(5);\n"
+              "    public static final ArchiveService InternetArchive = new ArchiveService(6);\n")
     edit_file(pkg / "ServiceList.java",
               "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp);",
-              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp, HomeMedia);")
+              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp, HomeMedia, InternetArchive);")
     edit_file(pkg / "MediaFormat.java",
               '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n',
               '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n'
@@ -231,7 +235,8 @@ def add_home_media_to_app(np, edit, p):
     edit(java + "util/ServiceHelper.kt",
          "            4 -> R.drawable.ic_placeholder_bandcamp\n",
          "            4 -> R.drawable.ic_placeholder_bandcamp\n"
-         "            5 -> R.drawable.ic_home\n")
+         "            5 -> R.drawable.ic_home\n"
+         "            6 -> R.drawable.ic_internet_archive\n")
     edit(java + "util/ServiceHelper.kt",
          "    fun initService(context: Context, serviceId: Int) {\n",
          "    fun initService(context: Context, serviceId: Int) {\n"
@@ -247,13 +252,22 @@ def add_home_media_to_app(np, edit, p):
          '            "Continue watching" -> R.drawable.ic_history\n'
          '            "Courses" -> R.drawable.ic_school\n'
          '            "Shows" -> R.drawable.ic_tv\n'
-         '            "Music" -> R.drawable.ic_music_note\n')
+         '            "Music" -> R.drawable.ic_music_note\n'
+         '            "Feature films", "Silent films" -> R.drawable.ic_movie\n'
+         '            "Audiobooks" -> R.drawable.ic_menu_book\n'
+         '            "Old-time radio" -> R.drawable.ic_radio\n'
+         '            "Classic TV" -> R.drawable.ic_tv\n'
+         '            "Cartoons" -> R.drawable.ic_live_tv\n'
+         '            "Educational films" -> R.drawable.ic_school\n')
     # Home Media's own colour (res/values/home_media_styles.xml)
     edit(java + "util/ThemeHelper.java",
          "            default -> baseTheme;\n",
          '            case "LightTheme.Home Media" -> R.style.LightTheme_HomeMedia;\n'
          '            case "DarkTheme.Home Media" -> R.style.DarkTheme_HomeMedia;\n'
          '            case "BlackTheme.Home Media" -> R.style.BlackTheme_HomeMedia;\n'
+         '            case "LightTheme.Internet Archive" -> R.style.LightTheme_InternetArchive;\n'
+         '            case "DarkTheme.Internet Archive" -> R.style.DarkTheme_InternetArchive;\n'
+         '            case "BlackTheme.Internet Archive" -> R.style.BlackTheme_InternetArchive;\n'
          "            default -> baseTheme;\n")
     edit(java + "player/resolver/PlaybackResolver.java",
          "            return createYoutubeMediaSource(stream, streamInfo, dataSource, cacheKey, metadata);\n"
@@ -296,7 +310,8 @@ def add_home_media_to_app(np, edit, p):
     # Save to Home Media: Share → "Save to Home Media" (any app's share, NewPipe's player too) …
     edit("app/src/main/AndroidManifest.xml",
          "    </application>",
-         "        <!-- NewPipe Sync: Share a YouTube video to \"Save to Home Media\" -->\n"
+         "        <!-- NewPipe Sync: Share a YouTube or Internet Archive video, or a torrent, to\n"
+         "             \"Save to Home Media\"; magnet links open it too -->\n"
          "        <activity\n"
          '            android:name=".homemedia.SaveToHomeActivity"\n'
          '            android:excludeFromRecents="true"\n'
@@ -309,24 +324,32 @@ def add_home_media_to_app(np, edit, p):
          '                <category android:name="android.intent.category.DEFAULT" />\n'
          '                <data android:mimeType="text/plain" />\n'
          "            </intent-filter>\n"
+         "            <intent-filter>\n"
+         '                <action android:name="android.intent.action.VIEW" />\n'
+         '                <category android:name="android.intent.category.DEFAULT" />\n'
+         '                <category android:name="android.intent.category.BROWSABLE" />\n'
+         '                <data android:scheme="magnet" />\n'
+         "            </intent-filter>\n"
          "        </activity>\n"
          "    </application>")
-    # … and in the long-press menu of a YouTube video
+    # … and in the long-press menu of a YouTube or Internet Archive video
     edit(java + "info_list/dialog/StreamDialogDefaultEntry.java",
          "    DOWNLOAD(R.string.download, (fragment, item) ->\n",
          "    SAVE_TO_HOME_MEDIA(R.string.save_to_home_media, (fragment, item) ->\n"
          "            org.schabi.newpipe.homemedia.SaveToHome.ask(fragment.requireActivity(),\n"
-         "                    item.getUrl(), item.getName(), null)\n"
+         "                    item.getUrl(), item.getName(), item.getStreamType()\n"
+         "                            == org.schabi.newpipe.extractor.stream.StreamType.AUDIO_STREAM,\n"
+         "                    null)\n"
          "    ),\n\n"
          "    DOWNLOAD(R.string.download, (fragment, item) ->\n")
     edit(java + "info_list/dialog/InfoItemDialog.java",
          "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n",
-         "            if (infoItem.getServiceId() == org.schabi.newpipe.extractor.ServiceList.YouTube\n"
-         "                    .getServiceId() && org.schabi.newpipe.homemedia.SaveToHome.available()) {\n"
+         "            if (org.schabi.newpipe.homemedia.SaveToHome.offered(infoItem.getServiceId())) {\n"
          "                addEntry(StreamDialogDefaultEntry.SAVE_TO_HOME_MEDIA);   // NewPipe Sync\n"
          "            }\n"
          "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n")
-    # … and a "Save to Home" button on a YouTube video's page, beside Share (tap the title)
+    # … and a "Save to Home" button on a YouTube or Internet Archive video's page, beside Share
+    # (tap the title)
     for layout in ("layout", "layout-large-land"):
         rel = f"app/src/main/res/{layout}/fragment_video_detail.xml"
         f = np / rel
@@ -355,13 +378,13 @@ def add_home_media_to_app(np, edit, p):
          "                ShareUtils.openUrlInBrowser(requireContext(), info.getUrl())));\n"
          "        binding.detailControlsSaveToHome.setOnClickListener(makeOnClickListener(info ->\n"
          "                org.schabi.newpipe.homemedia.SaveToHome.ask(requireActivity(),\n"
-         "                        info.getUrl(), info.getName(), null)));   // NewPipe Sync\n")
+         "                        info.getUrl(), info.getName(), info.getStreamType()\n"
+         "                                == StreamType.AUDIO_STREAM, null)));   // NewPipe Sync\n")
     edit(detail,
          "        updateTabs(info);\n",
          "        updateTabs(info);\n"
          "        binding.detailControlsSaveToHome.setVisibility(            // NewPipe Sync\n"
-         "                info.getServiceId() == org.schabi.newpipe.extractor.ServiceList.YouTube\n"
-         "                        .getServiceId() && org.schabi.newpipe.homemedia.SaveToHome.available()\n"
+         "                org.schabi.newpipe.homemedia.SaveToHome.offered(info.getServiceId())\n"
          "                        ? View.VISIBLE : View.GONE);\n")
     edit(detail,
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n",

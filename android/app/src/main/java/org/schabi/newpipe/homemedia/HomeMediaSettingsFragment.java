@@ -85,12 +85,18 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
             return true;
         });
 
-        final PreferenceCategory youtube = category(screen, "Save from YouTube");
-        add(youtube, "How to save a video or song",
-                "On a YouTube video's page, tap its title, then Save to Home. Or Share → "
-                        + "Save to Home Media, or long-press a video in a list → Save to Home "
-                        + "Media. Choose Video (Home Media → Saved videos) or Song (Music). "
-                        + "Your laptop downloads it; it shows up in a few minutes.");
+        final PreferenceCategory youtube = category(screen, "Save to Home Media");
+        add(youtube, "How to save a video, song or audiobook",
+                "On a YouTube or Internet Archive video's page, tap its title, then Save to "
+                        + "Home. Or Share → Save to Home Media, or long-press a video in a list "
+                        + "→ Save to Home Media. Choose Video (Home Media → Saved videos), Song "
+                        + "(Music) or Audiobook (Audiobookshelf). Your laptop downloads it; it "
+                        + "shows up in a few minutes.");
+        add(youtube, "Torrents",
+                "Tap a magnet link in the browser (or share it, or a link to a .torrent file) → "
+                        + "Save to Home Media, then choose what it is. The laptop downloads it, "
+                        + "puts it in the right place, and shares it back only until it has sent "
+                        + "as much as it got (or for 30 minutes).");
         saves = add(youtube, "Recently saved", "Tap to look again.");
         saves.setOnPreferenceClickListener(p -> {
             refreshSaves();
@@ -172,7 +178,8 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                     sb.append("done".equals(state) ? "✓ " : "failed".equals(state) ? "✗ " : "… ")
                             .append(s.getString("title", "?"));
                     final String msg = s.getString("message", "");
-                    sb.append(" — ").append("downloading".equals(state) ? "downloading…"
+                    sb.append(" — ").append("downloading".equals(state)
+                            ? "downloading…" + (msg.isEmpty() ? "" : " " + msg)
                             : msg.isEmpty() ? state : msg).append('\n');
                 }
                 text = sb.length() == 0 ? "Nothing saved yet." : sb.toString().trim();

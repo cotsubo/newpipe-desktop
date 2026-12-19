@@ -89,16 +89,31 @@ when it has one). Search finds movies, lessons, shows, albums,
 songs and course names. Background and popup play, the play queue, history and resume work as
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
 
-**Save to Home Media**: on a YouTube video's page, tap the title → *Save to Home* (beside Share;
-shown when signed in to Home Media), or Share → *Save to Home Media* (NewPipe's share button in the
-player and on the video page, or any other app's share), or long-press the video in a list → *Save
-to Home Media*; then Video or Song. The request goes into your Jellyfin preferences
+**Internet Archive** (service id 6, `extractor/archive/`): archive.org's public-domain films, TV,
+cartoons, LibriVox audiobooks and old-time radio, played straight from archive.org. Categories:
+Feature films (the best-liked classics, ten or more reviews), Audiobooks, Old-time radio, Classic TV,
+Cartoons, Silent films, Educational films (Prelinger), Recently added. Search looks in those
+collections by default (filters: Films, Audiobooks, Old-time radio, or *All of archive.org*), titles
+and creators first, most popular first. The public-domain lists leave out archive.org's catch-alls
+for anyone's uploads (`feature_films_unsorted`, `animation_unsorted`, where copyrighted films land),
+empty entries, films dated 1978 or later, and items tagged exploitation or nudity; archive.org's
+collections are still not perfectly curated. An audiobook or radio series opens as a playlist of its
+chapters or episodes (`https://archive.org/download/<item>`); a chapter's page offers "All N parts"
+and the next chapter. Books and collections say so instead of playing.
+
+**Save to Home Media**: on a YouTube or Internet Archive video's page, tap the title → *Save to
+Home* (beside Share; shown when signed in to Home Media), or Share → *Save to Home Media* (NewPipe's
+share button in the player and on the video page, or any other app's share), or long-press the video
+in a list → *Save to Home Media*; then Video, Song or Audiobook. Torrents too: tap a magnet link in
+the browser (NewPipe Sync handles `magnet:` links), or share one or a link to a `.torrent` file, then
+Video, Music, Audiobook, Ebook or Just the files. The request goes into your Jellyfin preferences
 (`npsync-inbox`, client `newpipe-sync`), so it works wherever the phone reaches the server; one made
 while it can't is kept on the phone and sent later. The laptop (`~/HomeMedia/youtube_inbox.py`, user
-service `home-media-inbox`) downloads it with NewPipe Desktop's engine run headless, adds title,
-description and picture, and files it: videos in the Jellyfin library "Saved Videos" (category
-*Saved videos*), songs in Music, album "Saved from YouTube". Settings → Home media shows the last few
-and how they did.
+service `home-media-inbox`) fetches it (YouTube: NewPipe Desktop's engine run headless; archive.org:
+straight from archive.org; torrents: aria2), adds title, description and picture where it has them,
+and files it: videos in the Jellyfin library "Saved Videos" (category *Saved videos*), songs in
+Music, audiobooks in Audiobookshelf, ebooks in Audiobookshelf's Ebooks. Settings → Home media →
+Recently saved shows the last few, with a torrent's progress.
 
 Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
 with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS
@@ -155,6 +170,7 @@ there but won't play.
 | `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
+| `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in and Smart Play |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |

@@ -57,8 +57,12 @@ public final class HomeMedia {
                 addresses.add(a.trim());
             }
         }
-        HomeMediaConfig.configure(server(app), addresses, p.getString(K_TOKEN, ""),
-                p.getString(K_USER_ID, ""), deviceId(p), Build.MODEL, "sync");
+        // links in history and playlists keep the built-in address even if you change yours
+        final String canonical = app.getString(
+                org.schabi.newpipe.R.string.home_media_default_server);
+        HomeMediaConfig.configure(canonical.isEmpty() ? server(app) : canonical, addresses,
+                p.getString(K_TOKEN, ""), p.getString(K_USER_ID, ""), deviceId(p), Build.MODEL,
+                "sync");
         HomeMediaConfig.setServerId(p.getString(K_SERVER_ID,
                 app.getString(org.schabi.newpipe.R.string.home_media_default_server_id)));
         final String kiosks = p.getString(K_KIOSKS, "");

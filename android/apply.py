@@ -293,28 +293,12 @@ def add_home_media_to_app(np, edit, p):
          "                && info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia\n"
          "                .getServiceId()) {\n")
     load = java + "player/helper/LoadController.java"
-    edit(load,
-         "        if (!preloadingEnabled) {\n            return false;\n        }\n"
-         "        return super.shouldContinueLoading(",
-         "        if (!preloadingEnabled) {\n            return false;\n        }\n"
-         "        // NewPipe Sync: Smart Play lets the player read only what it has downloaded\n"
-         "        if (!org.schabi.newpipe.homemedia.SmartPlay.mayContinueLoading(playbackPositionUs)) {\n"
-         "            return false;\n        }\n"
-         "        return super.shouldContinueLoading(")
-    edit(load,
-         "    public void disablePreloadingOfCurrentTrack() {\n",
-         "    @Override\n"
-         "    public boolean shouldStartPlayback(final com.google.android.exoplayer2.Timeline timeline,\n"
-         "            final com.google.android.exoplayer2.source.MediaPeriodId mediaPeriodId,\n"
-         "            final long bufferedDurationUs, final float playbackSpeed,\n"
-         "            final boolean rebuffering, final long targetLiveOffsetUs) {\n"
-         "        // NewPipe Sync: Smart Play starts a video only when it can play to the end\n"
-         "        return org.schabi.newpipe.homemedia.SmartPlay.mayStartPlayback(\n"
-         "                timeline, mediaPeriodId, rebuffering)\n"
-         "                && super.shouldStartPlayback(timeline, mediaPeriodId, bufferedDurationUs,\n"
-         "                playbackSpeed, rebuffering, targetLiveOffsetUs);\n"
-         "    }\n\n"
-         "    public void disablePreloadingOfCurrentTrack() {\n")
+    # Smart Play pauses the player while the download gets far enough ahead
+    edit(java + "player/Player.java",
+         "        simpleExoPlayer.addListener(this);\n",
+         "        simpleExoPlayer.addListener(this);\n"
+         "        // NewPipe Sync: Smart Play for Home Media\n"
+         "        org.schabi.newpipe.homemedia.SmartPlay.attach(simpleExoPlayer);\n")
     edit(load,
          "    public void onStopped() {\n        preloadingEnabled = true;\n",
          "    public void onStopped() {\n        preloadingEnabled = true;\n"

@@ -13,9 +13,7 @@ import androidx.annotation.Nullable;
 
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.MediaItem;
-import com.google.android.exoplayer2.Timeline;
 import com.google.android.exoplayer2.database.StandaloneDatabaseProvider;
-import com.google.android.exoplayer2.source.MediaPeriodId;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
@@ -58,9 +56,11 @@ import java.util.Map;
  * ahead of playback, and when r &gt; 1 wait until the rest of the download will finish before
  * playback reaches the end.</p>
  *
- * <p>Wired into NewPipe in three places (android/apply.py): {@code PlaybackResolver} builds Home
- * Media sources here; {@code LoadController} asks {@link #mayStartPlayback} and
- * {@link #mayContinueLoading}, and stops the download when the player stops.</p>
+ * <p>Wired into NewPipe in four places (android/apply.py): {@code PlaybackResolver} builds Home
+ * Media sources here; {@code VideoPlaybackResolver} asks {@link #pickQuality}; {@code Player}
+ * hands over its ExoPlayer ({@link #attach}: Smart Play pauses it while the download gets far
+ * enough ahead, and presses play when it is safe); {@code LoadController} stops the download
+ * when the player stops.</p>
  */
 public final class SmartPlay {
     private static final String TAG = "SmartPlay";
@@ -244,35 +244,115 @@ public final class SmartPlay {
     }
 
     /*//////////////////////////////////////////////////////////////////////////
-    // The gate (LoadController)
+    // The gate: pause while the download gets far enough ahead (like the web app)
     //////////////////////////////////////////////////////////////////////////*/
+    //
+    // ExoPlayer can't simply be held in "buffering": it starts anyway once its own (memory)
+    // buffer is full, and fails ("stuck buffering") if told not to load with nothing buffered.
+    // So Smart Play pauses the player instead, says how long it waits, and presses play itself
+    // when it is safe. If you press play during the wait, it lets you.
 
-    /** May the player start (or carry on after running dry)? */
-    public static boolean mayStartPlayback(@Nullable final Timeline timeline,
-                                           @Nullable final MediaPeriodId period,
-                                           final boolean rebuffering) {
-        final Prefetch p = active;
-        if (p == null || !HomeMedia.smartPlayOn(appContext)) {
-            return true;
+    @Nullable
+    private static Handler mainHandler;   // made on first use (keeps the planner testable off Android)
+
+    private static synchronized Handler main() {
+        if (mainHandler == null) {
+            mainHandler = new Handler(Looper.getMainLooper());
         }
-        if (timeline != null && period != null && !p.isFor(itemOf(timeline, period))) {
-            return true;    // something else is starting (the next video in the queue)
+        return mainHandler;
+    }
+    private static java.lang.ref.WeakReference<com.google.android.exoplayer2.ExoPlayer> player =
+            new java.lang.ref.WeakReference<>(null);
+    private static boolean autoPaused;          // main thread only
+    private static boolean pausedForStall;
+    private static boolean resuming;
+    @Nullable
+    private static String userPlaysAnyway;      // the item you pressed play on during a wait
+
+    private static final Runnable TICK = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                tick();
+            } catch (final RuntimeException e) {
+                Log.w(TAG, "tick", e);
+            }
+            main().postDelayed(this, 1000);
         }
-        final Plan plan = p.plan();
-        if (!plan.ok && plan.waitSec >= 3 && !Double.isInfinite(plan.waitSec)) {
-            toast(plan.waitSec, rebuffering);
-        }
-        return plan.ok;
+    };
+
+    /** From NewPipe's Player, right after it makes its ExoPlayer (main thread). */
+    public static void attach(@NonNull final com.google.android.exoplayer2.ExoPlayer exoPlayer) {
+        player = new java.lang.ref.WeakReference<>(exoPlayer);
+        autoPaused = false;
+        exoPlayer.addListener(new com.google.android.exoplayer2.Player.Listener() {
+            @Override
+            public void onPlayWhenReadyChanged(final boolean playWhenReady, final int reason) {
+                if (playWhenReady && autoPaused && !resuming) {
+                    autoPaused = false;             // you pressed play: play now
+                    final Prefetch p = active;
+                    userPlaysAnyway = p == null ? null : p.uri;
+                }
+            }
+        });
+        main().removeCallbacks(TICK);
+        main().post(TICK);
     }
 
-    /** May the player read further? Never past what is downloaded (it would download twice). */
-    public static boolean mayContinueLoading(final long playbackPositionUs) {
+    private static void tick() {
+        final com.google.android.exoplayer2.ExoPlayer exo = player.get();
         final Prefetch p = active;
-        if (p == null || !HomeMedia.smartPlayOn(appContext)) {
-            return true;
+        if (exo == null) {
+            main().removeCallbacks(TICK);
+            return;
         }
-        p.positionUs = playbackPositionUs;
-        return p.readerMayGoOn();
+        if (p == null || !HomeMedia.smartPlayOn(appContext)
+                || !p.isFor(currentItem(exo)) || p.uri.equals(userPlaysAnyway)) {
+            if (autoPaused && p == null) {
+                resume(exo);                        // nothing to wait for any more
+            }
+            return;
+        }
+        p.positionUs = Math.max(0, exo.getCurrentPosition()) * 1000;
+        final Plan plan = p.plan();
+        if (autoPaused) {
+            if (plan.ok) {
+                resume(exo);
+            } else {
+                toast(plan.waitSec, pausedForStall);
+            }
+        } else if (exo.getPlayWhenReady() && !plan.ok) {
+            final boolean starting = exo.getPlaybackState()
+                    != com.google.android.exoplayer2.Player.STATE_READY || !p.started;
+            // Starting: wait until it can play to the end. Playing: pause early, once, when the
+            // download is falling behind (rather than stutter later); a few seconds is noise.
+            if (starting || plan.waitSec >= 10) {
+                pausedForStall = p.started;
+                autoPaused = true;
+                exo.setPlayWhenReady(false);
+                toast(plan.waitSec, pausedForStall);
+            }
+        }
+        if (exo.isPlaying()) {
+            p.started = true;
+        }
+    }
+
+    private static void resume(final com.google.android.exoplayer2.ExoPlayer exo) {
+        autoPaused = false;
+        resuming = true;
+        try {
+            exo.setPlayWhenReady(true);
+        } finally {
+            resuming = false;
+        }
+    }
+
+    @Nullable
+    private static String currentItem(final com.google.android.exoplayer2.ExoPlayer exo) {
+        final MediaItem item = exo.getCurrentMediaItem();
+        final MediaItem.LocalConfiguration local = item == null ? null : item.localConfiguration;
+        return local == null ? null : local.uri.toString();
     }
 
     /** The player stopped or was released: stop downloading. */
@@ -284,31 +364,19 @@ public final class SmartPlay {
         }
     }
 
-    @Nullable
-    private static String itemOf(final Timeline timeline, final MediaPeriodId period) {
-        try {
-            final Timeline.Period pd = timeline.getPeriodByUid(period.periodUid,
-                    new Timeline.Period());
-            final Timeline.Window w = timeline.getWindow(pd.windowIndex, new Timeline.Window());
-            final MediaItem.LocalConfiguration local = w.mediaItem.localConfiguration;
-            return local == null ? null : local.uri.toString();
-        } catch (final RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static void toast(final double waitSec, final boolean rebuffering) {
+    private static void toast(final double waitSec, final boolean slowedDown) {
         final long now = System.currentTimeMillis();
-        if (now - lastToastAt < 60_000 || appContext == null) {
-            return;
+        if (Double.isInfinite(waitSec) || waitSec < 3 || now - lastToastAt < 60_000
+                || appContext == null) {
+            return;     // nothing measured yet, or said a minute ago
         }
         lastToastAt = now;
-        final String text = (rebuffering ? "The connection slowed down. Waiting "
+        final String text = (slowedDown ? "The connection slowed down. Smart Play is waiting "
                 : "Smart Play: starting in ") + wait(waitSec)
-                + (rebuffering ? " so the rest plays without pausing."
-                : " so it plays to the end without pausing. A lower quality starts sooner.");
-        new Handler(Looper.getMainLooper()).post(() ->
-                Toast.makeText(appContext, text, Toast.LENGTH_LONG).show());
+                + (slowedDown ? " so the rest plays without pausing."
+                : " so it plays to the end without pausing. A lower quality starts sooner, "
+                + "or press play to start now.");
+        main().post(() -> Toast.makeText(appContext, text, Toast.LENGTH_LONG).show());
     }
 
     static String wait(final double sec) {
@@ -402,13 +470,18 @@ public final class SmartPlay {
                 prefetch.playerOpened(dataSpec);
             }
             readOffset = dataSpec.position;
+            if (prefetch != null) {
+                prefetch.awaitStart(dataSpec);      // read what's downloaded, not the network
+            }
             return inner.open(dataSpec);
         }
 
         @Override
         public int read(@NonNull final byte[] buffer, final int offset, final int length)
                 throws IOException {
-            final int n = inner.read(buffer, offset, length);
+            final int allowed = prefetch != null && !hls
+                    ? prefetch.awaitBytes(readOffset, length) : length;
+            final int n = inner.read(buffer, offset, allowed);
             if (n > 0) {
                 readOffset += n;
                 if (prefetch != null && !hls) {
@@ -462,6 +535,8 @@ public final class SmartPlay {
         private volatile int readerSegment;
 
         volatile long positionUs;
+        volatile boolean started;                  // has played (so a pause is for a stall)
+        private volatile long progressAt = System.currentTimeMillis();
         private volatile long wantFrom;            // byte or segment to download from
         private volatile boolean wantMoved;
         private volatile double speedBps;          // measured, smoothed
@@ -541,21 +616,55 @@ public final class SmartPlay {
             }
         }
 
-        boolean readerMayGoOn() {
-            if (done || failed || cancelled) {
-                return true;
+        /** Give up waiting (and read from the network) when the download is stuck or over. */
+        private boolean waiting(final long since) {
+            return !(done || failed || cancelled
+                    || System.currentTimeMillis() - Math.max(since, progressAt) > 45_000);
+        }
+
+        private static void pause100ms() throws InterruptedIOException {
+            try {
+                Thread.sleep(100);
+            } catch (final InterruptedException e) {
+                throw new InterruptedIOException("cancelled");
             }
-            if (hls) {
+        }
+
+        /** Before the player opens part of the video: wait until that part is downloaded. */
+        void awaitStart(final DataSpec spec) throws InterruptedIOException {
+            final long since = System.currentTimeMillis();
+            if (!hls) {
+                awaitBytes(spec.position, 1);
+                return;
+            }
+            while (waiting(since)) {
                 final List<String> segs = segments;
-                if (segs == null) {
-                    return false;
+                if (segs != null) {
+                    final int i = segs.indexOf(spec.uri.toString());
+                    if (i < 0 || segmentCached(i)) {
+                        return;     // a playlist, or a downloaded segment
+                    }
                 }
-                final int next = Math.min(readerSegment + 1, segs.size() - 1);
-                return segmentCached(next) && segmentCached(Math.min(next + 1, segs.size() - 1));
+                pause100ms();
             }
-            final long cached = cache().getCachedLength(cacheKey, readerAt, Long.MAX_VALUE);
-            return cached >= READ_MARGIN_BYTES
-                    || contentLength > 0 && readerAt + Math.max(cached, 0) >= contentLength;
+        }
+
+        /** How many of {@code length} bytes at {@code position} may be read now (waits for 1). */
+        int awaitBytes(final long position, final int length) throws InterruptedIOException {
+            final long since = System.currentTimeMillis();
+            while (true) {
+                if (contentLength > 0 && position >= contentLength) {
+                    return length;
+                }
+                final long cached = cache().getCachedLength(cacheKey, position, length);
+                if (cached > 0) {
+                    return (int) Math.min(length, cached);
+                }
+                if (!waiting(since)) {
+                    return length;
+                }
+                pause100ms();
+            }
         }
 
         Plan plan() {
@@ -624,6 +733,7 @@ public final class SmartPlay {
             }
             final double bps = bytes * 8.0 / (nanos / 1e9);
             speedBps = speedBps <= 0 ? bps : speedBps * 0.7 + bps * 0.3;
+            progressAt = System.currentTimeMillis();
             rememberSpeed(speedBps);
         }
 

@@ -293,6 +293,39 @@ def add_home_media_to_app(np, edit, p):
          "        if (info.getDislikeCount() == -1 && info.getLikeCount() == -1\n"
          "                && info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia\n"
          "                .getServiceId()) {\n")
+    # Save to Home Media: Share → "Save to Home Media" (any app's share, NewPipe's player too) …
+    edit("app/src/main/AndroidManifest.xml",
+         "    </application>",
+         "        <!-- NewPipe Sync: Share a YouTube video to \"Save to Home Media\" -->\n"
+         "        <activity\n"
+         '            android:name=".homemedia.SaveToHomeActivity"\n'
+         '            android:excludeFromRecents="true"\n'
+         '            android:exported="true"\n'
+         '            android:label="@string/save_to_home_media"\n'
+         '            android:taskAffinity=""\n'
+         '            android:theme="@style/RouterActivityThemeDark">\n'
+         "            <intent-filter>\n"
+         '                <action android:name="android.intent.action.SEND" />\n'
+         '                <category android:name="android.intent.category.DEFAULT" />\n'
+         '                <data android:mimeType="text/plain" />\n'
+         "            </intent-filter>\n"
+         "        </activity>\n"
+         "    </application>")
+    # … and in the long-press menu of a YouTube video
+    edit(java + "info_list/dialog/StreamDialogDefaultEntry.java",
+         "    DOWNLOAD(R.string.download, (fragment, item) ->\n",
+         "    SAVE_TO_HOME_MEDIA(R.string.save_to_home_media, (fragment, item) ->\n"
+         "            org.schabi.newpipe.homemedia.SaveToHome.ask(fragment.requireActivity(),\n"
+         "                    item.getUrl(), item.getName(), null)\n"
+         "    ),\n\n"
+         "    DOWNLOAD(R.string.download, (fragment, item) ->\n")
+    edit(java + "info_list/dialog/InfoItemDialog.java",
+         "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n",
+         "            if (infoItem.getServiceId() == org.schabi.newpipe.extractor.ServiceList.YouTube\n"
+         "                    .getServiceId() && org.schabi.newpipe.homemedia.SaveToHome.available()) {\n"
+         "                addEntry(StreamDialogDefaultEntry.SAVE_TO_HOME_MEDIA);   // NewPipe Sync\n"
+         "            }\n"
+         "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n")
     load = java + "player/helper/LoadController.java"
     # Smart Play pauses the player while the download gets far enough ahead
     edit(java + "player/Player.java",

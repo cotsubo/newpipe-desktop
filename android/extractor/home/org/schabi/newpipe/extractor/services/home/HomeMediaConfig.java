@@ -41,12 +41,15 @@ import javax.annotation.Nonnull;
 public final class HomeMediaConfig {
     public static final String KIOSK_MOVIES = "Movies";
     public static final String KIOSK_CONTINUE = "Continue watching";
+    public static final String KIOSK_SAVED = "Saved videos";
+    /** The Jellyfin library that videos saved from YouTube go to (~/HomeMedia/youtube_inbox.py). */
+    public static final String SAVED_LIBRARY = "Saved Videos";
     public static final String KIOSK_COURSES = "Courses";
     public static final String KIOSK_SHOWS = "Shows";
     public static final String KIOSK_MUSIC = "Music";
     public static final String KIOSK_RECENT = "Recently added";
-    public static final List<String> ALL_KIOSKS = List.of(
-            KIOSK_MOVIES, KIOSK_CONTINUE, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_RECENT);
+    public static final List<String> ALL_KIOSKS = List.of(KIOSK_MOVIES, KIOSK_CONTINUE,
+            KIOSK_SAVED, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_RECENT);
 
     static final String CLIENT = "NewPipe Sync";
     private static final long ADDRESS_CACHE_MS = 120_000;
@@ -158,6 +161,9 @@ public final class HomeMediaConfig {
         }
         if (!found.isEmpty()) {
             found.add(1, KIOSK_CONTINUE);     // where you stopped, on any device
+            if (HomeKioskExtractor.savedLibraryId() != null) {
+                found.add(2, KIOSK_SAVED);    // saved from YouTube, even before the first one
+            }
             found.add(KIOSK_RECENT);
         }
         return found;
@@ -407,6 +413,67 @@ public final class HomeMediaConfig {
         }
         NewPipe.getDownloader().postWithContentTypeJson(address() + path, headers(token),
                 json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Save to Home Media: requests for the laptop (~/HomeMedia/youtube_inbox.py), kept in the
+    // person's Jellyfin preferences, so they get there wherever the phone reaches the server
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static final String INBOX = "/DisplayPreferences/npsync-inbox";
+    private static final String INBOX_STATUS = "/DisplayPreferences/npsync-inbox-status";
+
+    /** Ask the laptop to save a YouTube video, as a video or a song ("video" / "song"). */
+    public static void requestSave(final String id, final String url, final String kind,
+                                   final String title, final long atSeconds)
+            throws IOException, ExtractionException {
+        final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
+        final JsonObject prefs = getJson(path);
+        JsonObject custom = prefs.getObject("CustomPrefs");
+        if (custom == null) {
+            custom = new JsonObject();
+            prefs.put("CustomPrefs", custom);
+        }
+        JsonArray list;
+        try {
+            list = JsonParser.array().from(custom.getString("requests", "[]"));
+        } catch (final JsonParserException e) {
+            list = new JsonArray();
+        }
+        for (final Object o : list) {
+            if (id.equals(((JsonObject) o).getString("id"))) {
+                return;                      // already there (sent before, answer lost)
+            }
+        }
+        final JsonObject req = new JsonObject();
+        req.put("id", id);
+        req.put("url", url);
+        req.put("kind", kind);
+        req.put("title", title);
+        req.put("at", atSeconds);
+        list.add(req);
+        while (list.size() > 50) {
+            list.remove(0);
+        }
+        custom.put("requests", JsonWriter.string(list));
+        final Response r = NewPipe.getDownloader().postWithContentTypeJson(address() + path,
+                headers(token), JsonWriter.string(prefs).getBytes(StandardCharsets.UTF_8));
+        if (r.responseCode() >= 400) {
+            throw new ExtractionException("The server answered " + r.responseCode());
+        }
+    }
+
+    /** How the requests are doing: {id: {state, title, kind, message, at}}. Network. */
+    public static JsonObject saveStatus() throws IOException, ExtractionException {
+        final JsonObject prefs = getJson(INBOX_STATUS + "?userId=" + userId
+                + "&client=newpipe-sync");
+        final JsonObject custom = prefs.getObject("CustomPrefs");
+        try {
+            return custom == null ? new JsonObject()
+                    : JsonParser.object().from(custom.getString("status", "{}"));
+        } catch (final JsonParserException e) {
+            return new JsonObject();
+        }
     }
 
     /** Where you stopped this item last (seconds, any device), or 0. Network. */

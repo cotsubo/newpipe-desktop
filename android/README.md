@@ -78,6 +78,7 @@ the NewPipe way:
 | Courses | each home-video library (or folder in one) is a course: a playlist of its lessons in order |
 | Shows | each show is a playlist of its episodes (season, episode) |
 | Music | albums, as playlists (artist, year) |
+| Saved videos | YouTube videos you saved (newest first), see below |
 | Recently added | newest first |
 
 Only categories with something in them are shown. NewPipe Sync tells the server where you are
@@ -87,6 +88,16 @@ that you stopped part-way on another device jumps to that point (NewPipe's own r
 when it has one). Search finds movies, lessons, shows, albums,
 songs and course names. Background and popup play, the play queue, history and resume work as
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
+
+**Save to Home Media**: on any YouTube video, Share → *Save to Home Media* (NewPipe's share button
+in the player and on the video page, or any other app's share), or long-press the video → *Save to
+Home Media*; then Video or Song. The request goes into your Jellyfin preferences
+(`npsync-inbox`, client `newpipe-sync`), so it works wherever the phone reaches the server; one made
+while it can't is kept on the phone and sent later. The laptop (`~/HomeMedia/youtube_inbox.py`, user
+service `home-media-inbox`) downloads it with NewPipe Desktop's engine run headless, adds title,
+description and picture, and files it: videos in the Jellyfin library "Saved Videos" (category
+*Saved videos*), songs in Music, album "Saved from YouTube". Settings → Home media shows the last few
+and how they did.
 
 Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
 with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS

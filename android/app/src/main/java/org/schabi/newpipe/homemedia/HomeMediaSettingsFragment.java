@@ -30,6 +30,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
     private Preference password;
     private Preference signOut;
     private Preference saved;
+    private Preference saves;
 
     @Override
     public void onCreatePreferences(@Nullable final Bundle savedInstanceState,
@@ -84,6 +85,17 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
             return true;
         });
 
+        final PreferenceCategory youtube = category(screen, "Save from YouTube");
+        add(youtube, "How to save a video or song",
+                "On any YouTube video: Share → Save to Home Media, or long-press it → Save to "
+                        + "Home Media. Choose Video (Home Media → Saved videos) or Song (Music). "
+                        + "Your laptop downloads it; it shows up in a few minutes.");
+        saves = add(youtube, "Recently saved", "Tap to look again.");
+        saves.setOnPreferenceClickListener(p -> {
+            refreshSaves();
+            return true;
+        });
+
         final PreferenceCategory server = category(screen, "Server");
         final Preference addresses = add(server, "Server addresses", null);
         addresses.setOnPreferenceClickListener(p -> {
@@ -127,11 +139,52 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         quickConnect.setVisible(!in);
         password.setVisible(!in);
         signOut.setVisible(in);
+        if (in) {
+            refreshSaves();
+        }
+        saves.setVisible(in);
         new Thread(() -> {
             final long bytes = SmartPlay.cachedBytes();
             ui(() -> saved.setSummary(String.format(Locale.ROOT, "%.0f MB on this phone. "
                     + "Tap to delete it.", bytes / 1e6)));
         }, "home-media-size").start();
+    }
+
+    /** The last few videos and songs saved from YouTube, and how they are doing. */
+    private void refreshSaves() {
+        final Context app = requireContext().getApplicationContext();
+        new Thread(() -> {
+            final int waiting = SaveToHome.flush(app);
+            String text;
+            try {
+                final com.grack.nanojson.JsonObject status = HomeMediaConfig.saveStatus();
+                final java.util.List<com.grack.nanojson.JsonObject> list = new java.util.ArrayList<>();
+                for (final Object o : status.values()) {
+                    if (o instanceof com.grack.nanojson.JsonObject) {
+                        list.add((com.grack.nanojson.JsonObject) o);
+                    }
+                }
+                list.sort((a, b) -> Double.compare(b.getDouble("at", 0), a.getDouble("at", 0)));
+                final StringBuilder sb = new StringBuilder();
+                for (final com.grack.nanojson.JsonObject s : list.subList(0, Math.min(5, list.size()))) {
+                    final String state = s.getString("state", "");
+                    sb.append("done".equals(state) ? "✓ " : "failed".equals(state) ? "✗ " : "… ")
+                            .append(s.getString("title", "?"));
+                    final String msg = s.getString("message", "");
+                    sb.append(" — ").append("downloading".equals(state) ? "downloading…"
+                            : msg.isEmpty() ? state : msg).append('\n');
+                }
+                text = sb.length() == 0 ? "Nothing saved yet." : sb.toString().trim();
+            } catch (final Exception e) {
+                text = "Can't reach your home media server right now.";
+            }
+            if (waiting > 0) {
+                text += "\n" + waiting + (waiting == 1 ? " request waits" : " requests wait")
+                        + " to be sent (when the server can be reached).";
+            }
+            final String summary = text;
+            ui(() -> saves.setSummary(summary));
+        }, "home-media-saves").start();
     }
 
     /*//////////////////////////////////////////////////////////////////////////

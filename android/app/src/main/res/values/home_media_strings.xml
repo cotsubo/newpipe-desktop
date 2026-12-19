@@ -2,4 +2,5 @@
 <resources>
     <!-- NewPipe Sync: Home Media's own explanation (sign in, turn on Tailscale, …), shown as it is -->
     <string name="home_media_message" translatable="false">%1$s</string>
+    <string name="save_to_home_media" translatable="false">Save to Home Media</string>
 </resources>

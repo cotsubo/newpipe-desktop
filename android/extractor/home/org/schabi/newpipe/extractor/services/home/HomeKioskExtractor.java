@@ -85,7 +85,8 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
                 + url.substring(m.end()));
     }
 
-    static String query(final String kioskId, final int start) throws ExtractionException {
+    static String query(final String kioskId, final int start)
+            throws IOException, ExtractionException {
         final String common = "/Items?userId=" + HomeMediaConfig.userId() + "&Recursive=true&"
                 + HomeItems.FIELDS + "&Limit=" + PAGE_SIZE + "&StartIndex=" + start;
         switch (kioskId) {
@@ -96,6 +97,16 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
             case HomeMediaConfig.KIOSK_MUSIC:
                 return common + "&IncludeItemTypes=MusicAlbum"
                         + "&SortBy=AlbumArtist,ProductionYear,SortName&SortOrder=Ascending";
+            case HomeMediaConfig.KIOSK_SAVED: {
+                final String lib = savedLibraryId();
+                if (lib == null) {
+                    throw new ExtractionException("Nothing has been saved from YouTube yet");
+                }
+                return "/Items?userId=" + HomeMediaConfig.userId() + "&ParentId=" + lib
+                        + "&Recursive=true&IncludeItemTypes=Video,Movie&" + HomeItems.FIELDS
+                        + "&SortBy=DateCreated,SortName&SortOrder=Descending&Limit=" + PAGE_SIZE
+                        + "&StartIndex=" + start;
+            }
             case HomeMediaConfig.KIOSK_CONTINUE:
                 return "/UserItems/Resume?userId=" + HomeMediaConfig.userId() + "&"
                         + HomeItems.FIELDS + "&Limit=" + PAGE_SIZE + "&StartIndex=" + start
@@ -119,8 +130,9 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
                 HomeMediaConfig.getJson("/UserViews?userId=" + uid));
         for (final Object o : views) {
             final JsonObject view = (JsonObject) o;
-            if (!"homevideos".equals(view.getString("CollectionType", ""))) {
-                continue;
+            if (!"homevideos".equals(view.getString("CollectionType", ""))
+                    || HomeMediaConfig.SAVED_LIBRARY.equals(view.getString("Name"))) {
+                continue;                // saved YouTube videos have a category of their own
             }
             final String id = view.getString("Id", "");
             HomeMediaConfig.rememberParentName(id, view.getString("Name", ""));
@@ -164,6 +176,18 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
             }
         }
         return courses;
+    }
+
+    /** The "Saved Videos" library's id, or null when there is none. */
+    static String savedLibraryId() throws IOException, ExtractionException {
+        for (final Object o : HomeMediaConfig.items(HomeMediaConfig.getJson("/UserViews?userId="
+                + HomeMediaConfig.userId()))) {
+            final JsonObject v = (JsonObject) o;
+            if (HomeMediaConfig.SAVED_LIBRARY.equals(v.getString("Name"))) {
+                return v.getString("Id");
+            }
+        }
+        return null;
     }
 
     /** A library has no picture of its own: show its first lesson's. */

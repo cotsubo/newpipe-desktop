@@ -46,6 +46,9 @@ public final class HomeMedia {
         apply(app);
         if (HomeMediaConfig.isSignedIn()) {
             refreshInBackground(app);
+            if (SaveToHome.waiting(app) > 0) {          // saves asked for while out of reach
+                new Thread(() -> SaveToHome.flush(app), "save-to-home-flush").start();
+            }
         }
     }
 

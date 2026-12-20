@@ -19,7 +19,7 @@ import java.util.Locale;
 
 import javax.annotation.Nonnull;
 
-/** Searches movies, shows, lessons, albums and songs on the home media server. */
+/** Searches movies, shows, lessons, albums, playlists and songs on the home media server. */
 public class HomeSearchExtractor extends SearchExtractor {
 
     public HomeSearchExtractor(final StreamingService service,
@@ -69,7 +69,8 @@ public class HomeSearchExtractor extends SearchExtractor {
                 types = "Audio,AudioBook";
                 break;
             default:
-                types = "Movie,Series,BoxSet,Episode,Video,MusicVideo,MusicAlbum,Audio,AudioBook";
+                types = "Movie,Series,BoxSet,Episode,Video,MusicVideo,MusicAlbum,Playlist,Audio,"
+                        + "AudioBook";
         }
         final String url = "/Items?userId=" + HomeMediaConfig.userId() + "&Recursive=true"
                 + "&SearchTerm=" + Utils.encodeUrlUtf8(getSearchString())

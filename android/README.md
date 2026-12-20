@@ -78,6 +78,7 @@ the NewPipe way:
 | Courses | each home-video library (or folder in one) is a course: a playlist of its lessons in order |
 | Shows | each show is a playlist of its episodes (season, episode) |
 | Music | albums, as playlists (artist, year) |
+| Playlists | the server's playlists (A–Z), such as YouTube playlists saved whole, in their own order |
 | Saved videos | YouTube videos you saved (newest first), see below |
 | Recently added | newest first |
 
@@ -85,7 +86,7 @@ Only categories with something in them are shown. NewPipe Sync tells the server 
 (start, every 15 s, stop), so the TV's Jellyfin app and "Continue watching" pick up where you
 stopped, and the server stops converting as soon as you stop. Starting a video from the beginning
 that you stopped part-way on another device jumps to that point (NewPipe's own resume point wins
-when it has one). Search finds movies, lessons, shows, albums,
+when it has one). Search finds movies, lessons, shows, albums, playlists,
 songs and course names. Background and popup play, the play queue, history and resume work as
 for any video. "Next" is the next lesson (or episode, or song). Download saves the original file.
 
@@ -114,6 +115,19 @@ straight from archive.org; torrents: aria2), adds title, description and picture
 and files it: videos in the Jellyfin library "Saved Videos" (category *Saved videos*), songs in
 Music, audiobooks in Audiobookshelf, ebooks in Audiobookshelf's Ebooks. Settings → Home media →
 Recently saved shows the last few, with a torrent's progress.
+
+**Whole YouTube playlists**: on a YouTube playlist's page, *Save to Home Media* (under Play all;
+shown when signed in), or long-press a playlist in a list (search, a channel's playlists, or a
+bookmarked one in Library) → *Save to Home Media*, or Share a `youtube.com/playlist?list=` link;
+then Songs (Music) or Videos (Saved videos). Mixes aren't offered (they never end). One request
+for the whole playlist, today's plus `"playlist": true`, with the canonical link
+`https://www.youtube.com/playlist?list=<id>` and the playlist's name (looked up when a share
+doesn't carry it). The laptop downloads every video in YouTube's order into a folder of its own
+(`Music/<name>/` or `Saved Videos/<name>/`, files numbered in order) and makes a Jellyfin
+playlist of the same name and order for the person who asked; saving it again, or after it grew
+on YouTube, adds only the new videos. It shows up in Home Media → **Playlists**
+(`/Items?IncludeItemTypes=Playlist&Recursive=true`), which plays it in that order
+(`/Playlists/<id>/Items`).
 
 Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
 with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS

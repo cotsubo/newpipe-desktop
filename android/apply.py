@@ -301,6 +301,7 @@ def add_home_media_to_app(np, edit, p):
          '            "Courses" -> R.drawable.ic_school\n'
          '            "Shows" -> R.drawable.ic_tv\n'
          '            "Music" -> R.drawable.ic_music_note\n'
+         '            "Playlists" -> R.drawable.ic_playlist_play\n'
          '            "Feature films", "Silent films" -> R.drawable.ic_movie\n'
          '            "Audiobooks" -> R.drawable.ic_menu_book\n'
          '            "Old-time radio" -> R.drawable.ic_radio\n'
@@ -440,6 +441,106 @@ def add_home_media_to_app(np, edit, p):
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n",
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n"
          "            binding.detailControlsSaveToHome.setBackgroundColor(transparent);\n")
+    # … and a whole YouTube playlist: "Save to Home Media" on its page, under Play all …
+    edit("app/src/main/res/layout/playlist_header.xml",
+         '    <LinearLayout\n'
+         '        android:layout_width="match_parent"\n'
+         '        android:layout_height="wrap_content"\n'
+         '        android:layout_below="@id/playlist_description_read_more">\n'
+         '\n'
+         '        <include\n'
+         '            android:id="@+id/playlist_control"\n'
+         '            layout="@layout/playlist_control" />\n'
+         '    </LinearLayout>\n',
+         '    <LinearLayout\n'
+         '        android:layout_width="match_parent"\n'
+         '        android:layout_height="wrap_content"\n'
+         '        android:layout_below="@id/playlist_description_read_more"\n'
+         '        android:orientation="vertical">\n'
+         '\n'
+         '        <include\n'
+         '            android:id="@+id/playlist_control"\n'
+         '            layout="@layout/playlist_control" />\n'
+         '\n'
+         '        <!-- NewPipe Sync: save the whole playlist to Home Media (YouTube, signed in) -->\n'
+         '        <LinearLayout\n'
+         '            android:id="@+id/playlist_save_to_home"\n'
+         '            android:layout_width="match_parent"\n'
+         '            android:layout_height="@dimen/playlist_ctrl_height"\n'
+         '            android:background="?attr/selectableItemBackground"\n'
+         '            android:clickable="true"\n'
+         '            android:focusable="true"\n'
+         '            android:gravity="center"\n'
+         '            android:visibility="gone">\n'
+         '\n'
+         '            <org.schabi.newpipe.views.NewPipeTextView\n'
+         '                android:layout_width="wrap_content"\n'
+         '                android:layout_height="wrap_content"\n'
+         '                android:drawableStart="@drawable/ic_home"\n'
+         '                android:drawablePadding="4dp"\n'
+         '                android:gravity="center_vertical"\n'
+         '                android:text="@string/save_to_home_media"\n'
+         '                android:textColor="?attr/colorAccent"\n'
+         '                android:textSize="@dimen/channel_rss_title_size" />\n'
+         '        </LinearLayout>\n'
+         '    </LinearLayout>\n')
+    edit(java + "fragments/list/playlist/PlaylistFragment.java",
+         "        PlayButtonHelper.initPlaylistControlClickListener(activity, playlistControlBinding, this);\n",
+         "        PlayButtonHelper.initPlaylistControlClickListener(activity, playlistControlBinding, this);\n"
+         "        // NewPipe Sync: save the whole playlist to Home Media (a YouTube one, signed in)\n"
+         "        headerBinding.playlistSaveToHome.setVisibility(org.schabi.newpipe.homemedia.SaveToHome\n"
+         "                .playlistOffered(result.getServiceId(), result.getUrl()) ? View.VISIBLE : View.GONE);\n"
+         "        headerBinding.playlistSaveToHome.setOnClickListener(v ->\n"
+         "                org.schabi.newpipe.homemedia.SaveToHome.askPlaylist(requireActivity(),\n"
+         "                        result.getUrl(), result.getName(), null));\n")
+    # … in the long-press menu of a playlist in a list (search results, a channel's playlists),
+    # which NewPipe doesn't have for playlists (a long-press did nothing) …
+    edit(java + "fragments/list/BaseListFragment.java",
+         "        infoListAdapter.setOnPlaylistSelectedListener(selectedItem -> {\n"
+         "            try {\n"
+         "                onItemSelected(selectedItem);\n"
+         "                NavigationHelper.openPlaylistFragment(getFM(), selectedItem.getServiceId(),\n"
+         "                        selectedItem.getUrl(), selectedItem.getName());\n"
+         "            } catch (final Exception e) {\n"
+         "                ErrorUtil.showUiErrorSnackbar(this, \"Opening playlist fragment\", e);\n"
+         "            }\n"
+         "        });\n",
+         "        infoListAdapter.setOnPlaylistSelectedListener(new OnClickGesture<>() {\n"
+         "            @Override\n"
+         "            public void selected(\n"
+         "                    final org.schabi.newpipe.extractor.playlist.PlaylistInfoItem selectedItem) {\n"
+         "                try {\n"
+         "                    onItemSelected(selectedItem);\n"
+         "                    NavigationHelper.openPlaylistFragment(getFM(), selectedItem.getServiceId(),\n"
+         "                            selectedItem.getUrl(), selectedItem.getName());\n"
+         "                } catch (final Exception e) {\n"
+         "                    ErrorUtil.showUiErrorSnackbar(BaseListFragment.this,\n"
+         "                            \"Opening playlist fragment\", e);\n"
+         "                }\n"
+         "            }\n"
+         "\n"
+         "            @Override\n"
+         "            public void held(\n"
+         "                    final org.schabi.newpipe.extractor.playlist.PlaylistInfoItem selectedItem) {\n"
+         "                // NewPipe Sync: Save to Home Media (a YouTube playlist, signed in)\n"
+         "                org.schabi.newpipe.homemedia.SaveToHome.playlistMenu(requireActivity(),\n"
+         "                        selectedItem.getServiceId(), selectedItem.getUrl(),\n"
+         "                        selectedItem.getName(), null, null);\n"
+         "            }\n"
+         "        });\n")
+    # … and in that of a bookmarked YouTube playlist (Library), beside Delete
+    edit(java + "local/bookmark/BookmarkFragment.java",
+         "    private void showRemoteDeleteDialog(final PlaylistRemoteEntity item) {\n"
+         "        showDeleteDialog(item.getOrderingName(), item);\n",
+         "    private void showRemoteDeleteDialog(final PlaylistRemoteEntity item) {\n"
+         "        // NewPipe Sync: Save to Home Media or Delete (a YouTube playlist, signed in)\n"
+         "        if (org.schabi.newpipe.homemedia.SaveToHome.playlistMenu(activity,\n"
+         "                item.getServiceId(), item.getUrl(), item.getOrderingName(),\n"
+         "                getString(R.string.delete),\n"
+         "                () -> showDeleteDialog(item.getOrderingName(), item))) {\n"
+         "            return;\n"
+         "        }\n"
+         "        showDeleteDialog(item.getOrderingName(), item);\n")
     # NewPipe bug (also in TeamNewPipe's dev branch on 2026-12-19): the player keeps calling a
     # video page whose views are gone (left with Back while it played, then background play from
     # a playlist) and the app crashes (NullPointerException, overlayPlayPauseButton). Skip those

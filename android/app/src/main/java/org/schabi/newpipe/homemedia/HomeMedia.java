@@ -137,6 +137,22 @@ public final class HomeMedia {
         SmartPlay.clearCache();
     }
 
+    /**
+     * A whole playlist was just sent to be saved: show the Playlists category from now on, so it
+     * is there when you next switch to Home Media (it fills in as the laptop makes the playlist).
+     * The next refresh takes it away again if the server ends up with no playlist at all.
+     */
+    static void playlistOnItsWay(final Context app) {
+        final List<String> list = new ArrayList<>(HomeMediaConfig.getKiosks());
+        if (list.contains(HomeMediaConfig.KIOSK_PLAYLISTS)) {
+            return;
+        }
+        list.add(HomeMediaConfig.KIOSK_PLAYLISTS);
+        HomeMediaConfig.setKiosks(list);
+        prefs(app).edit().putString(K_KIOSKS, String.join("\n", HomeMediaConfig.getKiosks()))
+                .apply();
+    }
+
     /** Which categories have something in them (shown in the drawer). */
     static void refreshInBackground(final Context app) {
         new Thread(() -> {

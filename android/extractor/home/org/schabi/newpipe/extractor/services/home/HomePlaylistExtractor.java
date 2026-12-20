@@ -21,9 +21,10 @@ import java.util.List;
 import javax.annotation.Nonnull;
 
 /**
- * A course, show, season, collection or album, played as a NewPipe playlist in its natural
- * order: lessons by name (chapter number), episodes by season and number, a collection's
- * movies by release date, an album's songs by disc and track.
+ * A course, show, season, collection, album or playlist, played as a NewPipe playlist in its
+ * natural order: lessons by name (chapter number), episodes by season and number, a collection's
+ * movies by release date, an album's songs by disc and track, a playlist's items as it has them
+ * (a YouTube playlist saved whole keeps YouTube's order).
  */
 public class HomePlaylistExtractor extends PlaylistExtractor {
     private static final int PAGE_SIZE = 100;

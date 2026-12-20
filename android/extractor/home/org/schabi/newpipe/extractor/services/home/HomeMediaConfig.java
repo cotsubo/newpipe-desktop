@@ -47,9 +47,11 @@ public final class HomeMediaConfig {
     public static final String KIOSK_COURSES = "Courses";
     public static final String KIOSK_SHOWS = "Shows";
     public static final String KIOSK_MUSIC = "Music";
+    /** Your Jellyfin playlists, such as whole YouTube playlists saved to Home Media. */
+    public static final String KIOSK_PLAYLISTS = "Playlists";
     public static final String KIOSK_RECENT = "Recently added";
     public static final List<String> ALL_KIOSKS = List.of(KIOSK_MOVIES, KIOSK_CONTINUE,
-            KIOSK_SAVED, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_RECENT);
+            KIOSK_SAVED, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_PLAYLISTS, KIOSK_RECENT);
 
     static final String CLIENT = "NewPipe Sync";
     private static final long ADDRESS_CACHE_MS = 120_000;
@@ -158,6 +160,9 @@ public final class HomeMediaConfig {
         }
         if (count("IncludeItemTypes=MusicAlbum") > 0) {
             found.add(KIOSK_MUSIC);
+        }
+        if (count("IncludeItemTypes=Playlist") > 0) {
+            found.add(KIOSK_PLAYLISTS);
         }
         if (!found.isEmpty()) {
             found.add(1, KIOSK_CONTINUE);     // where you stopped, on any device
@@ -427,6 +432,18 @@ public final class HomeMediaConfig {
     public static void requestSave(final String id, final String url, final String kind,
                                    final String title, final long atSeconds)
             throws IOException, ExtractionException {
+        requestSave(id, url, kind, title, atSeconds, false);
+    }
+
+    /**
+     * Ask the laptop to save something. {@code playlist}: {@code url} is a whole YouTube playlist
+     * (https://www.youtube.com/playlist?list=…, {@code title} its name): every video in it, in
+     * its order, into a folder of its own, and a Jellyfin playlist of the same name and order.
+     */
+    public static void requestSave(final String id, final String url, final String kind,
+                                   final String title, final long atSeconds,
+                                   final boolean playlist)
+            throws IOException, ExtractionException {
         final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
         final JsonObject prefs = getJson(path);
         JsonObject custom = prefs.getObject("CustomPrefs");
@@ -451,6 +468,9 @@ public final class HomeMediaConfig {
         req.put("kind", kind);
         req.put("title", title);
         req.put("at", atSeconds);
+        if (playlist) {
+            req.put("playlist", true);
+        }
         list.add(req);
         while (list.size() > 50) {
             list.remove(0);

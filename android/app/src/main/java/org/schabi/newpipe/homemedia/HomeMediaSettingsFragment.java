@@ -93,6 +93,12 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                         + "→ Save to Home Media. Choose Video (Home Media → Saved videos), Song "
                         + "(Music) or Audiobook (Audiobookshelf). Your laptop downloads it; it "
                         + "shows up in a few minutes.");
+        add(youtube, "Whole playlists",
+                "On a YouTube playlist's page, tap Save to Home Media (under Play all), or "
+                        + "long-press a playlist in a list. Choose Songs (Music) or Videos (Saved "
+                        + "videos). Every video in it is saved in order, in a folder of its own, "
+                        + "and the playlist shows up under Home Media → Playlists. Saving it again "
+                        + "later adds only what is new.");
         add(youtube, "Torrents",
                 "Tap a magnet link in the browser (or share it, or a link to a .torrent file) → "
                         + "Save to Home Media, then choose what it is. The laptop downloads it, "

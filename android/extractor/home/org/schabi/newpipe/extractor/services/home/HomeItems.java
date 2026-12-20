@@ -315,6 +315,8 @@ final class HomeItems {
                     return year > 0 ? "Show · " + year : "Show";
                 case "BoxSet":
                     return "Collection";
+                case "Playlist":
+                    return "Playlist";
                 case "CollectionFolder":
                 case "Folder":
                 case "UserView":

@@ -23,7 +23,8 @@ import javax.annotation.Nonnull;
 
 /**
  * One Home Media category: Movies, Continue watching (where you stopped, on any device), Courses
- * (each course a playlist, lessons in order), Shows, Music (albums) or Recently added.
+ * (each course a playlist, lessons in order), Shows, Music (albums), Playlists (the server's
+ * playlists, such as YouTube playlists saved whole) or Recently added.
  */
 public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
     static final int PAGE_SIZE = 60;
@@ -97,6 +98,10 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
             case HomeMediaConfig.KIOSK_MUSIC:
                 return common + "&IncludeItemTypes=MusicAlbum"
                         + "&SortBy=AlbumArtist,ProductionYear,SortName&SortOrder=Ascending";
+            case HomeMediaConfig.KIOSK_PLAYLISTS:
+                // the server's own playlists (a YouTube playlist saved whole becomes one), each
+                // opening as a NewPipe playlist in its own order (HomePlaylistExtractor)
+                return common + "&IncludeItemTypes=Playlist&SortBy=SortName&SortOrder=Ascending";
             case HomeMediaConfig.KIOSK_SAVED: {
                 final String lib = savedLibraryId();
                 if (lib == null) {

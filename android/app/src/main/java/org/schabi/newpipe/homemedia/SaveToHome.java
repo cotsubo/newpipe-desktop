@@ -34,10 +34,19 @@ import java.util.regex.Pattern;
  * title), Share → "Save to Home Media" and tapping a magnet link ({@link SaveToHomeActivity}), and
  * the long-press menu of a video (StreamDialogDefaultEntry). The button and the long-press entry
  * are android/apply.py's edits.</p>
+ *
+ * <p>A whole YouTube playlist ({@link #askPlaylist}): "Save to Home Media" on its page (under
+ * Play all), in the long-press menu of a playlist in a list or among the bookmarked ones, or
+ * Share. One request for all of it; the laptop downloads every video in order into a folder of
+ * its own and makes a Jellyfin playlist of the same name and order (Home Media → Playlists).</p>
  */
 public final class SaveToHome {
     private static final Pattern YOUTUBE = Pattern.compile(
             "^https?://((www|m|music)\\.)?(youtube\\.com|youtu\\.be)/\\S+", Pattern.CASE_INSENSITIVE);
+    /** A playlist's own page, https://www.youtube.com/playlist?list=… (not a video in one). */
+    private static final Pattern YOUTUBE_PLAYLIST = Pattern.compile(
+            "^https?://((www|m|music)\\.)?youtube\\.com/playlist\\?(\\S*&)?list=([\\w-]+)\\S*$",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern ARCHIVE = Pattern.compile(
             "^https?://(www\\.)?archive\\.org/(details|download|embed)/[^@\\s/]\\S*",
             Pattern.CASE_INSENSITIVE);
@@ -83,6 +92,123 @@ public final class SaveToHome {
                 || isTorrent(url));
     }
 
+    /**
+     * The list id of a link to a YouTube playlist, or null: not a link to one, or a mix (those
+     * are made up as you play and never end, so they aren't offered).
+     */
+    @Nullable
+    public static String youtubePlaylistId(@Nullable final String url) {
+        if (url == null) {
+            return null;
+        }
+        final java.util.regex.Matcher m = YOUTUBE_PLAYLIST.matcher(url.trim());
+        if (!m.matches() || org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+                .isYoutubeMixId(m.group(4))) {
+            return null;
+        }
+        return m.group(4);
+    }
+
+    /** Whether a playlist of this service, at this link, gets "Save to Home Media". */
+    public static boolean playlistOffered(final int serviceId, @Nullable final String url) {
+        return available() && serviceId == ServiceList.YouTube.getServiceId()
+                && youtubePlaylistId(url) != null;
+    }
+
+    /**
+     * Long-press on a playlist: a menu with "Save to Home Media" (and {@code otherLabel}, which
+     * runs {@code other}, when given). Returns false, showing nothing, when the playlist can't be
+     * saved (not YouTube, or not signed in to Home Media).
+     */
+    public static boolean playlistMenu(@NonNull final Activity activity, final int serviceId,
+                                       @Nullable final String url, @Nullable final String name,
+                                       @Nullable final String otherLabel,
+                                       @Nullable final Runnable other) {
+        if (!playlistOffered(serviceId, url)) {
+            return false;
+        }
+        final String[] items = otherLabel == null || other == null
+                ? new String[]{"Save to Home Media"}
+                : new String[]{"Save to Home Media", otherLabel};
+        new AlertDialog.Builder(activity)
+                .setTitle(name == null || name.trim().isEmpty() ? null : name.trim())
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        askPlaylist(activity, url, name, null);
+                    } else {
+                        other.run();
+                    }
+                })
+                .show();
+        return true;
+    }
+
+    /**
+     * Save a whole YouTube playlist: asks once whether it is songs (Home Media → Music) or videos
+     * (Saved videos), then sends one request with the playlist's link and name.
+     */
+    public static void askPlaylist(@NonNull final Activity activity, @Nullable final String url,
+                                   @Nullable final String name, @Nullable final Runnable done) {
+        final Runnable finish = done == null ? () -> { } : done;
+        if (!HomeMediaConfig.isSignedIn()) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("Save to Home Media")
+                    .setMessage("Sign in to your home media server first: Settings → Home media.")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .setOnDismissListener(d -> finish.run())
+                    .show();
+            return;
+        }
+        final String listId = youtubePlaylistId(url);
+        if (listId == null) {
+            Toast.makeText(activity, "Only YouTube playlists can be saved whole (not mixes).",
+                    Toast.LENGTH_LONG).show();
+            finish.run();
+            return;
+        }
+        // the canonical link, whichever way it came (a share adds "&si=…" and the like)
+        final String link = "https://www.youtube.com/playlist?list=" + listId;
+        final String title = name == null ? "" : name.trim();
+        final String[][] choices = {
+                {"song", "Songs — Home Media › Music"},
+                {"video", "Videos — Home Media › Saved videos"},
+        };
+        final String[] labels = {choices[0][1], choices[1][1]};
+        new AlertDialog.Builder(activity)
+                .setTitle("Save the whole playlist to Home Media"
+                        + (title.isEmpty() ? "" : ": " + title))
+                .setItems(labels, (d, which) ->
+                        sendPlaylist(activity, link, choices[which][0], title))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener(d -> finish.run())
+                .show();
+    }
+
+    private static void sendPlaylist(final Context context, final String link, final String kind,
+                                     final String knownTitle) {
+        final Context app = context.getApplicationContext();
+        new Thread(() -> {
+            String title = knownTitle;
+            if (title.isEmpty()) {           // shared from another app without its name
+                try {
+                    title = org.schabi.newpipe.extractor.playlist.PlaylistInfo
+                            .getInfo(ServiceList.YouTube, link).getName().trim();
+                } catch (final Exception e) {
+                    title = "";              // the laptop names it from YouTube then
+                }
+            }
+            queue(app, link, kind, title, true);
+            HomeMedia.playlistOnItsWay(app);
+            final int left = flush(app);
+            final String text = left == 0
+                    ? "Saving the playlist to Home Media → Playlists."   // a toast shows 2 lines
+                    : "Your home media server can't be reached right now. It will be saved as "
+                    + "soon as it can (Tailscale on, or on the home Wi-Fi).";
+            new Handler(Looper.getMainLooper()).post(() ->
+                    Toast.makeText(app, text, Toast.LENGTH_LONG).show());
+        }, "save-playlist-to-home").start();
+    }
+
     /** A magnet link's own name for what it fetches ("dn="), or null. */
     @Nullable
     public static String magnetName(@Nullable final String url) {
@@ -112,6 +238,10 @@ public final class SaveToHome {
                            @Nullable final String title, final boolean soundOnly,
                            @Nullable final Runnable done) {
         final Runnable finish = done == null ? () -> { } : done;
+        if (url != null && YOUTUBE_PLAYLIST.matcher(url.trim()).matches()) {
+            askPlaylist(activity, url, title, done);     // a whole playlist (shared, say)
+            return;
+        }
         if (!HomeMediaConfig.isSignedIn()) {
             new AlertDialog.Builder(activity)
                     .setTitle("Save to Home Media")
@@ -219,12 +349,22 @@ public final class SaveToHome {
 
     private static synchronized void queue(final Context app, final String url, final String kind,
                                            final String title) {
+        queue(app, url, kind, title, false);
+    }
+
+    /** {@code playlist}: {@code url} is a whole YouTube playlist, {@code title} its name. */
+    private static synchronized void queue(final Context app, final String url, final String kind,
+                                           final String title, final boolean playlist) {
         final SharedPreferences p = HomeMedia.prefs(app);
         final JSONArray list = pending(p);
         try {
-            list.put(new JSONObject().put("id", UUID.randomUUID().toString()).put("url", url)
-                    .put("kind", kind).put("title", title)
-                    .put("at", System.currentTimeMillis() / 1000));
+            final JSONObject r = new JSONObject().put("id", UUID.randomUUID().toString())
+                    .put("url", url).put("kind", kind).put("title", title)
+                    .put("at", System.currentTimeMillis() / 1000);
+            if (playlist) {
+                r.put("playlist", true);
+            }
+            list.put(r);
         } catch (final JSONException ignored) {
             return;
         }
@@ -243,7 +383,8 @@ public final class SaveToHome {
             }
             try {
                 HomeMediaConfig.requestSave(r.getString("id"), r.getString("url"),
-                        r.getString("kind"), r.optString("title"), r.optLong("at"));
+                        r.getString("kind"), r.optString("title"), r.optLong("at"),
+                        r.optBoolean("playlist"));
             } catch (final Exception e) {
                 android.util.Log.w("SaveToHome", "not sent yet: " + e);
                 left.put(r);

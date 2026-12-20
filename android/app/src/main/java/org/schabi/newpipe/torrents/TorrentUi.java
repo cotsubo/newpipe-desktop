@@ -161,7 +161,13 @@ final class TorrentUi {
         }, "torrent-save").start();
     }
 
+    /** "1 result", "2 results", "3 good matches". */
     static String plural(final int n, final String word) {
-        return n + " " + word + (n == 1 ? "" : "s");
+        if (n == 1) {
+            return n + " " + word;
+        }
+        final boolean es = word.endsWith("ch") || word.endsWith("sh") || word.endsWith("s")
+                || word.endsWith("x");
+        return n + " " + word + (es ? "es" : "s");
     }
 }

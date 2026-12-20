@@ -28,6 +28,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # Smart shuffle's order on its own: every song once, no artist twice in a row when the list
+      # allows it, songs just played last (android/shuffle-test)
+      - name: Test Smart shuffle's order
+        run: bash android/shuffle-test/run.sh
+
       - name: Get NewPipe
         run: |
           TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)

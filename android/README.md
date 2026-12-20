@@ -125,8 +125,9 @@ for the whole playlist, today's plus `"playlist": true`, with the canonical link
 `https://www.youtube.com/playlist?list=<id>` and the playlist's name (looked up when a share
 doesn't carry it). The laptop downloads every video in YouTube's order into a folder of its own
 (`Music/<name>/` or `Saved Videos/<name>/`, files numbered in order) and makes a Jellyfin
-playlist of the same name and order for the person who asked; saving it again, or after it grew
-on YouTube, adds only the new videos. It shows up in Home Media → **Playlists**
+playlist of that name and order; an album's playlist (`OLAK5uy_…`) drops YouTube's "Album – "
+prefix, so *Album – Piano EP* becomes *Piano EP*. Saving it again, or after it grew on YouTube,
+adds only the new videos. It shows up in Home Media → **Playlists**
 (`/Items?IncludeItemTypes=Playlist&Recursive=true`), which plays it in that order
 (`/Playlists/<id>/Items`).
 

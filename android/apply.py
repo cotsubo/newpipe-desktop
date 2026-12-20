@@ -409,7 +409,9 @@ def add_home_media_to_app(np, edit, p):
          '            android:name=".homemedia.SavesActivity"\n'
          '            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n'
          '            android:exported="false"\n'
-         '            android:label="Saving to Home Media" />\n'
+         '            android:label="Saving to Home Media"\n'
+         # after a share it opens in a task of its own (SavesActivity.open(…, true))
+         '            android:taskAffinity="org.schabi.newpipe.sync.saves" />\n'
          "    </application>")
     # … and in the long-press menu of a YouTube or Internet Archive video
     edit(java + "info_list/dialog/StreamDialogDefaultEntry.java",

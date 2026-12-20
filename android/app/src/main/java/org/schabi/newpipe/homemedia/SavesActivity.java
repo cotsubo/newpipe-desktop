@@ -16,9 +16,11 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 
@@ -38,7 +40,8 @@ import java.util.Map;
  * still, sent, in the laptop's queue, downloading (filling as it goes), saved or failed
  * ({@link SaveProgress}). Opens by itself after you save a torrent; also Find torrents' menu and
  * Settings → Home media. Looks again every few seconds while it is open, and sends what waits on
- * the phone.
+ * the phone. Tap a row to stop it (the laptop stops and deletes what it got), delete what it
+ * saved from Home Media, not send it (still on the phone), or remove it from the list.
  */
 public final class SavesActivity extends AppCompatActivity {
     private static final String EXTRA_SINCE = "since";
@@ -61,9 +64,19 @@ public final class SavesActivity extends AppCompatActivity {
 
     /** Opens the screen; requests made from {@code since} (unix s) on are marked as new. */
     public static void open(final Context context, final long since) {
+        open(context, since, !(context instanceof Activity));
+    }
+
+    /**
+     * {@code ownTask}: in a task of its own (the manifest gives it its own affinity), started
+     * afresh: after a share or a tapped link, so Back goes back to the browser, and the share's
+     * task ends with the share (left holding this screen, Android would bring it back for the
+     * next share instead of asking what to save, and that share would be lost).
+     */
+    public static void open(final Context context, final long since, final boolean ownTask) {
         final Intent i = new Intent(context, SavesActivity.class).putExtra(EXTRA_SINCE, since);
-        if (!(context instanceof Activity)) {
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (ownTask) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         }
         try {
             context.startActivity(i);
@@ -105,7 +118,7 @@ public final class SavesActivity extends AppCompatActivity {
         setContentView(root);
         // what the phone knows, at once; the laptop's answer follows in a moment
         rows(SaveProgress.build(SaveToHome.recent(this), null, System.currentTimeMillis() / 1000,
-                FINISHED_SHOWN, true));
+                FINISHED_SHOWN, true, SaveToHome.commands(this), SaveToHome.hidden(this)));
         header.setText("Checking with your home media server…");
     }
 
@@ -175,7 +188,8 @@ public final class SavesActivity extends AppCompatActivity {
             lastStatusAt = now;
         }
         final List<SaveProgress.Entry> entries = SaveProgress.build(sent,
-                status != null ? status : lastStatus, now, FINISHED_SHOWN);
+                status != null ? status : lastStatus, now, FINISHED_SHOWN, false,
+                SaveToHome.commands(this), SaveToHome.hidden(this));
 
         int downloading = 0;
         int queued = 0;
@@ -235,6 +249,9 @@ public final class SavesActivity extends AppCompatActivity {
                 h.append("\nUpdated ").append(time(now)).append("; looks again every few "
                         + "seconds.");
             }
+            if (!entries.isEmpty()) {
+                h.append("\nTap one to stop it, delete it or take it off this list.");
+            }
             if (waiting > 0 && onPhone == 0) {
                 h.append('\n').append(waiting).append(waiting == 1 ? " request waits"
                         : " requests wait").append(" on this phone to be sent.");
@@ -269,10 +286,24 @@ public final class SavesActivity extends AppCompatActivity {
                 android.R.attr.progressBarStyleHorizontal);
         final TextView line = text("", 13, false, false);
 
+        SaveProgress.Entry entry;
+
         Row() {
             root.setOrientation(LinearLayout.VERTICAL);
             final int pad = dp(16);
             root.setPadding(pad, pad / 2, pad, pad / 2);
+            root.setClickable(true);
+            final TypedValue ripple = new TypedValue();
+            if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple,
+                    true) && ripple.resourceId != 0) {
+                root.setForeground(androidx.core.content.ContextCompat.getDrawable(
+                        SavesActivity.this, ripple.resourceId));
+            }
+            root.setOnClickListener(v -> {
+                if (entry != null) {
+                    choices(entry);
+                }
+            });
             root.addView(title);
             root.addView(meta);
             bar.setMax(BAR_MAX);
@@ -284,18 +315,21 @@ public final class SavesActivity extends AppCompatActivity {
         }
 
         void bind(final SaveProgress.Entry e, final boolean isNew) {
+            entry = e;
             title.setText(e.title);
             final StringBuilder m = new StringBuilder("To ").append(e.where);
             if (e.at > 0) {
-                m.append(" · asked ").append(DateUtils.getRelativeTimeSpanString(e.at * 1000,
-                        System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS));
+                final long ms = System.currentTimeMillis();
+                m.append(" · asked ").append(ms - e.at * 1000 < DateUtils.MINUTE_IN_MILLIS
+                        ? "just now" : DateUtils.getRelativeTimeSpanString(e.at * 1000, ms,
+                        DateUtils.MINUTE_IN_MILLIS));
             }
             if (isNew) {
-                m.append(" · just now");
+                m.append(" · new");
             }
             meta.setText(m);
             line.setText(e.line);
-            if (e.active()) {
+            if (e.busy()) {
                 bar.setVisibility(View.VISIBLE);
                 final boolean moving = e.fraction < 0;
                 if (bar.isIndeterminate() != moving) {
@@ -312,6 +346,107 @@ public final class SavesActivity extends AppCompatActivity {
                     android.R.attr.colorAccent) & 0x00FFFFFF) | 0x22000000
                     : 0);
         }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Stop, delete, don't send, take off the list
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private void choices(final SaveProgress.Entry e) {
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        if (!e.pending.isEmpty()) {
+            Toast.makeText(this, "stop".equals(e.pending)
+                    ? "Already asked the laptop to stop it." : "Already asked the laptop to "
+                    + "delete it.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        switch (e.phase) {
+            case ON_PHONE:
+                labels.add("Don't send it");
+                actions.add(() -> dontSend(e));
+                break;
+            case SENT:
+            case QUEUED:
+            case DOWNLOADING:
+                labels.add("Stop and delete it…");
+                actions.add(() -> confirmStop(e));
+                break;
+            case DONE:
+                labels.add(e.playlist ? "Delete the playlist from Home Media…"
+                        : "Delete it from Home Media…");
+                actions.add(() -> confirmDelete(e, true));
+                labels.add("Take it off this list");
+                actions.add(() -> hide(e));
+                break;
+            case FAILED:
+                labels.add("Delete what it downloaded…");
+                actions.add(() -> confirmDelete(e, false));
+                labels.add("Take it off this list");
+                actions.add(() -> hide(e));
+                break;
+            default:                          // stopped, deleted
+                labels.add("Take it off this list");
+                actions.add(() -> hide(e));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(e.title)
+                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void confirmStop(final SaveProgress.Entry e) {
+        new AlertDialog.Builder(this)
+                .setTitle("Stop " + e.title + "?")
+                .setMessage("The laptop stops downloading it and deletes what it got so far."
+                        + (e.playlist ? " Videos of the playlist it already saved stay." : "")
+                        + " You can save it again later.")
+                .setPositiveButton("Stop and delete", (d, w) -> ask("stop", e))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void confirmDelete(final SaveProgress.Entry e, final boolean saved) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete " + e.title + "?")
+                .setMessage(saved
+                        ? "The laptop deletes " + (e.playlist ? "the playlist and its files"
+                        : "its files") + " from " + e.where + ". It's gone from Home Media on "
+                        + "every device (the TV too). This can't be undone."
+                        : "The laptop deletes what it had downloaded of it. This can't be undone.")
+                .setPositiveButton("Delete", (d, w) -> ask("delete", e))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** Keeps the stop or delete on the phone, shows it on its way, and sends it. */
+    private void ask(final String action, final SaveProgress.Entry e) {
+        final Context app = getApplicationContext();
+        SaveToHome.command(app, action, e.id);
+        rows(SaveProgress.build(SaveToHome.recent(this), lastStatus,
+                System.currentTimeMillis() / 1000, FINISHED_SHOWN, false,
+                SaveToHome.commands(this), SaveToHome.hidden(this)));
+        load();                               // sends it, then looks again
+    }
+
+    private void dontSend(final SaveProgress.Entry e) {
+        if (SaveToHome.dontSend(getApplicationContext(), e.id)) {
+            Toast.makeText(this, "Not sent: " + e.title, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "It has just gone to the laptop; tap it again to stop it.",
+                    Toast.LENGTH_LONG).show();
+        }
+        load();
+    }
+
+    private void hide(final SaveProgress.Entry e) {
+        SaveToHome.hide(getApplicationContext(), e.id);
+        final View v = rows.containsKey(e.id) ? rows.get(e.id).root : null;
+        if (v != null) {
+            list.removeView(v);
+        }
+        rows.remove(e.id);
     }
 
     private static String time(final long seconds) {

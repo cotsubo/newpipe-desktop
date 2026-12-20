@@ -24,10 +24,35 @@ import java.util.regex.Pattern;
  * (unix s, refreshed every 10 s while it works); without them the bar reads "33%" or "3 of 12"
  * from the message, or just moves.</p>
  *
+ * <p>Stop and delete ({@link Command}): the phone asks the laptop (npsync-inbox "commands") to
+ * stop a request (it stops downloading and deletes what it got) or to delete what one saved; the
+ * laptop answers on the target's entry: state "stopped" or "deleted", and "command": {id, ok,
+ * message}. Until then the row says it is stopping or deleting. Rows you remove from the list
+ * are only hidden on this phone.</p>
+ *
  * <p>Plain Java (no Android), so android/saves-test checks it on a computer.</p>
  */
 public final class SaveProgress {
-    public enum Phase { ON_PHONE, SENT, QUEUED, DOWNLOADING, DONE, FAILED }
+    public enum Phase { ON_PHONE, SENT, QUEUED, DOWNLOADING, DONE, FAILED, STOPPED, DELETED }
+
+    /** A stop or delete the phone asked for, and whether it still waits on the phone. */
+    public static final class Command {
+        public final String id;
+        /** "stop" or "delete". */
+        public final String action;
+        public final String target;
+        public final long at;
+        public final boolean onPhone;
+
+        public Command(final String id, final String action, final String target, final long at,
+                       final boolean onPhone) {
+            this.id = id;
+            this.action = action == null ? "" : action;
+            this.target = target == null ? "" : target;
+            this.at = at;
+            this.onPhone = onPhone;
+        }
+    }
 
     /** A request the phone made (SaveToHome's own list), and whether it still waits here. */
     public static final class Sent {
@@ -60,9 +85,19 @@ public final class SaveProgress {
         public final String line;
         /** When it was asked for (unix s), 0 when not known. */
         public final long at;
+        /** A whole playlist. */
+        public final boolean playlist;
+        /** "stop" or "delete" while the laptop hasn't done it yet, else "". */
+        public final String pending;
 
         Entry(final String id, final String title, final String where, final Phase phase,
               final double fraction, final String line, final long at) {
+            this(id, title, where, phase, fraction, line, at, false, "");
+        }
+
+        Entry(final String id, final String title, final String where, final Phase phase,
+              final double fraction, final String line, final long at, final boolean playlist,
+              final String pending) {
             this.id = id;
             this.title = title;
             this.where = where;
@@ -70,10 +105,28 @@ public final class SaveProgress {
             this.fraction = fraction;
             this.line = line;
             this.at = at;
+            this.playlist = playlist;
+            this.pending = pending;
         }
 
+        Entry with(final double newFraction, final String newLine, final String newPending) {
+            return new Entry(id, title, where, phase, newFraction, newLine, at, playlist,
+                    newPending);
+        }
+
+        Entry asPlaylist(final boolean isPlaylist) {
+            return new Entry(id, title, where, phase, fraction, line, at, isPlaylist, pending);
+        }
+
+        /** Still on its way (on the phone, sent, queued or downloading). */
         public boolean active() {
-            return phase != Phase.DONE && phase != Phase.FAILED;
+            return phase == Phase.ON_PHONE || phase == Phase.SENT || phase == Phase.QUEUED
+                    || phase == Phase.DOWNLOADING;
+        }
+
+        /** Shows a bar: on its way, or being stopped or deleted. */
+        public boolean busy() {
+            return active() || !pending.isEmpty();
         }
     }
 
@@ -83,6 +136,8 @@ public final class SaveProgress {
     static final long QUIET = 2 * 60;
     /** A request the laptop never mentions is dropped from the list after this long. */
     static final long FORGET = 2 * 24 * 3600;
+    /** A stop or delete the laptop hasn't answered for this long: say so. */
+    static final long SLOW_COMMAND = 2 * 60;
 
     private static final Pattern PERCENT = Pattern.compile("(\\d{1,3}(?:[.,]\\d+)?)\\s*%");
     private static final Pattern OF = Pattern.compile("\\b(\\d+) of (\\d+)\\b");
@@ -107,6 +162,23 @@ public final class SaveProgress {
      */
     public static List<Entry> build(final List<Sent> sent, final Map<String, ?> status,
                                     final long now, final int finished, final boolean checking) {
+        return build(sent, status, now, finished, checking, new ArrayList<>(), new HashSet<>());
+    }
+
+    /**
+     * With what the phone asked to stop or delete ({@code commands}) and the rows removed from
+     * the list on this phone ({@code hidden}: finished ones only stay hidden).
+     */
+    public static List<Entry> build(final List<Sent> sent, final Map<String, ?> status,
+                                    final long now, final int finished, final boolean checking,
+                                    final List<Command> commands, final Set<String> hidden) {
+        final Map<String, Command> latest = new HashMap<>();
+        for (final Command c : commands) {
+            final Command before = latest.get(c.target);
+            if (before == null || c.at >= before.at) {
+                latest.put(c.target, c);
+            }
+        }
         final List<Entry> downloading = new ArrayList<>();
         final List<Entry> queued = new ArrayList<>();
         final List<Integer> queuePlaces = new ArrayList<>();
@@ -132,7 +204,14 @@ public final class SaveProgress {
                 if (taken > 0) {
                     oldest = Math.min(oldest, taken > 100_000_000_000L ? taken / 1000 : taken);
                 }
-                final Entry entry = fromLaptop(e.getKey(), s, own, now);
+                Entry entry = fromLaptop(e.getKey(), s, own, now);
+                final Command c = latest.get(e.getKey());
+                if (c != null) {
+                    entry = command(entry, c, s, now);
+                }
+                if (!entry.busy() && hidden.contains(e.getKey())) {
+                    continue;                 // removed from the list on this phone
+                }
                 switch (entry.phase) {
                     case DOWNLOADING:
                         downloading.add(entry);
@@ -149,16 +228,18 @@ public final class SaveProgress {
         final boolean laptopBusy = !downloading.isEmpty() || !queued.isEmpty();
         final boolean fullList = status != null && status.size() >= 20;
         for (final Sent s : sent) {
-            if (seen.contains(s.id)) {
+            if (seen.contains(s.id) || hidden.contains(s.id)) {
                 continue;
             }
+            final Command c = latest.get(s.id);
             if (s.onPhone) {
                 onPhone.add(checking
                         ? new Entry(s.id, name(s.title), where(s.kind, s.playlist),
                         Phase.ON_PHONE, -1, "Sending it to your home media server…", s.at)
                         : new Entry(s.id, name(s.title), where(s.kind, s.playlist),
                         Phase.ON_PHONE, 0, "Waiting on this phone: it goes to Home Media as soon "
-                        + "as your server can be reached (Tailscale on, or the home Wi-Fi).", s.at));
+                        + "as your server can be reached (Tailscale on, or the home Wi-Fi).",
+                        s.at));
             } else if (checking) {
                 waiting.add(new Entry(s.id, name(s.title), where(s.kind, s.playlist),
                         Phase.SENT, -1, "Sent. Asking the laptop how it is going…", s.at));
@@ -176,8 +257,9 @@ public final class SaveProgress {
                         ? "Sent " + ago(age) + "; the laptop hasn't picked it up yet. Is it on "
                         + "and online?"
                         : "Sent. Waiting for the laptop to pick it up…";
-                waiting.add(new Entry(s.id, name(s.title), where(s.kind, s.playlist),
-                        Phase.SENT, -1, line, s.at));
+                final Entry entry = new Entry(s.id, name(s.title), where(s.kind, s.playlist),
+                        Phase.SENT, -1, line, s.at, s.playlist, "");
+                waiting.add(c == null ? entry : command(entry, c, null, now));
             }
         }
 
@@ -223,6 +305,12 @@ public final class SaveProgress {
         }
         final String where = where(kind, playlist);
         final Phase phase = phase(state);
+        return laptopEntry(id, s, title, where, phase, message, at, now).asPlaylist(playlist);
+    }
+
+    private static Entry laptopEntry(final String id, final Map<?, ?> s, final String title,
+                                     final String where, final Phase phase, final String message,
+                                     final long at, final long now) {
         switch (phase) {
             case DONE:
                 return new Entry(id, name(title), where, phase, 1,
@@ -230,6 +318,12 @@ public final class SaveProgress {
             case FAILED:
                 return new Entry(id, name(title), where, phase, 0,
                         "✗ " + (message.isEmpty() ? "Didn't work." : message), at);
+            case STOPPED:
+                return new Entry(id, name(title), where, phase, 0,
+                        "■ " + (message.isEmpty() ? "Stopped." : message), at);
+            case DELETED:
+                return new Entry(id, name(title), where, phase, 0,
+                        "🗑 " + (message.isEmpty() ? "Deleted from Home Media." : message), at);
             case QUEUED: {
                 final long place = num(s, "position", 0);
                 final StringBuilder line = new StringBuilder("In the laptop's queue");
@@ -278,8 +372,12 @@ public final class SaveProgress {
                 }
                 final long seeders = num(s, "seeders", -1);
                 final long peers = num(s, "peers", -1);
-                if (seeders == 0) {
+                if (seeders == 0 && speed <= 0) {
                     parts.add("no one is sharing it right now");
+                } else if (seeders == 0) {
+                    if (peers > 0) {          // no full copy around, but parts come in
+                        parts.add(peers + (peers == 1 ? " peer" : " peers"));
+                    }
                 } else if (seeders > 0) {
                     parts.add(seeders + (seeders == 1 ? " seeder" : " seeders"));
                 } else if (peers == 0) {
@@ -302,8 +400,48 @@ public final class SaveProgress {
         }
     }
 
+    /** The row while a stop or delete is on its way, or when the laptop couldn't do it. */
+    private static Entry command(final Entry entry, final Command c, final Map<?, ?> s,
+                                 final long now) {
+        final boolean stop = "stop".equals(c.action);
+        final Object answer = s == null ? null : s.get("command");
+        if (answer instanceof Map && c.id.equals(str((Map<?, ?>) answer, "id"))) {
+            final Map<?, ?> a = (Map<?, ?>) answer;
+            if (a.get("ok") == Boolean.FALSE) {
+                final String why = str(a, "message").trim();
+                return entry.with(entry.fraction, (stop ? "Couldn't stop it" : "Couldn't delete it")
+                        + (why.isEmpty() ? "." : ": " + why), "");
+            }
+            return entry;                     // done: the state says stopped or deleted
+        }
+        if (stop && entry.phase == Phase.STOPPED || !stop && entry.phase == Phase.DELETED
+                || stop && !entry.active()) {
+            return entry;                     // already so (another phone, or it finished)
+        }
+        final String doing = stop ? "Stopping it" : "Deleting it";
+        if (c.onPhone) {
+            return entry.with(0, doing + ": waits on this phone until your server can be "
+                    + "reached.", c.action);
+        }
+        final long age = now - c.at;
+        if (age >= SLOW_COMMAND) {
+            return entry.with(-1, "Asked the laptop " + ago(age) + " to " + (stop ? "stop it"
+                    : "delete it") + "; no answer yet. Is it on? (Its Home Media software may "
+                    + "need an update.)", c.action);
+        }
+        return entry.with(-1, stop ? "Stopping it on the laptop…" : "Deleting it from Home "
+                + "Media…", c.action);
+    }
+
     static Phase phase(final String state) {
         switch (state) {
+            case "stopped":
+            case "cancelled":
+            case "canceled":
+                return Phase.STOPPED;
+            case "deleted":
+            case "removed":
+                return Phase.DELETED;
             case "done":
             case "saved":
             case "seeding":

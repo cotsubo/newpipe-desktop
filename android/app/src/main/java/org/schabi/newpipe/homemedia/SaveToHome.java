@@ -60,6 +60,13 @@ public final class SaveToHome {
     private static final int RECENT_KEPT = 40;
     /** One send at a time (it waits on the network: queue() mustn't wait for it). */
     private static final Object SENDING = new Object();
+    /** Stops and deletes asked for: all of them (the last 50), and those not sent yet. */
+    private static final String COMMANDS = "save_commands";
+    private static final String COMMANDS_PENDING = "save_commands_pending";
+    private static final int COMMANDS_KEPT = 50;
+    /** Rows removed from Saving to Home Media's list (on this phone only). */
+    private static final String HIDDEN = "save_hidden";
+    private static final int HIDDEN_KEPT = 300;
 
     /** What a request can be: the laptop's word for it, and how the choice reads on the phone. */
     private static final String[][] KINDS = {
@@ -324,7 +331,7 @@ public final class SaveToHome {
         if (isTorrent(url)) {
             // a torrent takes a while: show it on its way (Saving to Home Media), with a bar
             // that fills as the laptop downloads; that screen sends it too
-            SavesActivity.open(context, since);
+            SavesActivity.open(context, since, context instanceof SaveToHomeActivity);
             new Thread(() -> flush(app), "save-to-home").start();
             return;
         }
@@ -422,6 +429,7 @@ public final class SaveToHome {
                     android.util.Log.w("SaveToHome", "not sent yet: " + e);
                 }
             }
+            sendCommands(p);
             synchronized (SaveToHome.class) {
                 // what was asked for while sending stays, as does what didn't go
                 final JSONArray now = pending(p);
@@ -435,6 +443,153 @@ public final class SaveToHome {
                 p.edit().putString(PENDING, left.toString()).apply();
                 return left.length();
             }
+        }
+    }
+
+    /** Sends the stops and deletes that wait on the phone. Network; holds SENDING. */
+    private static void sendCommands(final SharedPreferences p) {
+        final JSONArray list;
+        synchronized (SaveToHome.class) {
+            list = array(p, COMMANDS_PENDING);
+        }
+        if (list.length() == 0) {
+            return;
+        }
+        final java.util.Set<String> sent = new java.util.HashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            final JSONObject c = list.optJSONObject(i);
+            if (c == null) {
+                continue;
+            }
+            try {
+                HomeMediaConfig.sendCommand(c.getString("id"), c.getString("action"),
+                        c.getString("target"), c.optLong("at"));
+                sent.add(c.optString("id"));
+            } catch (final Exception e) {
+                android.util.Log.w("SaveToHome", "command not sent yet: " + e);
+            }
+        }
+        synchronized (SaveToHome.class) {
+            final JSONArray now = array(p, COMMANDS_PENDING);
+            final JSONArray left = new JSONArray();
+            for (int i = 0; i < now.length(); i++) {
+                final JSONObject c = now.optJSONObject(i);
+                if (c != null && !sent.contains(c.optString("id"))) {
+                    left.put(c);
+                }
+            }
+            p.edit().putString(COMMANDS_PENDING, left.toString()).apply();
+        }
+    }
+
+    /**
+     * Asks the laptop to stop a request ("stop": it stops downloading and deletes what it got)
+     * or to delete what one saved ("delete"). Kept on the phone until it is sent: call
+     * {@link #flush} next (not on the UI thread).
+     */
+    public static synchronized void command(final Context context, final String action,
+                                            final String target) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        try {
+            final JSONObject c = new JSONObject().put("id", UUID.randomUUID().toString())
+                    .put("action", action).put("target", target)
+                    .put("at", System.currentTimeMillis() / 1000);
+            final JSONArray waiting = array(p, COMMANDS_PENDING);
+            waiting.put(c);
+            final JSONArray all = array(p, COMMANDS);
+            all.put(new JSONObject(c.toString()));
+            while (all.length() > COMMANDS_KEPT) {
+                all.remove(0);
+            }
+            p.edit().putString(COMMANDS_PENDING, waiting.toString())
+                    .putString(COMMANDS, all.toString()).apply();
+        } catch (final JSONException ignored) {
+            // not kept
+        }
+    }
+
+    /** The stops and deletes asked for on this phone, each marked if it still waits here. */
+    public static synchronized List<SaveProgress.Command> commands(final Context context) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        final java.util.Set<String> waiting = new java.util.HashSet<>();
+        final JSONArray pending = array(p, COMMANDS_PENDING);
+        for (int i = 0; i < pending.length(); i++) {
+            final JSONObject c = pending.optJSONObject(i);
+            if (c != null) {
+                waiting.add(c.optString("id"));
+            }
+        }
+        final List<SaveProgress.Command> out = new ArrayList<>();
+        final JSONArray all = array(p, COMMANDS);
+        for (int i = 0; i < all.length(); i++) {
+            final JSONObject c = all.optJSONObject(i);
+            if (c != null) {
+                out.add(new SaveProgress.Command(c.optString("id"), c.optString("action"),
+                        c.optString("target"), c.optLong("at"),
+                        waiting.contains(c.optString("id"))));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * "Don't send it": a request still waiting on the phone is dropped (nothing reaches the
+     * laptop). Returns false when it had already gone (then stop it instead).
+     */
+    public static synchronized boolean dontSend(final Context context, final String id) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        final JSONArray list = pending(p);
+        final JSONArray left = new JSONArray();
+        boolean found = false;
+        for (int i = 0; i < list.length(); i++) {
+            final JSONObject r = list.optJSONObject(i);
+            if (r != null && id.equals(r.optString("id"))) {
+                found = true;
+            } else if (r != null) {
+                left.put(r);
+            }
+        }
+        if (found) {
+            final JSONArray recent = recent(p);
+            final JSONArray kept = new JSONArray();
+            for (int i = 0; i < recent.length(); i++) {
+                final JSONObject r = recent.optJSONObject(i);
+                if (r != null && !id.equals(r.optString("id"))) {
+                    kept.put(r);
+                }
+            }
+            p.edit().putString(PENDING, left.toString()).putString(RECENT, kept.toString())
+                    .apply();
+        }
+        return found;
+    }
+
+    /** Removes a finished row from Saving to Home Media's list, on this phone only. */
+    public static synchronized void hide(final Context context, final String id) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        final JSONArray list = array(p, HIDDEN);
+        list.put(id);
+        while (list.length() > HIDDEN_KEPT) {
+            list.remove(0);
+        }
+        p.edit().putString(HIDDEN, list.toString()).apply();
+    }
+
+    /** The rows removed from the list on this phone. */
+    public static synchronized java.util.Set<String> hidden(final Context context) {
+        final JSONArray list = array(HomeMedia.prefs(context), HIDDEN);
+        final java.util.Set<String> out = new java.util.HashSet<>();
+        for (int i = 0; i < list.length(); i++) {
+            out.add(list.optString(i));
+        }
+        return out;
+    }
+
+    private static synchronized JSONArray array(final SharedPreferences p, final String key) {
+        try {
+            return new JSONArray(p.getString(key, "[]"));
+        } catch (final JSONException e) {
+            return new JSONArray();
         }
     }
 
@@ -471,6 +626,7 @@ public final class SaveToHome {
     }
 
     public static synchronized int waiting(final Context app) {
-        return pending(HomeMedia.prefs(app)).length();
+        return pending(HomeMedia.prefs(app)).length()
+                + array(HomeMedia.prefs(app), COMMANDS_PENDING).length();
     }
 }

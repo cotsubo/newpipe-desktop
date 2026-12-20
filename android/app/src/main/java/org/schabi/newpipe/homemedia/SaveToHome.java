@@ -55,6 +55,11 @@ public final class SaveToHome {
     private static final Pattern TORRENT_FILE = Pattern.compile(
             "^https?://\\S+\\.torrent([?#]\\S*)?$", Pattern.CASE_INSENSITIVE);
     private static final String PENDING = "save_pending";
+    /** The last requests made on this phone, sent or not, for Saving to Home Media's list. */
+    private static final String RECENT = "save_recent";
+    private static final int RECENT_KEPT = 40;
+    /** One send at a time (it waits on the network: queue() mustn't wait for it). */
+    private static final Object SENDING = new Object();
 
     /** What a request can be: the laptop's word for it, and how the choice reads on the phone. */
     private static final String[][] KINDS = {
@@ -297,15 +302,32 @@ public final class SaveToHome {
     public static int saveNow(@NonNull final Context context, @NonNull final String url,
                               @NonNull final String kind, @Nullable final String title) {
         final Context app = context.getApplicationContext();
-        queue(app, url.trim(), kind, title == null || title.trim().isEmpty()
-                ? "This torrent" : title.trim());
+        queueNow(app, url, kind, title);
         return flush(app);
+    }
+
+    /**
+     * Keeps the request on the phone without sending it yet (quick, no network): {@link #flush}
+     * sends it, and so does Saving to Home Media ({@link SavesActivity}) while it is open.
+     */
+    public static void queueNow(@NonNull final Context context, @NonNull final String url,
+                                @NonNull final String kind, @Nullable final String title) {
+        queue(context.getApplicationContext(), url.trim(), kind,
+                title == null || title.trim().isEmpty() ? "This torrent" : title.trim());
     }
 
     private static void send(final Context context, final String url, final String kind,
                              final String title) {
         final Context app = context.getApplicationContext();
+        final long since = System.currentTimeMillis() / 1000;
         queue(app, url.trim(), kind, title);
+        if (isTorrent(url)) {
+            // a torrent takes a while: show it on its way (Saving to Home Media), with a bar
+            // that fills as the laptop downloads; that screen sends it too
+            SavesActivity.open(context, since);
+            new Thread(() -> flush(app), "save-to-home").start();
+            return;
+        }
         new Thread(() -> {
             final int left = flush(app);
             final String where;
@@ -326,8 +348,8 @@ public final class SaveToHome {
                     where = "Home Media → Saved videos";
             }
             final String text = left == 0
-                    ? "Saving to " + where + ". Settings → Home media → Recently saved shows how "
-                    + "it is going."
+                    ? "Saving to " + where + ". Settings → Home media → Saving to Home Media "
+                    + "shows how it is going."
                     : "Your home media server can't be reached right now. It will be saved as "
                     + "soon as it can (Tailscale on, or on the home Wi-Fi).";
             new Handler(Looper.getMainLooper()).post(() ->
@@ -365,33 +387,87 @@ public final class SaveToHome {
                 r.put("playlist", true);
             }
             list.put(r);
+            final JSONArray recent = recent(p);
+            recent.put(new JSONObject(r.toString()));
+            while (recent.length() > RECENT_KEPT) {
+                recent.remove(0);
+            }
+            p.edit().putString(PENDING, list.toString())
+                    .putString(RECENT, recent.toString()).apply();
         } catch (final JSONException ignored) {
-            return;
+            // not kept
         }
-        p.edit().putString(PENDING, list.toString()).apply();
     }
 
     /** Sends what is waiting. Network: not on the UI thread. Returns how many are still waiting. */
-    public static synchronized int flush(final Context app) {
+    public static int flush(final Context app) {
         final SharedPreferences p = HomeMedia.prefs(app);
-        final JSONArray list = pending(p);
-        final JSONArray left = new JSONArray();
-        for (int i = 0; i < list.length(); i++) {
-            final JSONObject r = list.optJSONObject(i);
-            if (r == null) {
-                continue;
+        synchronized (SENDING) {
+            final JSONArray list;
+            synchronized (SaveToHome.class) {
+                list = pending(p);
             }
-            try {
-                HomeMediaConfig.requestSave(r.getString("id"), r.getString("url"),
-                        r.getString("kind"), r.optString("title"), r.optLong("at"),
-                        r.optBoolean("playlist"));
-            } catch (final Exception e) {
-                android.util.Log.w("SaveToHome", "not sent yet: " + e);
-                left.put(r);
+            final java.util.Set<String> sent = new java.util.HashSet<>();
+            for (int i = 0; i < list.length(); i++) {
+                final JSONObject r = list.optJSONObject(i);
+                if (r == null) {
+                    continue;
+                }
+                try {
+                    HomeMediaConfig.requestSave(r.getString("id"), r.getString("url"),
+                            r.getString("kind"), r.optString("title"), r.optLong("at"),
+                            r.optBoolean("playlist"));
+                    sent.add(r.optString("id"));
+                } catch (final Exception e) {
+                    android.util.Log.w("SaveToHome", "not sent yet: " + e);
+                }
+            }
+            synchronized (SaveToHome.class) {
+                // what was asked for while sending stays, as does what didn't go
+                final JSONArray now = pending(p);
+                final JSONArray left = new JSONArray();
+                for (int i = 0; i < now.length(); i++) {
+                    final JSONObject r = now.optJSONObject(i);
+                    if (r != null && !sent.contains(r.optString("id"))) {
+                        left.put(r);
+                    }
+                }
+                p.edit().putString(PENDING, left.toString()).apply();
+                return left.length();
             }
         }
-        p.edit().putString(PENDING, left.toString()).apply();
-        return left.length();
+    }
+
+    private static synchronized JSONArray recent(final SharedPreferences p) {
+        try {
+            return new JSONArray(p.getString(RECENT, "[]"));
+        } catch (final JSONException e) {
+            return new JSONArray();
+        }
+    }
+
+    /** The last requests made on this phone, oldest first, each marked if it still waits here. */
+    public static synchronized List<SaveProgress.Sent> recent(final Context app) {
+        final SharedPreferences p = HomeMedia.prefs(app);
+        final java.util.Set<String> waiting = new java.util.HashSet<>();
+        final JSONArray pending = pending(p);
+        for (int i = 0; i < pending.length(); i++) {
+            final JSONObject r = pending.optJSONObject(i);
+            if (r != null) {
+                waiting.add(r.optString("id"));
+            }
+        }
+        final List<SaveProgress.Sent> out = new ArrayList<>();
+        final JSONArray list = recent(p);
+        for (int i = 0; i < list.length(); i++) {
+            final JSONObject r = list.optJSONObject(i);
+            if (r != null && !r.optString("id").isEmpty()) {
+                out.add(new SaveProgress.Sent(r.optString("id"), r.optString("title"),
+                        r.optString("kind"), r.optLong("at"), r.optBoolean("playlist"),
+                        waiting.contains(r.optString("id"))));
+            }
+        }
+        return out;
     }
 
     public static synchronized int waiting(final Context app) {

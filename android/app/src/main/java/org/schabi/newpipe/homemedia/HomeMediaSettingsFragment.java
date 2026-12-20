@@ -104,9 +104,10 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                         + "Save to Home Media, then choose what it is. The laptop downloads it, "
                         + "puts it in the right place, and shares it back only until it has sent "
                         + "as much as it got (or for 30 minutes).");
-        saves = add(youtube, "Recently saved", "Tap to look again.");
+        saves = add(youtube, "Saving to Home Media", "What you saved, with a bar for each "
+                + "while the laptop downloads it.");
         saves.setOnPreferenceClickListener(p -> {
-            refreshSaves();
+            SavesActivity.open(requireContext(), 0);
             return true;
         });
 
@@ -164,40 +165,46 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         }, "home-media-size").start();
     }
 
-    /** The last few videos and songs saved from YouTube, and how they are doing. */
+    /** In short, how what you saved is doing; the bars are a tap away ({@link SavesActivity}). */
     private void refreshSaves() {
         final Context app = requireContext().getApplicationContext();
         new Thread(() -> {
-            final int waiting = SaveToHome.flush(app);
-            String text;
+            SaveToHome.flush(app);
+            java.util.Map<String, Object> status = null;
             try {
-                final com.grack.nanojson.JsonObject status = HomeMediaConfig.saveStatus();
-                final java.util.List<com.grack.nanojson.JsonObject> list = new java.util.ArrayList<>();
-                for (final Object o : status.values()) {
-                    if (o instanceof com.grack.nanojson.JsonObject) {
-                        list.add((com.grack.nanojson.JsonObject) o);
-                    }
-                }
-                list.sort((a, b) -> Double.compare(b.getDouble("at", 0), a.getDouble("at", 0)));
-                final StringBuilder sb = new StringBuilder();
-                for (final com.grack.nanojson.JsonObject s : list.subList(0, Math.min(5, list.size()))) {
-                    final String state = s.getString("state", "");
-                    sb.append("done".equals(state) ? "✓ " : "failed".equals(state) ? "✗ " : "… ")
-                            .append(s.getString("title", "?"));
-                    final String msg = s.getString("message", "");
-                    sb.append(" — ").append("downloading".equals(state)
-                            ? "downloading…" + (msg.isEmpty() ? "" : " " + msg)
-                            : msg.isEmpty() ? state : msg).append('\n');
-                }
-                text = sb.length() == 0 ? "Nothing saved yet." : sb.toString().trim();
+                status = HomeMediaConfig.saveStatus();
             } catch (final Exception e) {
-                text = "Can't reach your home media server right now.";
+                // said below
             }
-            if (waiting > 0) {
-                text += "\n" + waiting + (waiting == 1 ? " request waits" : " requests wait")
-                        + " to be sent (when the server can be reached).";
+            final java.util.List<SaveProgress.Entry> entries = SaveProgress.build(
+                    SaveToHome.recent(app), status, System.currentTimeMillis() / 1000, 1);
+            int busy = 0;
+            int notYet = 0;
+            for (final SaveProgress.Entry e : entries) {
+                if (e.phase == SaveProgress.Phase.DOWNLOADING
+                        || e.phase == SaveProgress.Phase.QUEUED) {
+                    busy++;
+                } else if (e.active()) {
+                    notYet++;
+                }
             }
-            final String summary = text;
+            final StringBuilder text = new StringBuilder();
+            if (status == null) {
+                text.append("Can't reach your home media server right now. ");
+            }
+            if (busy > 0) {
+                text.append(busy).append(busy == 1 ? " download" : " downloads")
+                        .append(" on the laptop (or in its queue). ");
+            }
+            if (notYet > 0) {
+                text.append(notYet).append(" not picked up by the laptop yet. ");
+            }
+            if (busy == 0 && notYet == 0 && !entries.isEmpty()) {
+                text.append("Last: ").append(entries.get(0).title).append(" — ")
+                        .append(entries.get(0).line).append(' ');
+            }
+            text.append("Tap to see the progress bars.");
+            final String summary = text.toString();
             ui(() -> saves.setSummary(summary));
         }, "home-media-saves").start();
     }

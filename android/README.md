@@ -132,8 +132,20 @@ while it can't is kept on the phone and sent later. The laptop (`~/HomeMedia/you
 service `home-media-inbox`) fetches it (YouTube: NewPipe Desktop's engine run headless; archive.org:
 straight from archive.org; torrents: aria2), adds title, description and picture where it has them,
 and files it: videos in the Jellyfin library "Saved Videos" (category *Saved videos*), songs in
-Music, audiobooks in Audiobookshelf, ebooks in Audiobookshelf's Ebooks. Settings → Home media →
-Recently saved shows the last few, with a torrent's progress.
+Music, audiobooks in Audiobookshelf, ebooks in Audiobookshelf's Ebooks.
+
+**Saving to Home Media** (`SavesActivity`, from 0.29.3-sync.14) shows each save with a bar, so you
+can see it is on its way: still on this phone (sent when the server can be reached), sent but not
+picked up by the laptop yet, in the laptop's queue (its place in line), downloading (the bar fills:
+percent, size, speed, time left, seeders), then saved or failed with the laptop's reason. It opens
+by itself after you save a torrent (Find torrents, a magnet link, a shared link), and from Find
+torrents' menu, the "… saved to Home Media" line of an automatic search, and Settings → Home media →
+Saving to Home Media. While open it looks again every 4 s and sends what waits on the phone. The
+laptop writes how each request is doing into `npsync-inbox-status` (`{id: {state, title, kind,
+message, at}}`, its newest 30); newer laptops add state `queued` with `position`, and `progress`,
+`done`, `size`, `speed`, `eta`, `peers`, `seeders` and `updated` (a 10 s heartbeat; quiet for 2 min
+is said). Without those the bar reads the message ("33% of 16.9 GB", "3 of 12"). The logic
+(`SaveProgress.java`) is tested on a computer: `android/saves-test/run.sh` (also in CI).
 
 **Whole YouTube playlists**: on a YouTube playlist's page, *Save to Home Media* (under Play all;
 shown when signed in), or long-press a playlist in a list (search, a channel's playlists, or a
@@ -259,7 +271,7 @@ and the screens follow its pages:
 - **Saved torrents** (`TorrentHistoryActivity`): what was saved.
 
 Not carried over: qBittorrent itself (connection, its search plugins, Transfers): Home Media
-downloads instead (Settings → Home media → Recently saved). Sites that draw their results with
+downloads instead (Find torrents → menu → Saving to Home Media shows each download's bar). Sites that draw their results with
 JavaScript, check for bots or need a login can't be read directly; Jackett or Prowlarr (with
 FlareSolverr) can. The exception is **sites built like The Pirate Bay** (`PirateBay.java`): their
 pages fill in the results with JavaScript from a search service that answers in JSON

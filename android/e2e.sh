@@ -64,9 +64,10 @@ adb install -r "$APK"
 
 log "it can install its own updates (SelfUpdate: the permissions and the installer's receiver)"
 PKGINFO=$(adb shell dumpsys package "$PKG" | tr -d '\r')
+# (Android shortens the receiver to org.schabi.newpipe.sync/.SelfUpdateReceiver)
 for want in android.permission.REQUEST_INSTALL_PACKAGES \
             android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION \
-            org.schabi.newpipe.sync.SelfUpdateReceiver; do
+            SelfUpdateReceiver; do
   grep -q "$want" <<< "$PKGINFO" || fail "the installed app lacks $want"
 done
 

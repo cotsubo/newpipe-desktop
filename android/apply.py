@@ -130,6 +130,11 @@ def main():
             sys.exit("apply: --cert-sha256 must be 64 hex digits")
         edit("app/src/main/java/org/schabi/newpipe/util/ReleaseVersionUtil.kt",
              '"cb84069bd68116bafae5ee4ee5b08a567aa6d898404e7cb12f9e756df5cf5cab"', f'"{cert}"')
+    # … about every hour, not every 6 (GitHub's downloads carry no Expires header, so NewPipe's
+    #   minimum is what applies), so a new version is installed within an hour or two …
+    edit("app/src/main/java/org/schabi/newpipe/util/ReleaseVersionUtil.kt",
+         "        val nowPlus6Hours = ZonedDateTime.now().plusHours(6)\n",
+         "        val nowPlus6Hours = ZonedDateTime.now().plusHours(1) // NewPipe Sync: hourly\n")
     # … and installs what it finds itself (sync/SelfUpdate.java): unasked while the app isn't in
     #   use (Android 12+, once allowed to install apps), else one tap on a notification. Not the
     #   browser, which NewPipe opens (still the fallback if this fails).

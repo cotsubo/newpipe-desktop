@@ -218,8 +218,9 @@ Run workflow.
 ### Updates on the phone
 
 From 0.29.3-sync.5 on, NewPipe Sync updates itself (`sync/SelfUpdate.java`). NewPipe's update
-check runs when the app opens and from the hourly background sync (at most every 6 hours; NewPipe's
-throttle), finds a newer `data.json`, and NewPipe Sync downloads the APK, checks that it is NewPipe
+check runs when the app opens and from the hourly background sync (at most hourly from sync.7 on:
+`apply.py` lowers NewPipe's 6-hour minimum, which is what applies since GitHub sends no Expires
+header), finds a newer `data.json`, and NewPipe Sync downloads the APK, checks that it is NewPipe
 Sync with the expected versionCode and our signing certificate, and gives it to Android's
 installer:
 

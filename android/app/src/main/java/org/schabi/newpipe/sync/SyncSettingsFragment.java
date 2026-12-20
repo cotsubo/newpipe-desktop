@@ -123,8 +123,8 @@ public final class SyncSettingsFragment extends BasePreferenceFragment {
         how.setVisible(!paired);
         if (!paired) {
             status.setTitle("Not paired with a Mac");
-            status.setSummary("NewPipe Sync keeps its subscriptions and playlists the same as "
-                    + "NewPipe on your Mac.");
+            status.setSummary("This phone's subscriptions and playlists stay on this phone. "
+                    + "Pairing keeps them the same as NewPipe on your Mac.");
         } else {
             status.setTitle("Paired with " + st.pairing.macName);
             final StringBuilder s = new StringBuilder();
@@ -151,9 +151,11 @@ public final class SyncSettingsFragment extends BasePreferenceFragment {
         final String newer = Upstream.newer(st);
         if (newer != null) {
             upstream.setTitle("NewPipe " + newer + " is out");
-            upstream.setSummary("NewPipe Sync is built on NewPipe " + Upstream.base()
-                    + ". Ask Claude to merge NewPipe " + newer + " into NewPipe Sync and the Mac "
-                    + "app. Tap to see what's new.");
+            upstream.setSummary("NewPipe Sync is built on NewPipe " + Upstream.base() + ". "
+                    + (paired
+                    ? "Ask Claude to merge NewPipe " + newer + " into NewPipe Sync and the Mac app."
+                    : "It comes to this phone in one of NewPipe Sync's own updates.")
+                    + " Tap to see what's new.");
         } else {
             upstream.setTitle("NewPipe Sync is built on NewPipe " + Upstream.base());
             upstream.setSummary(st.upstreamChecked > 0

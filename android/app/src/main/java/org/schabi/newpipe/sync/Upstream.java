@@ -49,9 +49,13 @@ final class Upstream {
                 ? st.upstreamTag.replaceFirst("^v", "") : null;
     }
 
+    /**
+     * The daily look, for a paired phone only. A phone that isn't paired with a Mac is someone's
+     * NewPipe Sync on its own: it has nobody to ask for a merge, so it doesn't look or notify.
+     */
     static void checkIfDue(final Context context) {
         final SyncState st = SyncState.load(context);
-        if (System.currentTimeMillis() - st.upstreamChecked > DAY_MS) {
+        if (st.pairing != null && System.currentTimeMillis() - st.upstreamChecked > DAY_MS) {
             check(context);
         }
     }
@@ -79,7 +83,9 @@ final class Upstream {
             st.upstreamChecked = System.currentTimeMillis();
             st.upstreamTag = tag;
             st.upstreamUrl = url;
-            tell = newer(st) != null && !tag.equals(st.upstreamNotified);
+            // not paired (a check asked for in Settings): shown there, no notification; pairing
+            // later still notifies, since nothing is marked as told
+            tell = st.pairing != null && newer(st) != null && !tag.equals(st.upstreamNotified);
             if (tell) {
                 st.upstreamNotified = tag;
             }

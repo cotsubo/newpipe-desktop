@@ -25,6 +25,24 @@ After that the phone syncs by itself: when NewPipe Sync opens, when you leave it
 hour, while it's on the same network as the Mac and NewPipe is open there. Phone: Settings →
 **Sync with your Mac** shows the last sync, Sync now and Unpair.
 
+### Another phone, kept apart
+
+To put NewPipe Sync on another phone without it touching yours, install it from the
+[download link](https://github.com/cotsubo/newpipe-desktop/releases/download/android-update/NewPipeSync.apk)
+and **don't pair it**.
+
+- A phone that isn't paired sends nothing to the Mac and gets nothing from it: its subscriptions,
+  playlists and history are its own. (Every paired phone shares the Mac's one library: what one
+  adds or removes reaches the others at their next sync.)
+- Home Media: sign in with a Jellyfin user of its own, or not at all. Signed in as you, it shares
+  your Continue watching, resume points and Save to Home requests.
+- Install it fresh rather than copying your phone onto it. The pairing is never copied, but
+  Android's phone-to-phone copy can carry the Home Media sign-in.
+- It gets NewPipe Sync's updates like any phone. It doesn't watch for new NewPipe releases or
+  show the "ask Claude to merge" notice: only a paired phone does (from 0.29.3-sync.13).
+- To give it your subscriptions and playlists once: NewPipe's Export database on yours, Import
+  database on it. That is a copy (your watch history included), not a link.
+
 ## How syncing works
 
 - The Mac is the hub; phones connect to it (port 47321, or the next free one). The Mac announces
@@ -348,7 +366,8 @@ cd android/build/NewPipe && ./gradlew assembleRelease -DpackageSuffix=.sync -Dve
 
 ## Merging a new NewPipe release
 
-Both apps watch TeamNewPipe's releases and say when one is out ("ask Claude to merge it"). Then:
+Both apps watch TeamNewPipe's releases and say when one is out ("ask Claude to merge it"; the
+phone only while it is paired with a Mac). Then:
 
 1. **NewPipe (the phone app)**: set `newpipe_tag` in `upstream.properties` to the new tag and
    `sync_revision` back to 1. Clone the new tag and run `apply.py` on it. If a patch in

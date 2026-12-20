@@ -81,8 +81,8 @@ public final class TorrentHistoryActivity extends AppCompatActivity {
         final LinearLayout root = TorrentUi.screen(this, "Saved torrents");
         final ListView list = new ListView(this);
         final TextView empty = TorrentUi.text(this, "Nothing saved yet. What Find torrents "
-                + "saves to Home Media shows up here; Settings → Home media → Recently saved "
-                + "shows how the downloads are going.", 14, false, true);
+                + "saves to Home Media shows up here; Find torrents → menu → Saving to Home "
+                + "Media shows how the downloads are going.", 14, false, true);
         final int pad = TorrentUi.dp(this, 16);
         empty.setPadding(pad, pad, pad, pad);
         root.addView(empty);

@@ -403,6 +403,13 @@ def add_home_media_to_app(np, edit, p):
          '                <data android:scheme="magnet" />\n'
          "            </intent-filter>\n"
          "        </activity>\n"
+         "        <!-- NewPipe Sync: Saving to Home Media, a bar for each save while the laptop\n"
+         "             downloads it -->\n"
+         "        <activity\n"
+         '            android:name=".homemedia.SavesActivity"\n'
+         '            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n'
+         '            android:exported="false"\n'
+         '            android:label="Saving to Home Media" />\n'
          "    </application>")
     # … and in the long-press menu of a YouTube or Internet Archive video
     edit(java + "info_list/dialog/StreamDialogDefaultEntry.java",

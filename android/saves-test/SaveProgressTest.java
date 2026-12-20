@@ -1,0 +1,388 @@
+package org.schabi.newpipe.homemedia;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Checks SaveProgress (Saving to Home Media's bars) without Android: android/saves-test/run.sh. */
+public final class SaveProgressTest {
+    private static int failures;
+    private static int checks;
+
+    private SaveProgressTest() {
+    }
+
+    public static void main(final String[] args) {
+        realEntriesToday();
+        fullerEntries();
+        phoneSide();
+        order();
+        unreachable();
+        realEntriesWithFields();
+        checking();
+        formats();
+        System.out.println(checks + " checks, " + failures + " failed");
+        if (failures > 0) {
+            System.exit(1);
+        }
+    }
+
+    /** What the laptop wrote on 2026-12-20 (youtube_inbox.py before the extra fields). */
+    private static void realEntriesToday() {
+        final long now = 1797801300L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        status.put("af3d", entry("downloading",
+                "VeggieTales [1993-2016] Collection [480p DVDRip]-CptCrunch", "video",
+                "33% of 16.9 GB", 1797799879.8867));
+        status.put("753e", entry("downloading", "Star Wars Episode I-VI 720p", "video",
+                "1% of 6.8 GB", 1797800180.377897));
+        status.put("9f13", entry("failed", "Stargate Atlantis S01-05", "video",
+                "This is 184 GB, too big to save from the phone.", 1797801282.1227095));
+        status.put("new1", entry("downloading", "Some.Movie.2001", "video",
+                "finding the files…", 1797801290.0));
+        status.put("done", entry("done", "Old.Film.1950", "video",
+                "In Home Media → Saved videos.", 1797790000.0));
+        status.put("same", entry("done", "Dup", "video", "Already saved.", 1797780000.0));
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(new ArrayList<>(), status, now,
+                10);
+        final SaveProgress.Entry veggie = find(rows, "af3d");
+        same("33% → downloading", SaveProgress.Phase.DOWNLOADING, veggie.phase);
+        near("33% → bar at 0.33", 0.33, veggie.fraction);
+        same("message shown as it is", "Downloading on the laptop: 33% of 16.9 GB", veggie.line);
+        near("1% → bar at 0.01", 0.01, find(rows, "753e").fraction);
+        final SaveProgress.Entry finding = find(rows, "new1");
+        near("finding the files → a moving bar", -1, finding.fraction);
+        same("finding the files → said", "Downloading on the laptop: finding the files…",
+                finding.line);
+        final SaveProgress.Entry failed = find(rows, "9f13");
+        same("failed", SaveProgress.Phase.FAILED, failed.phase);
+        same("failed says why", "✗ This is 184 GB, too big to save from the phone.",
+                failed.line);
+        same("done says where", "✓ In Home Media → Saved videos.", find(rows, "done").line);
+        same("already saved", "✓ Already saved.", find(rows, "same").line);
+        same("where for a video", "Home Media › Saved videos", veggie.where);
+        same("laptop's at (a float) read", 1797799879L, veggie.at);
+    }
+
+    /** What newer laptops add: queued with a place, bytes, speed, eta, seeders, heartbeat. */
+    private static void fullerEntries() {
+        final long now = 1797802000L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        final Map<String, Object> dl = entry("downloading", "VeggieTales", "video",
+                "34% of 16.9 GB", 1797799879.8867);
+        dl.put("progress", 0.3424);
+        dl.put("done", 5_780_000_000L);
+        dl.put("size", 16_880_000_000L);
+        dl.put("speed", 3_100_000);
+        dl.put("eta", 3580);
+        dl.put("peers", 9);
+        dl.put("seeders", 8);
+        dl.put("updated", (double) now - 4);
+        status.put("dl", dl);
+        final Map<String, Object> stuck = entry("downloading", "Star Wars", "video",
+                "1% of 6.8 GB", 1797800180.0);
+        stuck.put("progress", 0.0147);
+        stuck.put("done", 100_000_000L);
+        stuck.put("size", 6_800_000_000L);
+        stuck.put("speed", 0);
+        stuck.put("peers", 8);
+        stuck.put("seeders", 0);
+        stuck.put("updated", now - 600);
+        status.put("stuck", stuck);
+        final Map<String, Object> q2 = entry("queued", "Second", "video",
+                "waiting: 1 ahead of it", 1797801900.0);
+        q2.put("position", 2);
+        q2.put("updated", now - 3);
+        status.put("q2", q2);
+        final Map<String, Object> q1 = entry("queued", "First", "song", "next in line",
+                1797801950.0);
+        q1.put("position", 1);
+        status.put("q1", q1);
+        final Map<String, Object> pl = entry("downloading", "Piano EP", "song", "3 of 12",
+                1797801000.0);
+        pl.put("progress", 0.21);
+        status.put("pl", pl);
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(new ArrayList<>(), status, now,
+                10);
+        final SaveProgress.Entry d = find(rows, "dl");
+        near("progress wins over the message", 0.3424, d.fraction);
+        same("full line", "Downloading on the laptop: 34% · 5.8 GB of 16.9 GB · 3.1 MB/s · "
+                + "about 1 h left · 8 seeders", d.line);
+        final SaveProgress.Entry s = find(rows, "stuck");
+        same("no seeders, quiet laptop", "Downloading on the laptop: 1.5% · 100 MB of 6.8 GB "
+                + "· no one is sharing it right now (no news from the laptop for 10 min)",
+                s.line);
+        same("queued", SaveProgress.Phase.QUEUED, find(rows, "q1").phase);
+        near("queued → a moving bar", -1, find(rows, "q1").fraction);
+        same("next in line", "In the laptop's queue: next in line", find(rows, "q1").line);
+        same("second in line", "In the laptop's queue: number 2 in line",
+                find(rows, "q2").line);
+        same("song goes to Music", "Home Media › Music", find(rows, "q1").where);
+        near("playlist progress", 0.21, find(rows, "pl").fraction);
+        same("playlist line", "Downloading on the laptop: 21% · 3 of 12", find(rows, "pl").line);
+
+        // without "progress", "3 of 12" and done/size work too
+        final Map<String, Object> old = entry("downloading", "P", "song", "3 of 12", 1.0);
+        near("3 of 12", 0.25, SaveProgress.fraction(old));
+        final Map<String, Object> bytes = entry("downloading", "B", "video", "", 1.0);
+        bytes.put("done", 50);
+        bytes.put("size", 200);
+        near("done/size", 0.25, SaveProgress.fraction(bytes));
+        final Map<String, Object> pct = entry("downloading", "C", "video", "", 1.0);
+        pct.put("progress", 42);
+        near("progress given as a percent", 0.42, SaveProgress.fraction(pct));
+        near("comma decimals", 0.125, SaveProgress.fraction(entry("downloading", "D", "video",
+                "12,5 % of 3 GB", 1.0)));
+    }
+
+    /** What the phone sent: still on the phone, sent but not picked up, picked up. */
+    private static void phoneSide() {
+        final long now = 2_000_000_000L;
+        final List<SaveProgress.Sent> sent = new ArrayList<>();
+        sent.add(new SaveProgress.Sent("phone", "On.Phone", "video", now - 30, false, true));
+        sent.add(new SaveProgress.Sent("fresh", "Fresh", "video", now - 20, false, false));
+        sent.add(new SaveProgress.Sent("slow", "Slow", "ebook", now - 600, false, false));
+        sent.add(new SaveProgress.Sent("taken", "Phone's name", "video", now - 100, false,
+                false));
+        sent.add(new SaveProgress.Sent("ancient", "Ancient", "video", now - 3 * 24 * 3600,
+                false, false));
+        sent.add(new SaveProgress.Sent("plist", "Piano EP", "song", now - 10, true, false));
+        final Map<String, Object> status = new LinkedHashMap<>();
+        status.put("taken", entry("downloading", "", "video", "finding the files…",
+                (double) now - 80));
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(sent, status, now, 10);
+        final SaveProgress.Entry phone = find(rows, "phone");
+        same("still on the phone", SaveProgress.Phase.ON_PHONE, phone.phase);
+        near("on the phone → empty bar", 0, phone.fraction);
+        final SaveProgress.Entry fresh = find(rows, "fresh");
+        same("sent", SaveProgress.Phase.SENT, fresh.phase);
+        near("sent → a moving bar", -1, fresh.fraction);
+        same("sent, waiting", "Sent. Waiting for the laptop to pick it up…", fresh.line);
+        same("sent long ago while the laptop is busy",
+                "Sent. The laptop takes it after what it is downloading now.",
+                find(rows, "slow").line);
+        same("ebook goes to Ebooks", "Audiobookshelf › Ebooks", find(rows, "slow").where);
+        final SaveProgress.Entry taken = find(rows, "taken");
+        same("picked up", SaveProgress.Phase.DOWNLOADING, taken.phase);
+        same("the phone's name when the laptop has none", "Phone's name", taken.title);
+        same("the phone's time (asked), not the laptop's (taken)", now - 100, taken.at);
+        same("forgotten after two days", null, findOrNull(rows, "ancient"));
+        same("a playlist goes to Playlists", "Home Media › Playlists",
+                find(rows, "plist").where);
+
+        // nothing busy on the laptop and not picked up for 10 minutes: say so
+        final List<SaveProgress.Sent> one = new ArrayList<>();
+        one.add(new SaveProgress.Sent("slow", "Slow", "video", now - 600, false, false));
+        same("laptop off?", "Sent 10 min ago; the laptop hasn't picked it up yet. Is it on and "
+                + "online?", SaveProgress.build(one, new LinkedHashMap<>(), now, 10).get(0).line);
+
+        // the laptop keeps its newest 30: an old request that fell off isn't "not picked up"
+        final Map<String, Object> full = new LinkedHashMap<>();
+        for (int i = 0; i < 30; i++) {
+            full.put("x" + i, entry("done", "X" + i, "video", "In Home Media → Saved videos.",
+                    (double) now - 5000 + i));
+        }
+        final List<SaveProgress.Sent> old = new ArrayList<>();
+        old.add(new SaveProgress.Sent("gone", "Gone", "video", now - 9000, false, false));
+        same("fell off the laptop's list", null,
+                findOrNull(SaveProgress.build(old, full, now, 40), "gone"));
+    }
+
+    /** Downloading, then the queue by place, then sent, then on the phone, then finished. */
+    private static void order() {
+        final long now = 2_000_000_000L;
+        final List<SaveProgress.Sent> sent = new ArrayList<>();
+        sent.add(new SaveProgress.Sent("onphone", "P", "video", now - 5, false, true));
+        sent.add(new SaveProgress.Sent("sent", "S", "video", now - 6, false, false));
+        final Map<String, Object> status = new LinkedHashMap<>();
+        status.put("done-old", entry("done", "D1", "video", "", (double) now - 900));
+        status.put("q2", place(entry("queued", "Q2", "video", "", (double) now - 50), 2));
+        status.put("dl", entry("downloading", "DL", "video", "5% of 1 GB", (double) now - 300));
+        status.put("q1", place(entry("queued", "Q1", "video", "", (double) now - 40), 1));
+        status.put("done-new", entry("done", "D2", "video", "", (double) now - 100));
+        status.put("bad", entry("failed", "F", "video", "", (double) now - 500));
+        final List<SaveProgress.Entry> rows = SaveProgress.build(sent, status, now, 2);
+        final StringBuilder ids = new StringBuilder();
+        for (final SaveProgress.Entry e : rows) {
+            ids.append(e.id).append(' ');
+        }
+        same("order", "dl q1 q2 sent onphone done-new bad", ids.toString().trim());
+        same("empty failed message", "✗ Didn't work.", find(rows, "bad").line);
+        same("empty done message", "✓ Saved in Home Media › Saved videos.",
+                find(rows, "done-new").line);
+    }
+
+    /** The server can't be reached: only the phone's own list. */
+    private static void unreachable() {
+        final long now = 2_000_000_000L;
+        final List<SaveProgress.Sent> sent = new ArrayList<>();
+        sent.add(new SaveProgress.Sent("a", "A", "video", now - 3 * 24 * 3600, false, false));
+        final List<SaveProgress.Entry> rows = SaveProgress.build(sent, null, now, 10);
+        same("kept while the server can't be asked", 1, rows.size());
+        same("says it can't look", "Sent. Can't reach your home media server right now to see "
+                + "how it's going.", rows.get(0).line);
+    }
+
+    /** What the laptop wrote at 15:43 CST once the fields were live. */
+    private static void realEntriesWithFields() {
+        final long now = 1797803005L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        final Map<String, Object> q = entry("queued", "Album – Piano EP", "song", "next in line",
+                1797802993.4436395);
+        q.put("position", 1);
+        q.put("updated", 1797802993.496113);
+        status.put("39f1", q);
+        final Map<String, Object> v = entry("downloading",
+                "VeggieTales [1993-2016] Collection [480p DVDRip]-CptCrunch", "video",
+                "55% of 16.9 GB", 1797799879.8867);
+        v.put("progress", 0.5598);
+        v.put("done", 9449258673L);
+        v.put("size", 16878911153L);
+        v.put("speed", 3304812);
+        v.put("eta", 2248);
+        v.put("peers", 33);
+        v.put("seeders", 12);
+        v.put("updated", 1797803003.4923627);
+        status.put("af3d", v);
+        final Map<String, Object> sw = entry("downloading", "Star Wars", "video",
+                "3% of 6.8 GB", 1797800180.377897);
+        sw.put("progress", 0.0341);
+        sw.put("done", 231880000L);
+        sw.put("size", 6800000000L);
+        sw.put("speed", 0);
+        sw.put("peers", 7);
+        sw.put("seeders", 0);
+        sw.put("updated", 1797803003.49);
+        status.put("753e", sw);
+        final Map<String, Object> slot = entry("queued", "Waiting.For.A.Slot", "video",
+                "waiting: 2 ahead of it", 1797802900.0);
+        slot.put("position", 3);
+        slot.put("progress", 0.12);
+        slot.put("done", 120);
+        slot.put("size", 1000);
+        status.put("slot", slot);
+        final Map<String, Object> pl = entry("downloading", "Piano EP", "song",
+                "adding it to Home Media…", 1797802990.0);
+        pl.put("progress", 1.0);
+        status.put("pl", pl);
+        final Map<String, Object> find = entry("downloading", "New.One", "video",
+                "finding the files…", 1797803000.0);
+        find.put("peers", 4);
+        find.put("seeders", 2);
+        status.put("find", find);
+        final Map<String, Object> yt = entry("downloading", "A YouTube video", "video",
+                "starting…", 1797803001.0);
+        status.put("yt", yt);
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(new ArrayList<>(), status, now,
+                10);
+        same("real queued", "In the laptop's queue: next in line", find(rows, "39f1").line);
+        near("real queued → a moving bar", -1, find(rows, "39f1").fraction);
+        same("real downloading", "Downloading on the laptop: 55% · 9.4 GB of 16.9 GB · "
+                + "3.3 MB/s · about 37 min left · 12 seeders", find(rows, "af3d").line);
+        near("real downloading bar", 0.5598, find(rows, "af3d").fraction);
+        same("stalled", "Downloading on the laptop: 3.4% · 232 MB of 6.8 GB · no one is sharing "
+                + "it right now", find(rows, "753e").line);
+        same("waiting for a slot, partly there", "In the laptop's queue: number 3 in line (12% "
+                + "downloaded)", find(rows, "slot").line);
+        near("waiting for a slot keeps its bar", 0.12, find(rows, "slot").fraction);
+        same("playlist being added", "Downloading on the laptop: 100% · adding it to Home "
+                + "Media…", find(rows, "pl").line);
+        same("finding the files with seeders", "Downloading on the laptop: finding the files… · "
+                + "2 seeders", find(rows, "find").line);
+        same("starting (old-style)", "Downloading on the laptop: starting…",
+                find(rows, "yt").line);
+        same("order: downloading by when, then the queue by place",
+                "af3d 753e pl find yt 39f1 slot", ids(rows));
+    }
+
+    private static String ids(final List<SaveProgress.Entry> rows) {
+        final StringBuilder sb = new StringBuilder();
+        for (final SaveProgress.Entry e : rows) {
+            sb.append(e.id).append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    private static void checking() {
+        final long now = 2_000_000_000L;
+        final List<SaveProgress.Sent> sent = new ArrayList<>();
+        sent.add(new SaveProgress.Sent("p", "P", "video", now - 1, false, true));
+        sent.add(new SaveProgress.Sent("s", "S", "video", now - 900, false, false));
+        final List<SaveProgress.Entry> rows = SaveProgress.build(sent, null, now, 10, true);
+        same("first look: sending", "Sending it to your home media server…",
+                find(rows, "p").line);
+        near("sending → a moving bar", -1, find(rows, "p").fraction);
+        same("first look: asking", "Sent. Asking the laptop how it is going…",
+                find(rows, "s").line);
+    }
+
+    private static void formats() {
+        same("bytes GB", "16.9 GB", SaveProgress.bytes(16_880_000_000L));
+        same("bytes MB", "850 MB", SaveProgress.bytes(850_000_000L));
+        same("bytes kB", "12 kB", SaveProgress.bytes(12_345));
+        same("duration s", "45 s", SaveProgress.duration(45));
+        same("duration min", "9 min", SaveProgress.duration(540));
+        same("duration h", "2 h 5 min", SaveProgress.duration(7500));
+        same("percent", "33%", SaveProgress.percent(0.3399));
+        same("small percent", "1.5%", SaveProgress.percent(0.0147));
+        same("phase seeding = saved", SaveProgress.Phase.DONE, SaveProgress.phase("seeding"));
+        same("phase unknown = busy", SaveProgress.Phase.DOWNLOADING,
+                SaveProgress.phase("fetching"));
+    }
+
+    private static Map<String, Object> entry(final String state, final String title,
+                                             final String kind, final String message,
+                                             final double at) {
+        final Map<String, Object> m = new LinkedHashMap<>();
+        m.put("state", state);
+        m.put("title", title);
+        m.put("kind", kind);
+        m.put("message", message);
+        m.put("at", at);
+        return m;
+    }
+
+    private static Map<String, Object> place(final Map<String, Object> m, final int position) {
+        m.put("position", position);
+        return m;
+    }
+
+    private static SaveProgress.Entry find(final List<SaveProgress.Entry> rows, final String id) {
+        final SaveProgress.Entry e = findOrNull(rows, id);
+        if (e == null) {
+            throw new AssertionError("no row " + id);
+        }
+        return e;
+    }
+
+    private static SaveProgress.Entry findOrNull(final List<SaveProgress.Entry> rows,
+                                                 final String id) {
+        for (final SaveProgress.Entry e : rows) {
+            if (e.id.equals(id)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    private static void same(final String what, final Object want, final Object got) {
+        checks++;
+        if (want == null ? got != null : !want.equals(got)) {
+            failures++;
+            System.out.println("FAIL " + what + "\n  want: " + want + "\n  got:  " + got);
+        }
+    }
+
+    private static void near(final String what, final double want, final double got) {
+        checks++;
+        if (Math.abs(want - got) > 1e-6) {
+            failures++;
+            System.out.println("FAIL " + what + ": want " + want + ", got " + got);
+        }
+    }
+}

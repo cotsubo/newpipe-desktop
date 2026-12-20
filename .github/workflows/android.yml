@@ -33,6 +33,11 @@ jobs:
       - name: Test Smart shuffle's order
         run: bash android/shuffle-test/run.sh
 
+      # Saving to Home Media's bars: the laptop's status (real entries and the fuller ones) and
+      # what the phone sent become the right rows and bars (android/saves-test)
+      - name: Test Saving to Home Media's bars
+        run: bash android/saves-test/run.sh
+
       - name: Get NewPipe
         run: |
           TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)

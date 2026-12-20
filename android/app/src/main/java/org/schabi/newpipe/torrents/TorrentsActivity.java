@@ -31,6 +31,8 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
+import org.schabi.newpipe.homemedia.SaveToHome;
+import org.schabi.newpipe.homemedia.SavesActivity;
 import org.schabi.newpipe.util.ThemeHelper;
 
 import java.io.BufferedReader;
@@ -56,6 +58,7 @@ public final class TorrentsActivity extends AppCompatActivity {
     private static final int MENU_SOURCES = 1;
     private static final int MENU_RULES = 2;
     private static final int MENU_HISTORY = 3;
+    private static final int MENU_SAVING = 4;
     private static final int TYPE_ITEM = 0;
     private static final int TYPE_RESULT = 1;
     private static final int TYPE_MORE = 2;
@@ -166,12 +169,18 @@ public final class TorrentsActivity extends AppCompatActivity {
         h.addView(auto);
         status = TorrentUi.text(this, "", 14, false, true);
         status.setPadding(0, pad / 4, 0, 0);
+        status.setOnClickListener(v -> {          // "… saved to Home Media (tap: …)"
+            if (job != null && job.auto) {
+                SavesActivity.open(this, 0);
+            }
+        });
         h.addView(status);
         return h;
     }
 
     @Override
     public boolean onCreateOptionsMenu(final Menu menu) {
+        menu.add(0, MENU_SAVING, 0, "Saving to Home Media");
         menu.add(0, MENU_SOURCES, 0, "Sources");
         menu.add(0, MENU_RULES, 1, "Picking the best match");
         menu.add(0, MENU_HISTORY, 2, "Saved torrents");
@@ -192,6 +201,9 @@ public final class TorrentsActivity extends AppCompatActivity {
                 return true;
             case MENU_HISTORY:
                 startActivity(new Intent(this, TorrentHistoryActivity.class));
+                return true;
+            case MENU_SAVING:
+                SavesActivity.open(this, 0);
                 return true;
             default:
                 return super.onOptionsItemSelected(item);
@@ -402,6 +414,9 @@ public final class TorrentsActivity extends AppCompatActivity {
         }
         if (job.auto) {
             sb.append(" · ").append(sent).append(" saved to Home Media");
+            if (sent > 0) {
+                sb.append(" (tap to see how they're doing)");
+            }
             if (skipped > 0) {
                 sb.append(" · ").append(skipped).append(" skipped (saved before)");
             }
@@ -668,6 +683,7 @@ public final class TorrentsActivity extends AppCompatActivity {
                 kind -> {
                     final Context app = getApplicationContext();
                     final Finder.Job j = job;
+                    final long since = System.currentTimeMillis() / 1000;
                     Toast.makeText(app, "Saving " + TorrentUi.plural(chosen.size(), "torrent")
                             + "…", Toast.LENGTH_SHORT).show();
                     new Thread(() -> {
@@ -676,7 +692,7 @@ public final class TorrentsActivity extends AppCompatActivity {
                         for (final Map.Entry<String, TorrentResult> e : chosen.entrySet()) {
                             final int item = Integer.parseInt(e.getKey().split(":")[0]);
                             try {
-                                TorrentUi.saveBlocking(app, e.getValue(), kind,
+                                TorrentUi.queueBlocking(app, e.getValue(), kind,
                                         j.items.get(item).query);
                                 ok++;
                             } catch (final Exception ex) {
@@ -689,18 +705,23 @@ public final class TorrentsActivity extends AppCompatActivity {
                                 ticked.keySet().removeAll(chosen.keySet());
                                 refresh();
                             }
-                            final String msg = failed.isEmpty()
-                                    ? "Saving " + TorrentUi.plural(saved, "torrent")
-                                    + " to Home Media."
-                                    : saved + " saved; couldn't save:\n" + String.join("\n",
-                                    failed);
                             if (failed.isEmpty()) {
-                                Toast.makeText(app, msg, Toast.LENGTH_LONG).show();
+                                TorrentUi.showSaving(this, since);
                             } else if (!isFinishing()) {
-                                new AlertDialog.Builder(this).setMessage(msg)
-                                        .setPositiveButton(android.R.string.ok, null).show();
+                                // the list of what didn't go first; then the bars
+                                new AlertDialog.Builder(this).setMessage(saved
+                                                + " saved; couldn't save:\n"
+                                                + String.join("\n", failed))
+                                        .setPositiveButton(android.R.string.ok, (d, w) -> {
+                                            if (saved > 0) {
+                                                TorrentUi.showSaving(this, since);
+                                            }
+                                        }).show();
                             }
                         });
+                        if (saved > 0) {
+                            SaveToHome.flush(app);
+                        }
                     }, "torrent-save-ticked").start();
                 });
     }

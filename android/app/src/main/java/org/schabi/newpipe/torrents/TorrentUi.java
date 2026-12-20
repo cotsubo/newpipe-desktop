@@ -18,6 +18,7 @@ import androidx.appcompat.widget.Toolbar;
 
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.homemedia.SaveToHome;
+import org.schabi.newpipe.homemedia.SavesActivity;
 import org.schabi.newpipe.util.ThemeHelper;
 
 import java.util.function.Consumer;
@@ -124,41 +125,73 @@ final class TorrentUi {
         return Web.magnetFor(meta, r.title);
     }
 
-    /** Saves one result to Home Media and notes it in the history. Network: not on the UI thread. */
-    static String saveBlocking(final Context c, final TorrentResult r, final String kind,
-                               final String item) throws Exception {
+    /**
+     * Keeps one result's request on the phone (not sent yet) and notes it in the history.
+     * Network only for a .torrent link that must be read first: not on the UI thread.
+     */
+    static void queueBlocking(final Context c, final TorrentResult r, final String kind,
+                              final String item) throws Exception {
         final String link = linkFor(r);
-        final int left = SaveToHome.saveNow(c, link, kind, r.title);
+        SaveToHome.queueNow(c, link, kind, r.title);
         if (r.infohash == null) {
             r.infohash = Matching.infohashFromMagnet(link);
         }
         TorrentStore.addHistory(c, item, r, kind);
         r.picked = true;
         r.seen = true;
+    }
+
+    /** Saves one result to Home Media and notes it in the history. Network: not on the UI thread. */
+    static String saveBlocking(final Context c, final TorrentResult r, final String kind,
+                               final String item) throws Exception {
+        queueBlocking(c, r, kind, item);
+        final int left = SaveToHome.flush(c);
         return left == 0 ? "Saving to Home Media: " + r.title
                 : "Saved on the phone; it goes to Home Media when the server can be reached: "
                 + r.title;
     }
 
-    /** Saves one result in the background, then tells you and runs {@code done}. */
+    /**
+     * Saves one result in the background, then shows it on its way (Saving to Home Media, with
+     * its bar) and runs {@code done}.
+     */
     static void save(final Activity a, final TorrentResult r, final String kind,
                      final String item, final Runnable done) {
         final Context app = a.getApplicationContext();
+        final long since = System.currentTimeMillis() / 1000;
         new Thread(() -> {
-            String msg;
+            String error = null;
             try {
-                msg = saveBlocking(app, r, kind, item);
+                queueBlocking(app, r, kind, item);
             } catch (final Exception e) {
-                msg = "Couldn't save " + r.title + ": " + e.getMessage();
+                error = "Couldn't save " + r.title + ": " + e.getMessage();
             }
-            final String text = msg;
+            final String failed = error;
             post(() -> {
-                Toast.makeText(app, text, Toast.LENGTH_LONG).show();
+                if (failed != null) {
+                    Toast.makeText(app, failed, Toast.LENGTH_LONG).show();
+                } else {
+                    showSaving(a, since);
+                }
                 if (done != null) {
                     done.run();
                 }
             });
+            if (failed == null) {
+                SaveToHome.flush(app);
+            }
         }, "torrent-save").start();
+    }
+
+    /** Saving to Home Media, the new ones marked; a toast when the screen is gone. */
+    static void showSaving(final Activity a, final long since) {
+        if (a.isFinishing() || a.isDestroyed()) {
+            Toast.makeText(a.getApplicationContext(), "Saving to Home Media. Find torrents → "
+                    + "menu → Saving to Home Media shows how it is going.", Toast.LENGTH_LONG)
+                    .show();
+            return;
+        }
+        SavesActivity.open(a, since);
     }
 
     /** "1 result", "2 results", "3 good matches". */

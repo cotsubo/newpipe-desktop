@@ -147,6 +147,17 @@ message, at}}`, its newest 30); newer laptops add state `queued` with `position`
 is said). Without those the bar reads the message ("33% of 16.9 GB", "3 of 12"). The logic
 (`SaveProgress.java`) is tested on a computer: `android/saves-test/run.sh` (also in CI).
 
+Tap a save there (from 0.29.3-sync.15) to **stop** it (on its way: the laptop stops downloading
+it and deletes what it got; a whole playlist keeps the videos already saved), **delete** it (saved:
+the laptop deletes its files, or the playlist and its folder, from Home Media on every device;
+failed: what it had downloaded), **not send** it (still on the phone), or **take it off the list**
+(finished ones, on this phone only). Stop and delete ask first. The phone writes them beside the
+requests, under `commands` in `npsync-inbox` (`[{id, action: "stop"|"delete", target: <request
+id>, at}]`, its last 50, kept on the phone until sent); the laptop answers on the target's status
+entry: state `stopped` or `deleted`, and `command: {id, ok, message}` (`ok: false` says why it
+couldn't). Until then the row says "Stopping it on the laptop…" (after 2 min without an answer it
+says so).
+
 **Whole YouTube playlists**: on a YouTube playlist's page, *Save to Home Media* (under Play all;
 shown when signed in), or long-press a playlist in a list (search, a channel's playlists, or a
 bookmarked one in Library) → *Save to Home Media*, or Share a `youtube.com/playlist?list=` link;

@@ -20,6 +20,7 @@ public final class SaveProgressTest {
         order();
         unreachable();
         realEntriesWithFields();
+        stopAndDelete();
         checking();
         formats();
         System.out.println(checks + " checks, " + failures + " failed");
@@ -306,6 +307,114 @@ public final class SaveProgressTest {
             sb.append(e.id).append(' ');
         }
         return sb.toString().trim();
+    }
+
+    /** Stop and delete: on the phone, on its way, answered, refused; and hidden rows. */
+    private static void stopAndDelete() {
+        final long now = 2_000_000_000L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        final Map<String, Object> dl = entry("downloading", "DogCart1947", "video",
+                "0% of 15 MB", (double) now - 300);
+        dl.put("size", 15_000_000);
+        dl.put("done", 0);
+        dl.put("seeders", 0);
+        status.put("dl", dl);
+        final Map<String, Object> dl2 = entry("downloading", "Moving", "video", "20% of 5 GB",
+                (double) now - 300);
+        dl2.put("progress", 0.2);
+        dl2.put("size", 5_000_000_000L);
+        dl2.put("done", 1_000_000_000L);
+        dl2.put("speed", 2_800_000);
+        dl2.put("seeders", 0);
+        dl2.put("peers", 6);
+        status.put("dl2", dl2);
+        status.put("done", entry("done", "Old.Film", "video", "In Home Media → Saved videos.",
+                (double) now - 4000));
+        status.put("gone", entry("deleted", "Gone.Film", "video", "Deleted from Home Media.",
+                (double) now - 5000));
+        status.put("halt", entry("stopped", "Halted", "video",
+                "Stopped; what it had downloaded is deleted.", (double) now - 6000));
+        final Map<String, Object> refused = entry("done", "Kept.Film", "video",
+                "In Home Media → Saved videos.", (double) now - 7000);
+        final Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("id", "c-refused");
+        answer.put("action", "delete");
+        answer.put("ok", false);
+        answer.put("message", "Its files aren't in a Home Media folder.");
+        refused.put("command", answer);
+        status.put("refused", refused);
+        final Map<String, Object> answered = entry("stopped", "Was.Downloading", "video",
+                "Stopped; what it had downloaded is deleted.", (double) now - 100);
+        final Map<String, Object> ok = new LinkedHashMap<>();
+        ok.put("id", "c-ok");
+        ok.put("ok", true);
+        answered.put("command", ok);
+        status.put("answered", answered);
+        status.put("hiddenDone", entry("done", "Hidden", "video", "", (double) now - 8000));
+        status.put("hiddenBusy", entry("downloading", "Busy", "video", "5% of 1 GB",
+                (double) now - 8000));
+
+        final List<SaveProgress.Sent> sent = new ArrayList<>();
+        sent.add(new SaveProgress.Sent("fresh", "Fresh", "video", now - 20, false, false));
+        final List<SaveProgress.Command> commands = new ArrayList<>();
+        commands.add(new SaveProgress.Command("c1", "stop", "dl", now - 5, false));
+        commands.add(new SaveProgress.Command("c2", "delete", "done", now - 500, false));
+        commands.add(new SaveProgress.Command("c3", "stop", "fresh", now - 3, true));
+        commands.add(new SaveProgress.Command("c-refused", "delete", "refused", now - 60,
+                false));
+        commands.add(new SaveProgress.Command("c-ok", "stop", "answered", now - 50, false));
+        final java.util.Set<String> hidden = new java.util.HashSet<>();
+        hidden.add("hiddenDone");
+        hidden.add("hiddenBusy");
+        hidden.add("gone");
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(sent, status, now, 20, false,
+                commands, hidden);
+        final SaveProgress.Entry stopping = find(rows, "dl");
+        same("stopping", "Stopping it on the laptop…", stopping.line);
+        same("stopping keeps its phase", SaveProgress.Phase.DOWNLOADING, stopping.phase);
+        same("stopping is pending", "stop", stopping.pending);
+        near("stopping → a moving bar", -1, stopping.fraction);
+        same("busy while stopping", true, stopping.busy());
+        final SaveProgress.Entry deleting = find(rows, "done");
+        same("no answer for 8 min", "Asked the laptop 8 min ago to delete it; no answer yet. "
+                + "Is it on? (Its Home Media software may need an update.)", deleting.line);
+        same("a saved one being deleted shows a bar", true, deleting.busy());
+        same("…but isn't on its way", false, deleting.active());
+        same("stop waiting on the phone", "Stopping it: waits on this phone until your server "
+                + "can be reached.", find(rows, "fresh").line);
+        same("refused", "Couldn't delete it: Its files aren't in a Home Media folder.",
+                find(rows, "refused").line);
+        same("refused: nothing pending", "", find(rows, "refused").pending);
+        same("answered: the laptop's word", "■ Stopped; what it had downloaded is deleted.",
+                find(rows, "answered").line);
+        same("answered: nothing pending", "", find(rows, "answered").pending);
+        same("stopped", SaveProgress.Phase.STOPPED, find(rows, "halt").phase);
+        same("stopped line", "■ Stopped; what it had downloaded is deleted.",
+                find(rows, "halt").line);
+        same("hidden finished row", null, findOrNull(rows, "hiddenDone"));
+        same("hidden deleted row", null, findOrNull(rows, "gone"));
+        same("a hidden row that is busy still shows", "hiddenBusy",
+                find(rows, "hiddenBusy").id);
+        same("no full copy, but parts come in", "Downloading on the laptop: 20% · 1.0 GB of "
+                + "5.0 GB · 2.8 MB/s · 6 peers", find(rows, "dl2").line);
+
+        // without a command: a deleted entry, and the phase words
+        final Map<String, Object> one = new LinkedHashMap<>();
+        one.put("d", entry("deleted", "D", "video", "", (double) now));
+        same("deleted with no message", "🗑 Deleted from Home Media.",
+                SaveProgress.build(new ArrayList<>(), one, now, 5).get(0).line);
+        same("phase cancelled", SaveProgress.Phase.STOPPED, SaveProgress.phase("cancelled"));
+        same("phase removed", SaveProgress.Phase.DELETED, SaveProgress.phase("removed"));
+
+        // a playlist is marked, for "Delete the playlist"
+        final Map<String, Object> pl = new LinkedHashMap<>();
+        final Map<String, Object> p1 = entry("done", "Piano EP", "song",
+                "3 songs — Home Media › Playlists", (double) now);
+        p1.put("playlist", true);
+        pl.put("p", p1);
+        same("playlist flag", true, SaveProgress.build(new ArrayList<>(), pl, now, 5).get(0)
+                .playlist);
     }
 
     private static void checking() {

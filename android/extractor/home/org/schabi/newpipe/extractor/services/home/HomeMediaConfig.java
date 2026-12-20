@@ -483,6 +483,49 @@ public final class HomeMediaConfig {
         }
     }
 
+    /**
+     * Ask the laptop to stop a request ({@code "stop"}: it stops downloading and deletes what it
+     * got so far) or to delete what one saved ({@code "delete"}). Kept beside the requests, under
+     * "commands"; the laptop answers on the target's status entry ("command": {id, ok, message}).
+     * Network.
+     */
+    public static void sendCommand(final String id, final String action, final String target,
+                                   final long atSeconds) throws IOException, ExtractionException {
+        final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
+        final JsonObject prefs = getJson(path);
+        JsonObject custom = prefs.getObject("CustomPrefs");
+        if (custom == null) {
+            custom = new JsonObject();
+            prefs.put("CustomPrefs", custom);
+        }
+        JsonArray list;
+        try {
+            list = JsonParser.array().from(custom.getString("commands", "[]"));
+        } catch (final JsonParserException e) {
+            list = new JsonArray();
+        }
+        for (final Object o : list) {
+            if (o instanceof JsonObject && id.equals(((JsonObject) o).getString("id"))) {
+                return;                      // already there (sent before, answer lost)
+            }
+        }
+        final JsonObject cmd = new JsonObject();
+        cmd.put("id", id);
+        cmd.put("action", action);
+        cmd.put("target", target);
+        cmd.put("at", atSeconds);
+        list.add(cmd);
+        while (list.size() > 50) {
+            list.remove(0);
+        }
+        custom.put("commands", JsonWriter.string(list));
+        final Response r = NewPipe.getDownloader().postWithContentTypeJson(address() + path,
+                headers(token), JsonWriter.string(prefs).getBytes(StandardCharsets.UTF_8));
+        if (r.responseCode() >= 400) {
+            throw new ExtractionException("The server answered " + r.responseCode());
+        }
+    }
+
     /** How the requests are doing: {id: {state, title, kind, message, at}}. Network. */
     public static JsonObject saveStatus() throws IOException, ExtractionException {
         final JsonObject prefs = getJson(INBOX_STATUS + "?userId=" + userId

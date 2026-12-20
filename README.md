@@ -36,7 +36,7 @@ What it does:
 ## Install on Debian
 
 ```sh
-sudo apt install ./newpipe-desktop_1.1.3_all.deb
+sudo apt install ./newpipe-desktop_1.1.4_all.deb
 ```
 
 apt also installs what the app needs from Debian (a Java runtime, WebKitGTK and GStreamer).
@@ -44,7 +44,7 @@ NewPipe then shows up in the app grid. Your library lives in `~/.local/share/new
 
 ## Install on a Mac
 
-1. Open `NewPipe-1.1.3-mac.dmg` and drag **NewPipe** onto **Applications**.
+1. Open `NewPipe-1.1.4-mac.dmg` and drag **NewPipe** onto **Applications**.
 2. The app is not signed with an Apple developer account, so macOS blocks it the first time.
    Open it once, then go to **System Settings → Privacy & Security** and click
    **Open Anyway**. (On macOS 14 and older you can instead right-click the app and choose
@@ -131,6 +131,8 @@ YouTube changes often, and NewPipe Extractor follows. When videos stop loading:
 2. Put it in `backend/build.gradle.kts` (`NewPipeExtractor:vX.Y.Z`), and in
    `Upstream.EXTRACTOR` (`backend/src/main/java/npd/Upstream.java`).
 3. Rebuild and run `scripts/smoke-test.sh`, then rebuild the installers.
+4. NewPipe Sync: put the same tag in `extractor_tag` in `android/upstream.properties` and raise
+   `sync_revision` (see android/README.md).
 
 ## License
 

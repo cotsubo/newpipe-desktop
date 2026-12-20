@@ -16,7 +16,7 @@ tasks.withType<JavaCompile> {
 }
 
 dependencies {
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
     implementation("org.xerial:sqlite-jdbc:3.55.0.0")
     // the JSON library NewPipe Extractor itself uses, at the same version
     implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")

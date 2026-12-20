@@ -177,25 +177,28 @@ def main():
         f.write("\n## NewPipe Sync\n-keep class org.schabi.newpipe.sync.** { *; }\n-keep class npd.sync.** { *; }\n-keep class org.schabi.newpipe.homemedia.** { *; }\n-keep class org.schabi.newpipe.extractor.services.home.** { *; }\n")
 
     # 9. NewPipe Extractor with our fixes (android/extractor/*.patch, e.g. videos that stop after a
-    #    minute): a copy of the extractor version this NewPipe uses, next to the checkout, built
-    #    in with NewPipe's own switch for a local extractor.
+    #    minute): a copy of the extractor version this NewPipe uses (or the newer one
+    #    upstream.properties names in extractor_tag), next to the checkout, built in with
+    #    NewPipe's own switch for a local extractor.
     patches = sorted((HERE / "extractor").glob("*.patch"))
     if True:   # always now: Home Media (android/extractor/home) is added to the extractor too
         toml = (np / "gradle/libs.versions.toml").read_text(encoding="utf-8")
         ref = re.search(r'^teamnewpipe-newpipe-extractor = "([^"]+)"', toml, re.M)
         if not ref:
             sys.exit("apply: could not find NewPipe Extractor's version in gradle/libs.versions.toml")
+        version = p.get("extractor_tag") or ref.group(1)
+        print(f"apply: NewPipe Extractor {version}", file=sys.stderr)
         ext = np.parent / "NewPipeExtractor"
         if ext.exists():
             sys.exit(f"apply: {ext} exists already; remove it (apply.py makes a fresh copy)")
         url = "https://github.com/TeamNewPipe/NewPipeExtractor.git"
         git = dict(check=True, stdout=sys.stderr)   # stdout carries the version lines below
-        if re.fullmatch(r"[0-9a-f]{7,40}", ref.group(1)):   # pinned to a commit, not a tag
+        if re.fullmatch(r"[0-9a-f]{7,40}", version):   # pinned to a commit, not a tag
             subprocess.run(["git", "init", "-q", str(ext)], **git)
-            subprocess.run(["git", "-C", str(ext), "fetch", "-q", "--depth", "1", url, ref.group(1)], **git)
+            subprocess.run(["git", "-C", str(ext), "fetch", "-q", "--depth", "1", url, version], **git)
             subprocess.run(["git", "-C", str(ext), "checkout", "-q", "FETCH_HEAD"], **git)
         else:
-            subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", ref.group(1), url, str(ext)], **git)
+            subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", version, url, str(ext)], **git)
         for patch in patches:
             subprocess.run(["git", "-C", str(ext), "apply", str(patch)], **git)
         add_home_media_to_extractor(ext)
@@ -256,19 +259,33 @@ def add_home_media_to_extractor(ext):
     shutil.copytree(HERE / "extractor/home", src, dirs_exist_ok=True)
     shutil.copytree(HERE / "extractor/archive", src, dirs_exist_ok=True)
     pkg = src / "org/schabi/newpipe/extractor"
-    edit_file(pkg / "ServiceList.java",
-              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n",
-              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService;\n"
-              "import org.schabi.newpipe.extractor.services.home.HomeMediaService;\n"
-              "import org.schabi.newpipe.extractor.services.archive.ArchiveService;\n")
-    edit_file(pkg / "ServiceList.java",
-              "    public static final BandcampService Bandcamp = new BandcampService(4);\n",
-              "    public static final BandcampService Bandcamp = new BandcampService(4);\n"
-              "    public static final HomeMediaService HomeMedia = new HomeMediaService(5);\n"
-              "    public static final ArchiveService InternetArchive = new ArchiveService(6);\n")
-    edit_file(pkg / "ServiceList.java",
-              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp);",
-              "            YouTube, SoundCloud, MediaCCC, PeerTube, Bandcamp, HomeMedia, InternetArchive);")
+    # the list of services is Kotlin since NewPipe Extractor 0.27.2 (the services stay Java)
+    services = ext / "extractor/src/main/kotlin/org/schabi/newpipe/extractor/ServiceList.kt"
+    edit_file(services,
+              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService\n",
+              "import org.schabi.newpipe.extractor.services.bandcamp.BandcampService\n"
+              "import org.schabi.newpipe.extractor.services.home.HomeMediaService\n"
+              "import org.schabi.newpipe.extractor.services.archive.ArchiveService\n")
+    edit_file(services,
+              "    @JvmField\n"
+              "    public val Bandcamp: BandcampService = BandcampService(4)\n",
+              "    @JvmField\n"
+              "    public val Bandcamp: BandcampService = BandcampService(4)\n"
+              "\n"
+              "    @JvmField\n"
+              "    public val HomeMedia: HomeMediaService = HomeMediaService(5)\n"
+              "\n"
+              "    @JvmField\n"
+              "    public val InternetArchive: ArchiveService = ArchiveService(6)\n")
+    edit_file(services,
+              "        PeerTube,\n"
+              "        Bandcamp\n"
+              "    )",
+              "        PeerTube,\n"
+              "        Bandcamp,\n"
+              "        HomeMedia,\n"
+              "        InternetArchive\n"
+              "    )")
     edit_file(pkg / "MediaFormat.java",
               '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n',
               '    WEBM      (0x20,  "WebM",      "webm", "video/webm"),\n'

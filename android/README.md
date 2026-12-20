@@ -180,7 +180,7 @@ there but won't play.
 
 | | |
 |---|---|
-| `upstream.properties` | the NewPipe release it's built on, our build number, the signing certificate's hash |
+| `upstream.properties` | the NewPipe release it's built on, a newer NewPipe Extractor if any, our build number, the signing certificate's hash |
 | `apply.py` | adds the sync to a NewPipe checkout (anchored edits; stops if NewPipe changed a spot) |
 | `app/src/main/…/sync/` | the Android part: settings screen, pairing screen, background sync, Mac discovery, release check |
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
@@ -208,8 +208,10 @@ manifest; adds Smart shuffle (below) to `playlist_control.xml` (a second row of 
 `video_audio_settings.xml`, and has `PlaylistFragment` and `ChannelTabFragment` hand the player
 the page after the ones on screen (NewPipe hands it the first page's next page, so Play all after
 scrolling played those pages twice). It also clones the NewPipe
-Extractor version NewPipe uses (from `gradle/libs.versions.toml`) next to the checkout, applies
-`extractor/*.patch` to it, and switches on NewPipe's own `includeBuild` for a local extractor.
+Extractor version NewPipe uses (from `gradle/libs.versions.toml`; or `extractor_tag` in
+`upstream.properties`, a newer one NewPipe hasn't shipped yet) next to the checkout, applies
+`extractor/*.patch` to it, adds Home Media and the Internet Archive to its list of services
+(`ServiceList.kt`), and switches on NewPipe's own `includeBuild` for a local extractor.
 
 ## Find torrents
 
@@ -357,10 +359,18 @@ Both apps watch TeamNewPipe's releases and say when one is out ("ask Claude to m
    `remote_playlists` directly. If those changed, update `sync/java/npd/sync/LibraryDb.java` (and
    the Mac's schema in `backend/src/main/resources/npd/schema.sql`).
 2. **NewPipe Extractor (inside the Mac app)**: if the new NewPipe uses a newer extractor, update
-   it in `backend/build.gradle.kts` and `Upstream.EXTRACTOR`.
+   it in `backend/build.gradle.kts` and `Upstream.EXTRACTOR`. If `upstream.properties` sets
+   `extractor_tag` and the new NewPipe uses that extractor or a newer one, empty it.
 3. Set `Upstream.NEWPIPE` (Mac engine, `backend/src/main/java/npd/Upstream.java`) to the new tag,
    so the Mac's notice goes away.
 4. Run the sync tests, build the APK (above), install it over the old one, check a sync, and
    release both apps.
 
 Our own fixes without a new NewPipe: raise `sync_revision` (2, 3, …).
+
+A new NewPipe Extractor before NewPipe ships it (0.27.2 on NewPipe 0.29.3, December 2026): set
+`extractor_tag` in `upstream.properties` to its tag and raise `sync_revision`; update the Mac app
+as in step 2. `apply.py` then builds that extractor instead of the one NewPipe names. Check
+that the patches in `extractor/` still apply and that NewPipe still builds against it (its
+classes are turning into Kotlin: a name or address that is missing now stops a page instead of
+being passed along, so our services must give `""` rather than nothing).

@@ -21,6 +21,7 @@ import androidx.preference.SwitchPreferenceCompat;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
 import org.schabi.newpipe.settings.BasePreferenceFragment;
 
+import java.io.IOException;
 import java.util.Locale;
 
 /** Settings → Home media: sign in to the home media server, addresses, Smart Play. */
@@ -225,18 +226,26 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                 final long until = System.currentTimeMillis() + 10 * 60_000;
                 while (!closed[0] && System.currentTimeMillis() < until) {
                     Thread.sleep(3000);
-                    if (HomeMediaConfig.quickConnectApproved(address, secretAndCode[0])) {
-                        final HomeMediaConfig.Account account =
-                                HomeMediaConfig.quickConnectFinish(address, secretAndCode[0]);
-                        HomeMedia.signedIn(app, address, account);
-                        ui(() -> {
-                            dialog.dismiss();
-                            Toast.makeText(app, "Signed in as " + account.userName,
-                                    Toast.LENGTH_LONG).show();
-                            refresh();
-                        });
-                        return;
+                    final HomeMediaConfig.Account account;
+                    try {
+                        if (!HomeMediaConfig.quickConnectApproved(address, secretAndCode[0])) {
+                            continue;
+                        }
+                        account = HomeMediaConfig.quickConnectFinish(address, secretAndCode[0]);
+                    } catch (final IOException e) {
+                        // a blip (the Wi-Fi, Tailscale's name lookup): ask again in 3 seconds,
+                        // the code stays good until it runs out. Seen on 2026-12-19: one failed
+                        // lookup of the server's name ended the whole sign-in.
+                        continue;
                     }
+                    HomeMedia.signedIn(app, address, account);
+                    ui(() -> {
+                        dialog.dismiss();
+                        Toast.makeText(app, "Signed in as " + account.userName,
+                                Toast.LENGTH_LONG).show();
+                        refresh();
+                    });
+                    return;
                 }
                 ui(() -> text.setText("The code ran out. Try again."));
             } catch (final InterruptedException e) {

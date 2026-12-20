@@ -56,9 +56,11 @@ public final class SmartOrder {
     /** "Artist - Song", "Artist – Song", "Artist — Song": the artist part. */
     private static final Pattern TITLE_ARTIST =
             Pattern.compile("^\\s*(.{1,60}?)\\s+[-–—]\\s+\\S");
-    /** Between artists in a title: "A, B & C", "A x B", "A feat. B", "A ft B", "A vs. B". */
+    /** A track number before it: "6. 10cc - I'm Not in Love", "07) Artist - Song". */
+    private static final Pattern TRACK_NUMBER = Pattern.compile("^\\s*\\d{1,3}\\s*[.)]\\s+");
+    /** Between artists in a title: "A, B & C", "A x B", "A feat. B", "A ft B", "A w/ B". */
     private static final Pattern ARTIST_SPLIT = Pattern.compile(
-            "\\s*(?:,|&|\\s+[x×]\\s+|\\b(?:feat|ft|featuring|vs)\\b\\.?)\\s*",
+            "\\s*(?:,|&|\\s+[x×]\\s+|\\s+w/|\\b(?:feat|ft|featuring|vs)\\b\\.?)\\s*",
             Pattern.CASE_INSENSITIVE);
     /** Names that say nothing about who a song is by. */
     private static final Set<String> NOBODY = Set.of("", "various", "variousartists", "va",
@@ -227,7 +229,7 @@ public final class SmartOrder {
         }
         addArtist(out, by);
         if (title != null) {
-            final Matcher m = TITLE_ARTIST.matcher(title);
+            final Matcher m = TITLE_ARTIST.matcher(TRACK_NUMBER.matcher(title).replaceFirst(""));
             if (m.find()) {
                 for (final String name : ARTIST_SPLIT.split(m.group(1))) {
                     addArtist(out, name);

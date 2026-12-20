@@ -317,6 +317,18 @@ public final class SmartOrderTest {
         check(SmartOrder.artists("2001 · PG-13", "A Movie").isEmpty(), "a year");
         check(SmartOrder.artists(null, null).isEmpty(), "nothing known");
         check(SmartOrder.artists("AC/DC", "Back In Black").equals(List.of("acdc")), "AC/DC");
+        check(SmartOrder.artists("Joel Gustafsson", "6. 10CC - I'm Not in Love")
+                        .equals(List.of("joelgustafsson", "10cc")),
+                "a track number first: " + SmartOrder.artists("Joel Gustafsson",
+                        "6. 10CC - I'm Not in Love"));
+        check(SmartOrder.artists("Christopher Selby", "Walter Egan w/ Stevie Nicks - Magnet")
+                        .equals(List.of("christopherselby", "walteregan", "stevienicks")),
+                "w/: " + SmartOrder.artists("Christopher Selby",
+                        "Walter Egan w/ Stevie Nicks - Magnet"));
+        check(SmartOrder.artists("a-ha", "a-ha - Take On Me (Official Video)")
+                .equals(List.of("aha")), "a hyphen inside a name");
+        check(SmartOrder.artists("billyjoelVEVO", "Billy Joel - Piano Man (Official Audio)")
+                .equals(List.of("billyjoel")), "VEVO and the title agree");
     }
 
     private static void manySongsAreQuick() {

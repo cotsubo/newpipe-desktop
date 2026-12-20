@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>Jackett</title>
+<item><title>Nosferatu 1922 Bluray</title><guid>https://indexer.example/details/9</guid>
+ <link>http://HOST/dl/9</link><comments>https://indexer.example/details/9</comments>
+ <pubDate>Sat, 19 Dec 2026 10:00:00 +0000</pubDate><size>2147483648</size>
+ <enclosure url="http://HOST/dl/9" length="2147483648" type="application/x-bittorrent"/>
+ <torznab:attr name="seeders" value="77"/><torznab:attr name="peers" value="80"/>
+ <torznab:attr name="infohash" value="9999999999999999999999999999999999999999"/></item>
+<item><title>Nosferatu 1922 Restored with magnet</title>
+ <link>magnet:?xt=urn:btih:8888888888888888888888888888888888888888&amp;dn=Nosferatu</link>
+ <torznab:attr name="seeders" value="5"/><torznab:attr name="size" value="1073741824"/>
+ <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:8888888888888888888888888888888888888888&amp;dn=Nosferatu"/></item>
+</channel></rss>

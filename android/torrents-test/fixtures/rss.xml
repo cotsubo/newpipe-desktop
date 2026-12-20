@@ -1,0 +1,4 @@
+<?xml version="1.0"?><rss version="2.0"><channel><title>Public domain feed</title>
+<item><title>Metropolis 1927</title><link>http://HOST/files/metropolis.torrent</link><enclosure url="http://HOST/files/metropolis.torrent" length="123456789" type="application/x-bittorrent"/></item>
+<item><title>Something Else</title><link>http://HOST/files/else.torrent</link></item>
+</channel></rss>

@@ -150,6 +150,28 @@ public final class SaveToHome {
                 .show();
     }
 
+    /** What a torrent can be saved as: {the laptop's word, how the choice reads}. */
+    public static String[][] torrentKinds() {
+        final String[][] out = new String[KINDS.length][];
+        for (int i = 0; i < KINDS.length; i++) {
+            out[i] = KINDS[i].clone();
+        }
+        return out;
+    }
+
+    /**
+     * Saves without asking, as {@code kind} (one of {@link #torrentKinds}): Find torrents' best
+     * matches and ticked results. Network: not on the UI thread. Returns how many requests are
+     * still waiting on the phone (0: the server has them all).
+     */
+    public static int saveNow(@NonNull final Context context, @NonNull final String url,
+                              @NonNull final String kind, @Nullable final String title) {
+        final Context app = context.getApplicationContext();
+        queue(app, url.trim(), kind, title == null || title.trim().isEmpty()
+                ? "This torrent" : title.trim());
+        return flush(app);
+    }
+
     private static void send(final Context context, final String url, final String kind,
                              final String title) {
         final Context app = context.getApplicationContext();

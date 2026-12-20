@@ -216,6 +216,9 @@ def main():
     # 10. Home Media: the family's own movies, courses and music (android/app/.../homemedia)
     add_home_media_to_app(np, edit, p)
 
+    # 11. Find torrents: Torrent Finder's search inside the app (android/app/.../torrents)
+    add_find_torrents(np, edit)
+
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
     m = re.search(r"NEWPIPE_VERSION_CODE = (\d+)", config)
@@ -488,6 +491,53 @@ def add_home_media_to_app(np, edit, p):
          '        android:name=".App"\n',
          '        android:name=".App"\n'
          '        android:networkSecurityConfig="@xml/home_media_network"\n')
+
+
+def add_find_torrents(np, edit):
+    """Find torrents (Torrent Finder's search: your sites, Jackett/Prowlarr/Torznab feeds and
+    the Internet Archive; what it finds is saved to Home Media) in the menu, after History."""
+    main = "app/src/main/java/org/schabi/newpipe/MainActivity.java"
+    edit(main,
+         "    private static final int ITEM_ID_HISTORY = -5;\n",
+         "    private static final int ITEM_ID_HISTORY = -5;\n"
+         "    private static final int ITEM_ID_TORRENTS = -6;  // NewPipe Sync: Find torrents\n")
+    edit(main,
+         "                .add(R.id.menu_tabs_group, ITEM_ID_HISTORY, ORDER, R.string.action_history)\n"
+         "                .setIcon(R.drawable.ic_history);\n",
+         "                .add(R.id.menu_tabs_group, ITEM_ID_HISTORY, ORDER, R.string.action_history)\n"
+         "                .setIcon(R.drawable.ic_history);\n"
+         "        drawerLayoutBinding.navigation.getMenu()\n"
+         "                .add(R.id.menu_tabs_group, ITEM_ID_TORRENTS, ORDER, \"Find torrents\")\n"
+         "                .setIcon(R.drawable.ic_search);\n")
+    edit(main,
+         "            case ITEM_ID_HISTORY:\n"
+         "                NavigationHelper.openStatisticFragment(getSupportFragmentManager());\n"
+         "                break;\n",
+         "            case ITEM_ID_HISTORY:\n"
+         "                NavigationHelper.openStatisticFragment(getSupportFragmentManager());\n"
+         "                break;\n"
+         "            case ITEM_ID_TORRENTS:\n"
+         "                startActivity(new android.content.Intent(this,\n"
+         "                        org.schabi.newpipe.torrents.TorrentsActivity.class));\n"
+         "                break;\n")
+    activities = "".join(
+        "        <activity\n"
+        f'            android:name=".torrents.{name}"\n'
+        '            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n'
+        '            android:exported="false"\n'
+        f'            android:label="{label}"' + (
+            '\n            android:windowSoftInputMode="adjustResize"' if name == "TorrentsActivity" else "")
+        + " />\n"
+        for name, label in (("TorrentsActivity", "Find torrents"),
+                            ("TorrentSourcesActivity", "Torrent sources"),
+                            ("TorrentRulesActivity", "Picking the best match"),
+                            ("TorrentHistoryActivity", "Saved torrents")))
+    edit("app/src/main/AndroidManifest.xml",
+         "    </application>",
+         "        <!-- NewPipe Sync: Find torrents (org.schabi.newpipe.torrents) -->\n"
+         + activities + "    </application>")
+    with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
+        f.write("-keep class org.schabi.newpipe.torrents.** { *; }\n")
 
 
 def xml(s):

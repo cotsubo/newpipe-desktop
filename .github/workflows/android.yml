@@ -84,6 +84,11 @@ jobs:
       - name: Build the Mac engine
         run: ./gradlew --console=plain -q :backend:fatJar
 
+      # Find torrents' search engine against fake torrent sites: the answers must be Torrent
+      # Finder's own (android/torrents-test/expected.json)
+      - name: Test Find torrents' search
+        run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
+
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.apk.outputs.name }}

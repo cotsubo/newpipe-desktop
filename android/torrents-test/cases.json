@@ -1,0 +1,70 @@
+{
+  "searches": [
+    {
+      "name": "Table",
+      "url": "/tablesite/search?q={query}",
+      "query": "night of the living dead"
+    },
+    {
+      "name": "Table (most words)",
+      "url": "/tablesite/search?q={query}",
+      "query": "living dead 1968 remastered",
+      "min_match": 0.75
+    },
+    {
+      "name": "Divs",
+      "url": "/divsite/search?q={query}",
+      "query": "1926 general"
+    },
+    {
+      "name": "Divs (all)",
+      "url": "/divsite/search?q={query}",
+      "query": "",
+      "min_match": 0
+    },
+    {
+      "name": "Listing",
+      "url": "/listing/search?q={query}",
+      "query": "cabinet of dr caligari"
+    },
+    {
+      "name": "Torznab",
+      "url": "/torznab/api?t=search&q={query}",
+      "query": "nosferatu 1922"
+    },
+    {
+      "name": "RSS",
+      "url": "/rss",
+      "query": "metropolis"
+    },
+    {
+      "name": "Blocked",
+      "url": "/blocked/search?q={query}",
+      "query": "anything"
+    },
+    {
+      "name": "JSON",
+      "url": "/json/search?q={query}",
+      "query": "anything"
+    },
+    {
+      "name": "Filters",
+      "url": "/tablesite/search?q={query}",
+      "query": "living dead",
+      "min_match": 1.0,
+      "prefer_words": "720p",
+      "exclude_words": "documentary",
+      "min_seeders": 10
+    }
+  ],
+  "detect": [
+    "/osd/",
+    "/form/"
+  ],
+  "torrents": [
+    "/download/103/file.torrent",
+    "/files/metropolis.torrent",
+    "/dl/2",
+    "/listing/t/1"
+  ]
+}

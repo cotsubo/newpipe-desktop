@@ -185,9 +185,44 @@ and the pairing activity to the manifest; names the app "NewPipe Sync"; points N
 update check (`NewVersionWorker`) at our `android-update/data.json` and trusts our certificate
 (`ReleaseVersionUtil`), and has it hand what it finds to `sync/SelfUpdate.java` (below) instead
 of the browser, with the two install permissions and `SelfUpdateReceiver` in the manifest; keeps
-our classes in `proguard-rules.pro`. It also clones the NewPipe
+our classes in `proguard-rules.pro`; adds Find torrents to the menu and its four screens to the
+manifest. It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`) next to the checkout, applies
 `extractor/*.patch` to it, and switches on NewPipe's own `includeBuild` for a local extractor.
+
+## Find torrents
+
+The menu's **Find torrents** is Torrent Finder (a front end for qBittorrent, made for the user
+separately) inside NewPipe Sync, with Home Media in qBittorrent's place: what you pick is saved to
+Home Media like a tapped magnet link, and the laptop downloads it. Code: `app/src/main/java/org/
+schabi/newpipe/torrents/`; the search engine (`Sources`, `Matching`, `Web`, `Finder`) is a
+line-by-line port of Torrent Finder's `sources.py`, `matching.py`, `fetch.py` and `engine.py`,
+and the screens follow its pages:
+
+- **Find** (`TorrentsActivity`): one item, or a list (one per line, or a .txt / .csv file, first
+  column). Every source that is on is searched; results are ranked by how many of your words are
+  in the name, preferred words and seeders, best first. Tap a result to save it; on a list the
+  best matches are ticked and *Save ticked* saves them all; *Save the best match by itself* works
+  through the whole list, skipping what was saved before. Hold a result to open its page or copy
+  its link. Links that aren't magnets or plain .torrent addresses (a site's `/download/123`) are
+  read on the phone and become magnet links, so the laptop can always fetch them.
+- **Sources** (`TorrentSourcesActivity`): your sites (paste the address: the search address is
+  found by itself, OpenSearch first, then the search box), Jackett, Prowlarr, RSS/Torznab feeds,
+  the Internet Archive (the only source to begin with) and typed search addresses (`{query}`,
+  `{page}`); each can be tested, changed and turned off. Nothing else comes built in.
+- **Picking the best match** (`TorrentRulesActivity`): all/most/half of the words, fewest
+  seeders, prefer and leave-out words, largest size, skip what was saved before; seconds between
+  requests to one site, most result pages to open.
+- **Saved torrents** (`TorrentHistoryActivity`): what was saved.
+
+Not carried over: qBittorrent itself (connection, its search plugins, Transfers): Home Media
+downloads instead (Settings → Home media → Recently saved). Sites that draw their results with
+JavaScript, check for bots or need a login can't be read directly; Jackett or Prowlarr (with
+FlareSolverr) can.
+
+Tests: `torrents-test/run.sh` runs the engine against fake sites (`server.py`, `fixtures/`) and
+compares every result with Torrent Finder's own answers (`expected.json`, made by
+`reference.py` from Torrent Finder's code); CI runs it before the emulator test.
 
 ## Fixes to NewPipe Extractor
 

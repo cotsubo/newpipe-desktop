@@ -1,0 +1,380 @@
+{
+ "detect": [
+  {
+   "name": "Search Me",
+   "note": "Found the site's search address.",
+   "path": "/osd/",
+   "url": "BASE/osd/s?q={query}&page={page}"
+  },
+  {
+   "name": "Form Site",
+   "note": "Found the site's search box.",
+   "path": "/form/",
+   "url": "BASE/form/results?cat=0&safe=1&sort=seeds&q={query}"
+  }
+ ],
+ "searches": [
+  {
+   "hidden": 0,
+   "name": "Table",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "0123456789abcdef0123456789abcdef01234567",
+     "leechers": 8,
+     "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Night.of.the.Living.Dead.1968.1080p&tr=udp%3A%2F%2Ftracker.example%3A1337",
+     "match": 1.0,
+     "page_url": "BASE/t/101",
+     "prefer": 0,
+     "seeders": 120,
+     "size": 1503238553,
+     "title": "Night.of.the.Living.Dead.1968.1080p",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "89abcdef0123456789abcdef0123456789abcdef",
+     "leechers": 2,
+     "magnet": "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef&dn=Night+of+the+Living+Dead+1968+720p",
+     "match": 1.0,
+     "page_url": "BASE/t/102",
+     "prefer": 0,
+     "seeders": 45,
+     "size": 734003200,
+     "title": "Night of the Living Dead 1968 720p",
+     "torrent_url": ""
+    },
+    {
+     "eligible": false,
+     "infohash": null,
+     "leechers": 0,
+     "magnet": "",
+     "match": 0.667,
+     "page_url": "BASE/t/103",
+     "prefer": 0,
+     "seeders": 3,
+     "size": 367001600,
+     "title": "Living Dead Documentary",
+     "torrent_url": "BASE/download/103/file.torrent"
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "Table (most words)",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "0123456789abcdef0123456789abcdef01234567",
+     "leechers": 8,
+     "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Night.of.the.Living.Dead.1968.1080p&tr=udp%3A%2F%2Ftracker.example%3A1337",
+     "match": 0.75,
+     "page_url": "BASE/t/101",
+     "prefer": 0,
+     "seeders": 120,
+     "size": 1503238553,
+     "title": "Night.of.the.Living.Dead.1968.1080p",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "89abcdef0123456789abcdef0123456789abcdef",
+     "leechers": 2,
+     "magnet": "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef&dn=Night+of+the+Living+Dead+1968+720p",
+     "match": 0.75,
+     "page_url": "BASE/t/102",
+     "prefer": 0,
+     "seeders": 45,
+     "size": 734003200,
+     "title": "Night of the Living Dead 1968 720p",
+     "torrent_url": ""
+    },
+    {
+     "eligible": false,
+     "infohash": null,
+     "leechers": 0,
+     "magnet": "",
+     "match": 0.5,
+     "page_url": "BASE/t/103",
+     "prefer": 0,
+     "seeders": 3,
+     "size": 367001600,
+     "title": "Living Dead Documentary",
+     "torrent_url": "BASE/download/103/file.torrent"
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "Divs",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "leechers": 4,
+     "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=The.General.1926",
+     "match": 1.0,
+     "page_url": "BASE/v/1",
+     "prefer": 0,
+     "seeders": 33,
+     "size": 1073741824,
+     "title": "The.General.1926",
+     "torrent_url": ""
+    },
+    {
+     "eligible": false,
+     "infohash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Sherlock.Jr.1924",
+     "match": 0.0,
+     "page_url": "BASE/v/2",
+     "prefer": 0,
+     "seeders": 12,
+     "size": 2254857830,
+     "title": "Sherlock.Jr.1924",
+     "torrent_url": ""
+    },
+    {
+     "eligible": false,
+     "infohash": "cccccccccccccccccccccccccccccccccccccccc",
+     "leechers": 1,
+     "magnet": "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=Steamboat.Bill.Jr.1928",
+     "match": 0.0,
+     "page_url": "BASE/v/3",
+     "prefer": 0,
+     "seeders": 7,
+     "size": 943718400,
+     "title": "Steamboat.Bill.Jr.1928",
+     "torrent_url": ""
+    },
+    {
+     "eligible": false,
+     "infohash": "dddddddddddddddddddddddddddddddddddddddd",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD&dn=Our+Hospitality+1923",
+     "match": 0.0,
+     "page_url": "BASE/v/4",
+     "prefer": 0,
+     "seeders": 5,
+     "size": null,
+     "title": "Our Hospitality 1923",
+     "torrent_url": ""
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "Divs (all)",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "leechers": 4,
+     "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=The.General.1926",
+     "match": 1.0,
+     "page_url": "BASE/v/1",
+     "prefer": 0,
+     "seeders": 33,
+     "size": 1073741824,
+     "title": "The.General.1926",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&dn=Sherlock.Jr.1924",
+     "match": 1.0,
+     "page_url": "BASE/v/2",
+     "prefer": 0,
+     "seeders": 12,
+     "size": 2254857830,
+     "title": "Sherlock.Jr.1924",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "cccccccccccccccccccccccccccccccccccccccc",
+     "leechers": 1,
+     "magnet": "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=Steamboat.Bill.Jr.1928",
+     "match": 1.0,
+     "page_url": "BASE/v/3",
+     "prefer": 0,
+     "seeders": 7,
+     "size": 943718400,
+     "title": "Steamboat.Bill.Jr.1928",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "dddddddddddddddddddddddddddddddddddddddd",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD&dn=Our+Hospitality+1923",
+     "match": 1.0,
+     "page_url": "BASE/v/4",
+     "prefer": 0,
+     "seeders": 5,
+     "size": null,
+     "title": "Our Hospitality 1923",
+     "torrent_url": ""
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "Listing",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "1111111111111111111111111111111111111111",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Magnet+link",
+     "match": 1.0,
+     "page_url": "BASE/listing/t/1",
+     "prefer": 0,
+     "seeders": 40,
+     "size": 1181116006,
+     "title": "The Cabinet of Dr Caligari 1920",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": null,
+     "leechers": null,
+     "magnet": "",
+     "match": 1.0,
+     "page_url": "BASE/listing/t/2",
+     "prefer": 0,
+     "seeders": 9,
+     "size": 3650722201,
+     "title": "The Cabinet of Dr Caligari 1920 Remaster",
+     "torrent_url": "BASE/dl/2"
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "Torznab",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "9999999999999999999999999999999999999999",
+     "leechers": 3,
+     "magnet": "",
+     "match": 1.0,
+     "page_url": "https://indexer.example/details/9",
+     "prefer": 0,
+     "seeders": 77,
+     "size": 2147483648,
+     "title": "Nosferatu 1922 Bluray",
+     "torrent_url": "BASE/dl/9"
+    },
+    {
+     "eligible": true,
+     "infohash": "8888888888888888888888888888888888888888",
+     "leechers": null,
+     "magnet": "magnet:?xt=urn:btih:8888888888888888888888888888888888888888&dn=Nosferatu",
+     "match": 1.0,
+     "page_url": "",
+     "prefer": 0,
+     "seeders": 5,
+     "size": 1073741824,
+     "title": "Nosferatu 1922 Restored with magnet",
+     "torrent_url": ""
+    }
+   ]
+  },
+  {
+   "hidden": 0,
+   "name": "RSS",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": null,
+     "leechers": null,
+     "magnet": "",
+     "match": 1.0,
+     "page_url": "BASE/files/metropolis.torrent",
+     "prefer": 0,
+     "seeders": null,
+     "size": 123456789,
+     "title": "Metropolis 1927",
+     "torrent_url": "BASE/files/metropolis.torrent"
+    },
+    {
+     "eligible": false,
+     "infohash": null,
+     "leechers": null,
+     "magnet": "",
+     "match": 0.0,
+     "page_url": "",
+     "prefer": 0,
+     "seeders": null,
+     "size": null,
+     "title": "Something Else",
+     "torrent_url": "BASE/files/else.torrent"
+    }
+   ]
+  },
+  {
+   "error": "The site refused the request (HTTP 403). It may be behind bot protection such as Cloudflare. Adding it through Jackett/Prowlarr or a qBittorrent plugin usually works.",
+   "name": "Blocked"
+  },
+  {
+   "error": "This address returns JSON data, which isn't supported. Use the site's normal search page, or an RSS/Torznab feed.",
+   "name": "JSON"
+  },
+  {
+   "hidden": 1,
+   "name": "Filters",
+   "results": [
+    {
+     "eligible": true,
+     "infohash": "89abcdef0123456789abcdef0123456789abcdef",
+     "leechers": 2,
+     "magnet": "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef&dn=Night+of+the+Living+Dead+1968+720p",
+     "match": 1.0,
+     "page_url": "BASE/t/102",
+     "prefer": 1,
+     "seeders": 45,
+     "size": 734003200,
+     "title": "Night of the Living Dead 1968 720p",
+     "torrent_url": ""
+    },
+    {
+     "eligible": true,
+     "infohash": "0123456789abcdef0123456789abcdef01234567",
+     "leechers": 8,
+     "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Night.of.the.Living.Dead.1968.1080p&tr=udp%3A%2F%2Ftracker.example%3A1337",
+     "match": 1.0,
+     "page_url": "BASE/t/101",
+     "prefer": 0,
+     "seeders": 120,
+     "size": 1503238553,
+     "title": "Night.of.the.Living.Dead.1968.1080p",
+     "torrent_url": ""
+    }
+   ]
+  }
+ ],
+ "torrents": [
+  {
+   "infohash": "fd7e0cca2bdd89e81bcad26113e859fa2652c783",
+   "name": "Living Dead Documentary",
+   "path": "/download/103/file.torrent"
+  },
+  {
+   "infohash": "d4e169999736b1868bd656c1d232b3784fb0ac7c",
+   "name": "Metropolis (1927)",
+   "path": "/files/metropolis.torrent"
+  },
+  {
+   "magnet": "magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=Caligari.Remaster",
+   "path": "/dl/2"
+  },
+  {
+   "error": "That link returned a web page instead of a .torrent file (the site may need you to be logged in).",
+   "path": "/listing/t/1"
+  }
+ ]
+}

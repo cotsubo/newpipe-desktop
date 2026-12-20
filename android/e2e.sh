@@ -62,6 +62,14 @@ phonesql() { adb shell "sqlite3 $DB \"$1\"" | tr -d '\r'; }
 log "install NewPipe Sync"
 adb install -r "$APK"
 
+log "it can install its own updates (SelfUpdate: the permissions and the installer's receiver)"
+PKGINFO=$(adb shell dumpsys package "$PKG" | tr -d '\r')
+for want in android.permission.REQUEST_INSTALL_PACKAGES \
+            android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION \
+            org.schabi.newpipe.sync.SelfUpdateReceiver; do
+  grep -q "$want" <<< "$PKGINFO" || fail "the installed app lacks $want"
+done
+
 log "open the pairing link (as the Mac's pairing page does) and tap Pair"
 adb shell "am start -W -a android.intent.action.VIEW -d '$LINK' -p $PKG"
 tap Pair || fail "no Pair button"

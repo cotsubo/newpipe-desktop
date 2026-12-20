@@ -32,6 +32,7 @@ public final class SyncWorker extends Worker {
         final Context context = getApplicationContext();
         NpdSync.syncBlocking(context, getInputData().getBoolean(MANUAL, false));
         Upstream.checkIfDue(context);
+        SelfUpdate.checkIfDue(context); // NewPipe Sync's own updates
         return Result.success();
     }
 

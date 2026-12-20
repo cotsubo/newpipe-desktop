@@ -45,6 +45,7 @@ public final class NpdSync {
     /** From {@code App.onCreate}. */
     public static void init(@NonNull final Application app) {
         app.registerActivityLifecycleCallbacks(new Foreground(app));
+        SelfUpdate.init(app);
         SyncWorker.schedulePeriodic(app);
     }
 
@@ -307,6 +308,7 @@ public final class NpdSync {
         @Override
         public void onActivityStarted(@NonNull final Activity activity) {
             if (started++ == 0) {
+                SelfUpdate.shown();
                 if (rotating) {
                     rotating = false;
                     return;
@@ -322,6 +324,7 @@ public final class NpdSync {
         @Override
         public void onActivityStopped(@NonNull final Activity activity) {
             if (--started == 0) {
+                SelfUpdate.hidden();
                 if (activity.isChangingConfigurations()) {
                     rotating = true;
                     return;

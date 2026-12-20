@@ -183,7 +183,9 @@ What `apply.py` changes in NewPipe: starts sync in `App.onCreate`; marks the lib
 `BackupRestoreSettingsFragment.finishImport`; adds "Sync with your Mac" to `main_settings.xml`
 and the pairing activity to the manifest; names the app "NewPipe Sync"; points NewPipe's own
 update check (`NewVersionWorker`) at our `android-update/data.json` and trusts our certificate
-(`ReleaseVersionUtil`); keeps our classes in `proguard-rules.pro`. It also clones the NewPipe
+(`ReleaseVersionUtil`), and has it hand what it finds to `sync/SelfUpdate.java` (below) instead
+of the browser, with the two install permissions and `SelfUpdateReceiver` in the manifest; keeps
+our classes in `proguard-rules.pro`. It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`) next to the checkout, applies
 `extractor/*.patch` to it, and switches on NewPipe's own `includeBuild` for a local extractor.
 
@@ -203,7 +205,7 @@ Publishing is automatic: every push to `main` that changes `android/`, `sync/` o
 builds the APK (**Build NewPipe Sync (Android)**), tests it on an emulator (`e2e.sh`), then signs
 it with NewPipe Sync's key and publishes `android-v<version>` plus the `android-update`
 downloads (never marked "latest": the Mac app's updater reads the latest release). NewPipe Sync
-on the phone then offers the update. A version that is out already is skipped: raise
+on the phone then installs it by itself (below). A version that is out already is skipped: raise
 `sync_revision` in `upstream.properties` to publish a change. Pull requests only build and test.
 
 This needs the key in the repository's secrets (`NEWPIPE_SYNC_KEYSTORE_B64`,
@@ -212,6 +214,29 @@ This needs the key in the repository's secrets (`NEWPIPE_SYNC_KEYSTORE_B64`,
 Without the secrets, the build says so, and on the Mac `android/release.sh <run id>` signs and
 publishes that run's APK. Run a build by hand: GitHub → Actions → Build NewPipe Sync (Android) →
 Run workflow.
+
+### Updates on the phone
+
+From 0.29.3-sync.5 on, NewPipe Sync updates itself (`sync/SelfUpdate.java`). NewPipe's update
+check runs when the app opens and from the hourly background sync (at most every 6 hours; NewPipe's
+throttle), finds a newer `data.json`, and NewPipe Sync downloads the APK, checks that it is NewPipe
+Sync with the expected versionCode and our signing certificate, and gives it to Android's
+installer:
+
+- Not in use (no screen open for 10 minutes, nothing playing or downloading, no sync running), on
+  Android 12 or later, and allowed to install apps ("Install unknown apps"): installed without
+  asking. It opens as the new version next time; a quiet notification says "NewPipe Sync
+  updated".
+- Otherwise a notification "NewPipe Sync … is ready": one tap shows Android's "Update this app?".
+  The first time, Android may ask to allow NewPipe Sync to install apps; after that, updates are
+  unasked. Offered again every 12 hours until installed.
+- Settings → Updates → Check for updates: downloads and asks right away.
+- If anything fails, NewPipe's own notification (download in the browser) is still there.
+
+The first install of sync.5 turns on NewPipe's "Updates" switch once (NewPipe's default is off,
+after asking); turning it off in Settings → Updates stops all of this. Over USB or wireless
+debugging, `adb shell appops set org.schabi.newpipe.sync REQUEST_INSTALL_PACKAGES allow` grants
+the install permission up front.
 
 To try a build locally instead (needs the Android SDK with licenses accepted, and some disk):
 

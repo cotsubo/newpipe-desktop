@@ -130,6 +130,42 @@ def main():
             sys.exit("apply: --cert-sha256 must be 64 hex digits")
         edit("app/src/main/java/org/schabi/newpipe/util/ReleaseVersionUtil.kt",
              '"cb84069bd68116bafae5ee4ee5b08a567aa6d898404e7cb12f9e756df5cf5cab"', f'"{cert}"')
+    # … and installs what it finds itself (sync/SelfUpdate.java): unasked while the app isn't in
+    #   use (Android 12+, once allowed to install apps), else one tap on a notification. Not the
+    #   browser, which NewPipe opens (still the fallback if this fails).
+    edit("app/src/main/java/org/schabi/newpipe/NewVersionWorker.kt",
+         "        // A pending intent to open the apk location url in the browser.\n",
+         "        // NewPipe Sync: downloads and installs the update itself (sync/SelfUpdate.java)\n"
+         "        if (apkLocationUrl != null && org.schabi.newpipe.sync.SelfUpdate.handle(\n"
+         "                applicationContext, versionName, apkLocationUrl, versionCode,\n"
+         "                inputData.getBoolean(IS_MANUAL, false)\n"
+         "            )\n"
+         "        ) {\n"
+         "            return\n"
+         "        }\n\n"
+         "        // A pending intent to open the apk location url in the browser.\n")
+    edit("app/src/main/AndroidManifest.xml",
+         '    <uses-permission android:name="android.permission.INTERNET" />\n',
+         '    <uses-permission android:name="android.permission.INTERNET" />\n'
+         "    <!-- NewPipe Sync installs its own updates (sync.SelfUpdate) -->\n"
+         '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n'
+         '    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />\n')
+    edit("app/src/main/AndroidManifest.xml",
+         "    </application>",
+         "        <!-- NewPipe Sync: how its own updates went, and that one was installed -->\n"
+         "        <receiver\n"
+         '            android:name=".sync.SelfUpdateReceiver"\n'
+         '            android:exported="false">\n'
+         "            <intent-filter>\n"
+         '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n'
+         "            </intent-filter>\n"
+         "        </receiver>\n"
+         "    </application>")
+    edit("app/src/main/res/values/strings.xml",
+         '<string name="updates_setting_description">Show a notification to prompt app update '
+         'when a new version is available</string>',
+         '<string name="updates_setting_description">Download and install new versions by '
+         'themselves</string>')
 
     # 8. keep classes only named in XML (R8 would drop them; NewPipe keeps its own the same way)
     with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:

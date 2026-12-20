@@ -1,6 +1,7 @@
 #!/bin/bash
-# Smart shuffle's order (android/app/.../shuffle/SmartOrder.java) on a computer: every song once,
-# no artist twice in a row when the list allows it, songs just played last.
+# Smart shuffle's order (sync/java/npd/shuffle/SmartOrder.java, shared by the phone and the Mac)
+# on a computer: every song once, no artist twice in a row when the list allows it, songs just
+# played last.
 #
 #   android/shuffle-test/run.sh
 set -euo pipefail
@@ -12,6 +13,6 @@ JAVA=${JAVAC%javac}java
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 "$JAVAC" -encoding UTF-8 -d "$WORK" \
-  "$ROOT/android/app/src/main/java/org/schabi/newpipe/shuffle/SmartOrder.java" \
+  "$ROOT/sync/java/npd/shuffle/SmartOrder.java" \
   "$HERE/SmartOrderTest.java"
-"$JAVA" -cp "$WORK" org.schabi.newpipe.shuffle.SmartOrderTest
+"$JAVA" -cp "$WORK" npd.shuffle.SmartOrderTest

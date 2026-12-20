@@ -24,6 +24,10 @@ What it does:
 - **Queue**: play a whole playlist, shuffle it, or add videos to play next. Move queued
   videos up and down (arrows or drag) to change what comes next, on the video page or from
   the mini player.
+- **Smart shuffle** (a playlist's Shuffle button): every song once before any repeats, the ones
+  you haven't heard lately first and those you just heard last (your watch history), and never
+  one artist twice in a row when the playlist allows it. The same order as NewPipe Sync's on the
+  phone. Settings → Smart shuffle off makes it plain random.
 - **Search, channels, playlists, comments, Trending** (the topic lists YouTube still has).
 - **Library**: subscriptions, feed groups, local playlists, saved playlists, watch and
   search history, all in NewPipe's layout.
@@ -32,7 +36,7 @@ What it does:
 ## Install on Debian
 
 ```sh
-sudo apt install ./newpipe-desktop_1.1.2_all.deb
+sudo apt install ./newpipe-desktop_1.1.3_all.deb
 ```
 
 apt also installs what the app needs from Debian (a Java runtime, WebKitGTK and GStreamer).
@@ -40,7 +44,7 @@ NewPipe then shows up in the app grid. Your library lives in `~/.local/share/new
 
 ## Install on a Mac
 
-1. Open `NewPipe-1.1.2-mac.dmg` and drag **NewPipe** onto **Applications**.
+1. Open `NewPipe-1.1.3-mac.dmg` and drag **NewPipe** onto **Applications**.
 2. The app is not signed with an Apple developer account, so macOS blocks it the first time.
    Open it once, then go to **System Settings → Privacy & Security** and click
    **Open Anyway**. (On macOS 14 and older you can instead right-click the app and choose

@@ -1402,16 +1402,40 @@ async function viewPlaylists(ctx) {
     data.remote.length ? remote : h('div', { class: 'muted', text: 'Playlists you bookmark on YouTube pages show up here.' }));
 }
 
-function playlistActions(items, name) {
+// more: for a playlist whose next pages aren't on the screen yet, a function that returns them all
+// (with the ones on screen), or null when there are none
+function playlistActions(items, name, more) {
   const streams = items.filter((x) => x.type === 'stream');
+  const smart = S.smartShuffle !== false;
   return [
     h('button', { class: 'btn primary', disabled: !streams.length, onclick: () => playFromList(streams, 0, name) }, icon('play', 'i sm'), 'Play all'),
-    h('button', { class: 'btn', disabled: !streams.length, onclick: () => { const s = shuffle(streams.slice()); playFromList(s, 0, name); } }, icon('shuffle', 'i sm'), 'Shuffle'),
+    h('button', { class: 'btn', disabled: !streams.length, title: smart ? 'Songs you haven’t heard lately first, the ones you just heard last, and never one artist twice in a row' : null,
+      onclick: (e) => shufflePlay(streams, name, more, e.currentTarget) }, icon('shuffle', 'i sm'), smart ? 'Smart shuffle' : 'Shuffle'),
     h('button', { class: 'btn', disabled: !streams.length, onclick: () => { Q.items = streams.slice(); Q.index = 0; Q.name = name; playInBackground(streams[0], true, true); } }, icon('headphones', 'i sm'), 'Background'),
   ];
 }
 
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// Smart shuffle (the same order as NewPipe Sync's on the phone, worked out by the engine): every
+// video once, the ones not played lately first and those just played last (watch history), and no
+// artist twice in a row when the list allows it. Settings → Smart shuffle off: plain random.
+async function shufflePlay(streams, name, more, button) {
+  if (S.smartShuffle === false) { playFromList(shuffle(streams.slice()), 0, name); return; }
+  if (button) button.disabled = true;
+  let all = streams;
+  try {
+    const rest = more ? more() : null;
+    if (rest) { toast('Smart shuffle: getting the whole playlist…'); all = await rest; }
+    const r = await post('smart-shuffle', { items: all.map((x) => ({ url: x.url, title: x.title, uploader: x.uploader })) });
+    playFromList(r.order.map((i) => all[i]), 0, name);
+  } catch (e) {
+    toast(e.message);
+    playFromList(shuffle(all.slice()), 0, name);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
 
 async function viewLocalPlaylist(ctx, uid) {
   const data = await api('local-playlist', { uid });
@@ -1464,6 +1488,20 @@ async function viewLocalPlaylist(ctx, uid) {
 async function viewRemotePlaylist(ctx, url) {
   const data = await api('playlist', { url });
   const list = data.items.slice();
+  let next = data.next;   // the page after the ones on screen
+  // Smart shuffle shuffles the whole playlist: the pages not on screen yet, read to the end (a
+  // YouTube Mix never ends: at most 1,500 videos), leaving out videos a page brings again
+  const readAll = async () => {
+    const all = list.filter((x) => x.type === 'stream');
+    const seen = new Set(all.map((x) => x.url));
+    let page = next;
+    for (let pages = 0; page && all.length < 1500 && pages < 40; pages++) {
+      const r = await api('more', { page });
+      for (const it of r.items) if (it.type === 'stream' && !seen.has(it.url)) { seen.add(it.url); all.push(it); }
+      page = r.next;
+    }
+    return all;
+  };
   const rows = h('div', { class: 'rows' });
   const rowCtx = { list, queueName: data.name };
   for (const it of list) rows.append(streamRow(it, rowCtx));
@@ -1481,10 +1519,10 @@ async function viewRemotePlaylist(ctx, url) {
       h('h1', { text: data.name }),
       h('div', { class: 'meta' }, uploaderLink(data), data.streamCount >= 0 ? ` · ${fmtCount(data.streamCount, 'video', 'videos')}` : ''),
       data.description ? h('div', { class: 'muted', style: { marginTop: '8px', maxWidth: '760px' }, text: data.description.replace(/<[^>]+>/g, ' ').slice(0, 300) }) : null,
-      h('div', { class: 'actions' }, playlistActions(list, data.name), bm,
+      h('div', { class: 'actions' }, playlistActions(list, data.name, () => (next ? readAll() : null)), bm,
         h('button', { class: 'btn ghost', onclick: () => openExternal(data.url) }, icon('openNew', 'i sm'), 'Browser'))));
   if (!mount(ctx, head, rows)) return;
-  pager(rows, rows, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }), (it) => streamRow(it, rowCtx));
+  pager(rows, rows, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); next = r.next; return r; }), (it) => streamRow(it, rowCtx));
 }
 
 // ---------------------------------------------------------------- History
@@ -1958,6 +1996,7 @@ async function viewSettings(ctx) {
         select('audioLanguage', AUDIO_LANGUAGES)),
       row('Start videos as audio only', 'Like NewPipe’s background player: sound without the picture.', toggle('audioOnly')),
       row('Autoplay', 'Play a related video when one ends (only when no queue is playing).', toggle('autoplay')),
+      row('Smart shuffle', 'A playlist’s Shuffle plays songs you haven’t heard lately first and the ones you just heard last, and keeps one artist’s songs apart. Off: plain random.', toggle('smartShuffle')),
       row('Resume where you left off', null, toggle('resumePlayback')),
       S.platform === 'linux' ? row('Hardware video decoding', 'Uses the graphics chip, which saves power. If a video plays sound over a black picture, turn this off and reopen NewPipe.', toggle('hardwareDecoding')) : null,
       row('Captions language', 'Show captions in this language when a video has them (two-letter code, e.g. en). Leave empty for off.',

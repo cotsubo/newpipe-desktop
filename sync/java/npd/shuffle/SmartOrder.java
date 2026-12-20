@@ -1,4 +1,4 @@
-package org.schabi.newpipe.shuffle;
+package npd.shuffle;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,8 +14,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Smart shuffle's order (see {@link SmartShuffle}), in plain Java so that android/shuffle-test
- * can check it on a computer:
+ * Smart shuffle's order, the same on the phone (NewPipe Sync's SmartShuffle) and on the Mac
+ * (the engine's /api/smart-shuffle), in plain Java so that android/shuffle-test can check it on
+ * a computer:
  * <ol>
  * <li>Every song once: the same songs in a new order, none added or left out. A song that is in
  * the list twice plays its second time only after all the others.</li>

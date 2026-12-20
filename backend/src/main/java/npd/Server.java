@@ -4,6 +4,8 @@ import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonParser;
 import com.grack.nanojson.JsonWriter;
+
+import npd.shuffle.SmartOrder;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -61,16 +63,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeSet;
 import java.util.concurrent.Executors;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
-    static final String VERSION = "1.1.2";
+    static final String VERSION = "1.1.3";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
     // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"
@@ -432,6 +436,7 @@ final class Server {
             case "/api/history" -> ok(r, obj("items", Items.rows(db.history(r.i("limit", 60),
                     r.i("offset", 0), r.p("q")))));
             case "/api/history/viewed" -> viewed(r);
+            case "/api/smart-shuffle" -> smartShuffle(r);
             case "/api/history/progress" -> progress(r);
             case "/api/history/delete" -> {
                 final JsonObject j = r.json();
@@ -1241,6 +1246,57 @@ final class Server {
             return Items.fromJson(j.getObject("item"));
         }
         return Items.fromInfo(info(j.getString("url"), false));
+    }
+
+    /**
+     * Smart shuffle, the same order as NewPipe Sync's on the phone (npd.shuffle.SmartOrder): every
+     * video once, not played lately first and just played last (this app's watch history), no
+     * artist twice in a row when the list allows it. Body: {"items": [{url, title, uploader}],
+     * "playing": the video playing before them, optional}. Answer: {"order": indexes into items}.
+     */
+    private void smartShuffle(final Req r) throws Exception {
+        final JsonObject j = r.json();
+        final List<JsonObject> items = new ArrayList<>();
+        final List<String> urls = new ArrayList<>();
+        for (final Object o : j.getArray("items")) {
+            final JsonObject it = o instanceof JsonObject jo ? jo : new JsonObject();
+            items.add(it);
+            urls.add(it.getString("url", ""));
+        }
+        final JsonObject playing = j.get("playing") instanceof JsonObject po ? po : null;
+        final Map<String, Long> played = db.lastPlayed(urls);
+        final SmartOrder.Facts<JsonObject> facts = new SmartOrder.Facts<>() {
+            @Override
+            public String id(final JsonObject song) {
+                return song.getString("url", "");
+            }
+
+            @Override
+            public String uploader(final JsonObject song) {
+                return song.getString("uploader", "");
+            }
+
+            @Override
+            public String title(final JsonObject song) {
+                return song.getString("title", "");
+            }
+
+            @Override
+            public long lastPlayed(final JsonObject song) {
+                final Long at = played.get(id(song));
+                return at == null ? 0 : at;
+            }
+        };
+        final Map<JsonObject, Integer> index = new IdentityHashMap<>();
+        for (int i = 0; i < items.size(); i++) {
+            index.put(items.get(i), i);
+        }
+        final JsonArray order = new JsonArray();
+        for (final JsonObject it : SmartOrder.order(items, playing, facts,
+                System.currentTimeMillis(), new Random())) {
+            order.add(index.get(it));
+        }
+        ok(r, obj("order", order));
     }
 
     private void viewed(final Req r) throws Exception {

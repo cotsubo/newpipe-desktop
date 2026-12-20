@@ -20,6 +20,8 @@ import org.schabi.newpipe.player.playqueue.PlayQueueEvent;
 import org.schabi.newpipe.player.playqueue.PlayQueueItem;
 import org.schabi.newpipe.util.NavigationHelper;
 
+import npd.shuffle.SmartOrder;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;

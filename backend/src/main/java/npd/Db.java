@@ -339,6 +339,27 @@ public final class Db implements AutoCloseable {
                 like == null ? new Object[]{limit, offset} : new Object[]{like, like, limit, offset});
     }
 
+    /**
+     * When each of these videos was last played (watch history; "mark as watched" without a play
+     * doesn't count), in epoch milliseconds by address; missing if never. For Smart shuffle.
+     */
+    public synchronized Map<String, Long> lastPlayed(final List<String> urls) throws SQLException {
+        final Map<String, Long> out = new java.util.HashMap<>();
+        final List<String> distinct = new ArrayList<>(new java.util.LinkedHashSet<>(urls));
+        for (int from = 0; from < distinct.size(); from += 400) {
+            final List<String> chunk = distinct.subList(from, Math.min(distinct.size(), from + 400));
+            final String marks = String.join(",", java.util.Collections.nCopies(chunk.size(), "?"));
+            for (final Map<String, Object> r : query("SELECT s.url, MAX(h.access_date) AS played"
+                    + " FROM streams s JOIN stream_history h ON h.stream_id = s.uid"
+                    + " WHERE h.repeat_count > 0 AND s.url IN (" + marks + ") GROUP BY s.uid",
+                    chunk.toArray())) {
+                final long played = asLong(r.get("played"));
+                out.merge((String) r.get("url"), played, Math::max);
+            }
+        }
+        return out;
+    }
+
     public synchronized void deleteHistoryFor(final long streamId) throws Exception {
         tx(() -> {
             exec("DELETE FROM stream_state WHERE stream_id = ?", streamId);

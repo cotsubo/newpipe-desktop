@@ -1,4 +1,4 @@
-package org.schabi.newpipe.shuffle;
+package npd.shuffle;
 
 import java.util.ArrayList;
 import java.util.Arrays;

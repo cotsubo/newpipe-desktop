@@ -187,7 +187,7 @@ there but won't play.
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in and Smart Play |
-| `app/src/main/…/shuffle/` | Smart shuffle (`SmartOrder`: the order; `SmartShuffle`: buttons, player, history) |
+| `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
@@ -254,8 +254,12 @@ in the main player. Holding one adds the smart-shuffled list to the queue instea
 player's own shuffle button (also the one in the play queue screen and the notification's) is
 Smart shuffle too, and keeps the song that is playing; Settings → Video and audio →
 **Smart shuffle** off makes that button plain random again (the playlist buttons stay smart).
+The Mac app's Shuffle button on a playlist (1.1.3 on) is the same Smart shuffle: the order code is
+shared by both apps (`sync/java/npd/shuffle/SmartOrder.java`, like the sync code), the Mac's engine
+works it out from the Mac's own watch history (`/api/smart-shuffle`), and its Settings → Smart
+shuffle off makes it plain random.
 
-The order (`shuffle/SmartOrder.java`):
+The order (`sync/java/npd/shuffle/SmartOrder.java`):
 
 1. **Every song once.** The same songs, none added or left out; a song that is in the list twice
    plays its second time after all the others.

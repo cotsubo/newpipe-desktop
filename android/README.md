@@ -231,7 +231,8 @@ and the screens follow its pages:
   its link. Links that aren't magnets or plain .torrent addresses (a site's `/download/123`) are
   read on the phone and become magnet links, so the laptop can always fetch them.
 - **Sources** (`TorrentSourcesActivity`): your sites (paste the address: the search address is
-  found by itself, OpenSearch first, then the search box), Jackett, Prowlarr, RSS/Torznab feeds,
+  found by itself: a Pirate Bay–style search service first, then OpenSearch, then the search
+  box), Jackett, Prowlarr, RSS/Torznab feeds,
   the Internet Archive (the only source to begin with) and typed search addresses (`{query}`,
   `{page}`); each can be tested, changed and turned off. Nothing else comes built in.
 - **Picking the best match** (`TorrentRulesActivity`): all/most/half of the words, fewest
@@ -242,11 +243,20 @@ and the screens follow its pages:
 Not carried over: qBittorrent itself (connection, its search plugins, Transfers): Home Media
 downloads instead (Settings → Home media → Recently saved). Sites that draw their results with
 JavaScript, check for bots or need a login can't be read directly; Jackett or Prowlarr (with
-FlareSolverr) can.
+FlareSolverr) can. The exception is **sites built like The Pirate Bay** (`PirateBay.java`): their
+pages fill in the results with JavaScript from a search service that answers in JSON
+(`SERVER/q.php?q=…&cat=`, apibay.org for The Pirate Bay itself). Like qBittorrent's Pirate Bay
+plugin, the app reads that service directly and makes each magnet from the info hash, but it
+takes the server, the trackers (`print_trackers`, commented-out ones left out) and the result
+page (`description.php?id=`) from the site's own script, so a copy of the site with a server of
+its own works too. Setting one up checks the service with a test search; the source's kind shows
+as "Pirate Bay–style site".
 
 Tests: `torrents-test/run.sh` runs the engine against fake sites (`server.py`, `fixtures/`) and
 compares every result with Torrent Finder's own answers (`expected.json`, made by
-`reference.py` from Torrent Finder's code); CI runs it before the emulator test.
+`reference.py` from Torrent Finder's code), then checks the Pirate Bay–style sites with
+`PirateBayTest.java` (Torrent Finder reads those through a qBittorrent plugin, so it has no
+answers of its own for them); CI runs it before the emulator test.
 
 ## Smart shuffle
 

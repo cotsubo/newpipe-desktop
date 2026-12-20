@@ -72,6 +72,8 @@ public final class TorrentStore {
                 s.follow = o.optString("follow", "");
                 s.maxFollow = o.has("max_follow") ? o.optInt("max_follow") : null;
                 s.mediatype = o.optString("mediatype", "");
+                s.trackers = o.optString("trackers", "");
+                s.resultPage = o.optString("result_page", "");
                 out.add(s);
             }
         } catch (final JSONException e) {
@@ -98,6 +100,12 @@ public final class TorrentStore {
                             .put("follow", s.follow == null ? "" : s.follow);
                     if (s.maxFollow != null) {
                         o.put("max_follow", s.maxFollow);
+                    }
+                    if (s.trackers != null && !s.trackers.isEmpty()) {
+                        o.put("trackers", s.trackers);
+                    }
+                    if (s.resultPage != null && !s.resultPage.isEmpty()) {
+                        o.put("result_page", s.resultPage);
                     }
                 }
                 a.put(o);

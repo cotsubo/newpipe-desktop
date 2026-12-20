@@ -56,9 +56,11 @@ public final class TorrentSourcesActivity extends AppCompatActivity {
         final ListView list = new ListView(this);
         final int pad = TorrentUi.dp(this, 16);
         final TextView intro = TorrentUi.text(this, "Find torrents searches the sources that are "
-                + "on. Tap one to change it, hold it to test, move or delete it. Sites that draw "
-                + "their results with JavaScript, need a login or check for bots can't be read "
-                + "directly: add them through Jackett or Prowlarr instead.", 13, false, true);
+                + "on. Tap one to change it, hold it to test, move or delete it. Sites built like "
+                + "The Pirate Bay are read through their search service by themselves. Other sites "
+                + "that draw their results with JavaScript, need a login or check for bots can't "
+                + "be read directly: add them through Jackett or Prowlarr instead.", 13, false,
+                true);
         intro.setPadding(pad, pad / 2, pad, pad / 2);
         list.addHeaderView(intro, null, false);
         list.setAdapter(adapter);
@@ -117,6 +119,8 @@ public final class TorrentSourcesActivity extends AppCompatActivity {
         c.follow = s.follow;
         c.maxFollow = s.maxFollow;
         c.mediatype = s.mediatype;
+        c.trackers = s.trackers;
+        c.resultPage = s.resultPage;
         return c;
     }
 
@@ -303,6 +307,8 @@ public final class TorrentSourcesActivity extends AppCompatActivity {
                             final Sources.Source s = new Sources.Source();
                             s.url = f.url;
                             s.name = f.name;
+                            s.trackers = f.trackers;
+                            s.resultPage = f.resultPage;
                             edit(-1, s, f.note + " Test it, then save.");
                         });
                     }, "torrent-detect").start();

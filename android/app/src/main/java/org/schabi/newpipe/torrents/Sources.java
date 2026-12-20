@@ -65,6 +65,10 @@ public final class Sources {
         public Integer maxFollow;
         /** Internet Archive: "", "movies", "audio", "etree", "texts", "software", "image". */
         public String mediatype = "";
+        /** Sites built like The Pirate Bay: the trackers for its magnets, one per line. */
+        public String trackers = "";
+        /** Sites built like The Pirate Bay: a result's own page, without its id. */
+        public String resultPage = "";
 
         public String displayName() {
             if (name != null && !name.trim().isEmpty()) {
@@ -84,6 +88,9 @@ public final class Sources {
             }
             if (url != null && TORZNAB.matcher(url).find()) {
                 return "Torznab";
+            }
+            if (url != null && url.contains("/q.php")) {
+                return "Pirate Bay–style site";
             }
             return "Website or feed";
         }
@@ -1059,6 +1066,8 @@ public final class Sources {
             }
             if (looksLikeFeed(p.body, p.contentType)) {
                 results.addAll(parseFeed(p.body, name));
+            } else if (PirateBay.looksLikeApi(p.body)) {
+                results.addAll(PirateBay.parse(p.body, src, name));
             } else if (p.contentType.toLowerCase(Locale.ROOT).contains("json")) {
                 throw new SourceException("This address returns JSON data, which isn't "
                         + "supported. Use the site's normal search page, or an RSS/Torznab feed.");
@@ -1201,11 +1210,21 @@ public final class Sources {
         public final String url;
         public final String name;
         public final String note;
+        /** Sites built like The Pirate Bay: their trackers (one per line) and result page. */
+        public final String trackers;
+        public final String resultPage;
 
         Detected(final String url, final String name, final String note) {
+            this(url, name, note, "", "");
+        }
+
+        Detected(final String url, final String name, final String note, final String trackers,
+                 final String resultPage) {
             this.url = url;
             this.name = name;
             this.note = note;
+            this.trackers = trackers;
+            this.resultPage = resultPage;
         }
     }
 
@@ -1240,7 +1259,22 @@ public final class Sources {
                 siteName = siteName.substring(0, 40);
             }
         }
-        // 1. its OpenSearch description
+        // 1. a site built like The Pirate Bay: its search service, which its pages read with
+        //    JavaScript (their search box leads to a page with no results in it)
+        final PirateBay.Found tpb = PirateBay.find(page, doc);
+        if (tpb != null) {
+            final StringBuilder trackers = new StringBuilder();
+            for (final String t : tpb.trackers) {
+                trackers.append(trackers.length() == 0 ? "" : "\n").append(t);
+            }
+            final String host = Web.host(page.url).replaceFirst("^www\\.", "");
+            return new Detected(tpb.url, host, "This site works like The Pirate Bay: its pages "
+                    + "fill in their results with JavaScript, so its search service ("
+                    + Web.host(tpb.url) + ") is read directly"
+                    + (tpb.trackers.isEmpty() ? "." : ", with the site's own trackers."),
+                    trackers.toString(), tpb.resultPage);
+        }
+        // 2. its OpenSearch description
         for (final Element link : descendants(doc, "link")) {
             if (!link.attr("type").toLowerCase(Locale.ROOT).contains("opensearchdescription")
                     || link.attr("href").isEmpty()) {
@@ -1274,7 +1308,7 @@ public final class Sources {
                 // try the next one, then the search box
             }
         }
-        // 2. its search box
+        // 3. its search box
         Element bestForm = null;
         Element bestInput = null;
         List<Element> bestInputs = null;

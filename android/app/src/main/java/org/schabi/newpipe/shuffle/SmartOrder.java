@@ -2,6 +2,7 @@ package org.schabi.newpipe.shuffle;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,8 +29,11 @@ import java.util.regex.Pattern;
  * the list needs.</li>
  * </ol>
  * Who a song is by: its uploader ("Artist", "Artist - Topic", "ArtistVEVO", Home Media's "Artist
- * · Album") and the artists of a title like "Artist feat. Other - Song". Songs sharing any of
- * these count as one artist.
+ * · Album") and the artists a title names ("Artist feat. Other - Song", or "Song - Artist" when
+ * that is how the list writes them: the side of the dash whose names other songs share). An
+ * uploader whose songs' titles name different artists (a label, a lyrics channel, a compilation)
+ * says nothing about who sings, so only the titles count for its songs. Songs sharing any of
+ * these names count as one artist.
  */
 public final class SmartOrder {
     /** What Smart shuffle reads about a song. */
@@ -53,9 +57,10 @@ public final class SmartOrder {
     static final double NUDGE = 1.2;
 
     private static final Pattern TOPIC = Pattern.compile("\\s+-\\s+topic\\s*$");
-    /** "Artist - Song", "Artist – Song", "Artist — Song": the artist part. */
-    private static final Pattern TITLE_ARTIST =
-            Pattern.compile("^\\s*(.{1,60}?)\\s+[-–—]\\s+\\S");
+    /** Between a title's two sides: "Artist - Song", "Song – Artist", "A — B". */
+    private static final Pattern DASH = Pattern.compile("\\s+[-–—]\\s+");
+    /** "(Official Video)", "[4K]": not a name. */
+    private static final Pattern BRACKETS = Pattern.compile("\\s*[(\\[][^)\\]]*[)\\]]");
     /** A track number before it: "6. 10cc - I'm Not in Love", "07) Artist - Song". */
     private static final Pattern TRACK_NUMBER = Pattern.compile("^\\s*\\d{1,3}\\s*[.)]\\s+");
     /** Between artists in a title: "A, B & C", "A x B", "A feat. B", "A ft B", "A w/ B". */
@@ -65,6 +70,13 @@ public final class SmartOrder {
     /** Names that say nothing about who a song is by. */
     private static final Set<String> NOBODY = Set.of("", "various", "variousartists", "va",
             "unknown", "unknownartist", "artist", "music", "lyrics");
+    /** Words that make the side after a dash a version, not an artist ("Song - Live"). */
+    private static final Set<String> VERSION_WORDS = Set.of("live", "remaster", "remastered",
+            "official", "video", "audio", "lyric", "lyrics", "version", "edit", "remix", "mix",
+            "cover", "acoustic", "instrumental", "karaoke", "hd", "hq", "4k", "original", "mono",
+            "stereo", "demo", "single", "explicit", "clean", "album", "visualizer", "extended",
+            "bonus", "session", "sessions", "unplugged", "reprise", "soundtrack", "ost", "from",
+            "anniversary", "deluxe", "edition", "radio");
 
     private SmartOrder() {
     }
@@ -85,14 +97,27 @@ public final class SmartOrder {
             return new ArrayList<>();
         }
 
-        // who each song is by: songs sharing an uploader or a title's artist are one group
+        // who each song is by: songs sharing an artist's name are one group
+        final List<String> ids = new ArrayList<>(n + 1);
+        final List<String> uploaders = new ArrayList<>(n + 1);
+        final List<String> titles = new ArrayList<>(n + 1);
+        for (final T song : songs) {
+            ids.add(facts.id(song));
+            uploaders.add(facts.uploader(song));
+            titles.add(facts.title(song));
+        }
+        if (before != null) {
+            ids.add(facts.id(before));
+            uploaders.add(facts.uploader(before));
+            titles.add(facts.title(before));
+        }
+        final List<List<String>> artists = artistsOf(ids, uploaders, titles);
         final Groups groups = new Groups();
         final int[] node = new int[n];
         for (int i = 0; i < n; i++) {
-            node[i] = groups.add(facts.uploader(songs.get(i)), facts.title(songs.get(i)));
+            node[i] = groups.add(artists.get(i));
         }
-        final int beforeNode = before == null ? -1
-                : groups.add(facts.uploader(before), facts.title(before));
+        final int beforeNode = before == null ? -1 : groups.add(artists.get(n));
         final int[] group = new int[n];
         for (int i = 0; i < n; i++) {
             group[i] = groups.find(node[i]);
@@ -124,21 +149,36 @@ public final class SmartOrder {
             (seen.add(facts.id(songs.get(i))) ? first : again).add(i);
         }
 
+        final List<Integer> once = spread(first, group, beforeGroup, groups.size());
+        final int last = once.isEmpty() ? beforeGroup : group[once.get(once.size() - 1)];
+        List<Integer> twice = spread(again, group, last, groups.size());
+        if (!twice.isEmpty() && last >= 0 && group[twice.get(0)] == last) {
+            // the repeats start with the artist the first time round ended with
+            final int moved = endAwayFrom(once, group, beforeGroup, last);
+            if (moved != last) {
+                twice = spread(again, group, moved, groups.size());
+            }
+        }
         final List<T> out = new ArrayList<>(n);
-        final int last = spread(first, group, beforeGroup, groups.size(), songs, out);
-        spread(again, group, last, groups.size(), songs, out);
+        for (final int i : once) {
+            out.add(songs.get(i));
+        }
+        for (final int i : twice) {
+            out.add(songs.get(i));
+        }
         return out;
     }
 
     /**
-     * Adds the pending songs to {@code out}, in their order except that a song is passed over
-     * (for the next one that keeps the fewest same-group neighbours) when taking it now would
-     * mean more of them than the songs need.
+     * The pending songs in their order, except that a song is passed over (for the next one that
+     * keeps the fewest same-group neighbours) when taking it now would mean more of them than
+     * the songs need.
      *
-     * @return the group of the last song added ({@code prev} if none)
+     * @param prev the group of the song before them, or -1
      */
-    private static <T> int spread(final List<Integer> pending, final int[] group, final int prev,
-                                  final int groupCount, final List<T> songs, final List<T> out) {
+    private static List<Integer> spread(final List<Integer> pending, final int[] group,
+                                        final int prev, final int groupCount) {
+        final List<Integer> out = new ArrayList<>(pending.size());
         int last = prev;
         int left = pending.size();
         final int[] count = new int[groupCount];
@@ -200,9 +240,33 @@ public final class SmartOrder {
             }
             left--;
             last = g;
-            out.add(songs.get(i));
+            out.add(i);
         }
-        return last;
+        return out;
+    }
+
+    /**
+     * Moves the latest song that can go without leaving two of one group together, and isn't of
+     * group {@code avoid} nor of the last song's group, to the end of {@code order}: so that it
+     * no longer ends with that group. Returns the group it ends with now.
+     */
+    private static int endAwayFrom(final List<Integer> order, final int[] group, final int before,
+                                   final int avoid) {
+        final int n = order.size();
+        final int lastGroup = group[order.get(n - 1)];
+        for (int j = n - 2; j >= 0; j--) {
+            final int g = group[order.get(j)];
+            if (g == avoid || g == lastGroup) {
+                continue;
+            }
+            final int left = j == 0 ? before : group[order.get(j - 1)];
+            if (left >= 0 && left == group[order.get(j + 1)]) {
+                continue;
+            }
+            order.add(order.remove(j));
+            return g;
+        }
+        return lastGroup;
     }
 
     /**
@@ -219,24 +283,157 @@ public final class SmartOrder {
         return Math.max(0, alone ? 2 * max - left : 2 * max - left - 1);
     }
 
-    /** Who a song is by: its uploader's and its title's artists, made comparable. */
+    /** Who one song is by, on its own (as in a list of one). */
     static List<String> artists(final String uploader, final String title) {
-        final List<String> out = new ArrayList<>(3);
-        String by = uploader == null ? "" : uploader;
-        final int dot = by.indexOf(" · ");   // Home Media: "Artist · Album", "Show · S1 E2"
-        if (dot > 0) {
-            by = by.substring(0, dot);
+        return artistsOf(List.of(""), Collections.singletonList(uploader),
+                Collections.singletonList(title)).get(0);
+    }
+
+    /**
+     * Who each song of a list is by: the names (made comparable) of its uploader and of the
+     * artists its title names. Read with the whole list: which side of a title's dash names the
+     * artist is the side whose names other songs share (decided for each uploader's songs, a
+     * channel keeps to one way, else for the whole list), and an uploader whose titles name
+     * different artists is left out for the songs whose titles name one.
+     */
+    static List<List<String>> artistsOf(final List<String> ids, final List<String> uploaders,
+                                        final List<String> titles) {
+        final int n = ids.size();
+        final String[] by = new String[n];
+        final List<List<String>> front = new ArrayList<>(n);
+        final List<List<String>> back = new ArrayList<>(n);
+        final Map<String, List<Integer>> songsOf = new HashMap<>();
+        final List<Integer> all = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            by[i] = uploaderName(uploaders.get(i));
+            final String[] sides = sides(titles.get(i));
+            front.add(sides == null ? List.of() : names(sides[0], false));
+            back.add(sides == null ? List.of() : names(sides[1], true));
+            if (by[i] != null) {
+                List<Integer> list = songsOf.get(by[i]);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    songsOf.put(by[i], list);
+                }
+                list.add(i);
+            }
+            all.add(i);
         }
-        addArtist(out, by);
-        if (title != null) {
-            final Matcher m = TITLE_ARTIST.matcher(TRACK_NUMBER.matcher(title).replaceFirst(""));
-            if (m.find()) {
-                for (final String name : ARTIST_SPLIT.split(m.group(1))) {
-                    addArtist(out, name);
+        final boolean lastInList = shared(ids, back, all) > shared(ids, front, all);
+        final Map<String, Boolean> last = new HashMap<>();
+        for (final Map.Entry<String, List<Integer>> e : songsOf.entrySet()) {
+            final int f = shared(ids, front, e.getValue());
+            final int b = shared(ids, back, e.getValue());
+            last.put(e.getKey(), f == b ? lastInList : b > f);
+        }
+        final List<List<String>> named = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            final Boolean useBack = by[i] == null ? null : last.get(by[i]);
+            named.add((useBack == null ? lastInList : useBack) ? back.get(i) : front.get(i));
+        }
+        // an uploader whose songs' titles name different artists: a label, a lyrics channel
+        final Map<String, String> firstNamed = new HashMap<>();
+        final Set<String> compilations = new HashSet<>();
+        for (int i = 0; i < n; i++) {
+            if (by[i] != null && !named.get(i).isEmpty()) {
+                final String name = named.get(i).get(0);
+                final String earlier = firstNamed.get(by[i]);
+                if (earlier == null) {
+                    firstNamed.put(by[i], name);
+                } else if (!earlier.equals(name)) {
+                    compilations.add(by[i]);
                 }
             }
         }
+        final List<List<String>> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            final List<String> names = new ArrayList<>(3);
+            if (by[i] != null && (named.get(i).isEmpty() || !compilations.contains(by[i]))) {
+                names.add(by[i]);
+            }
+            for (final String name : named.get(i)) {
+                if (!names.contains(name)) {
+                    names.add(name);
+                }
+            }
+            out.add(names);
+        }
         return out;
+    }
+
+    /** How many of these songs (different ones) have a name on that side that another has. */
+    private static int shared(final List<String> ids, final List<List<String>> side,
+                              final List<Integer> songs) {
+        final Map<String, Set<String>> songsNamed = new HashMap<>();
+        for (final int i : songs) {
+            for (final String name : side.get(i)) {
+                Set<String> set = songsNamed.get(name);
+                if (set == null) {
+                    set = new HashSet<>();
+                    songsNamed.put(name, set);
+                }
+                set.add(ids.get(i));
+            }
+        }
+        final Set<String> sharing = new HashSet<>();
+        for (final Set<String> set : songsNamed.values()) {
+            if (set.size() > 1) {
+                sharing.addAll(set);
+            }
+        }
+        return sharing.size();
+    }
+
+    /** The uploader's name made comparable, or null if it says nothing. */
+    private static String uploaderName(final String uploader) {
+        String name = uploader == null ? "" : uploader;
+        final int dot = name.indexOf(" · ");   // Home Media: "Artist · Album", "Show · S1 E2"
+        if (dot > 0) {
+            name = name.substring(0, dot);
+        }
+        final List<String> out = new ArrayList<>(1);
+        addArtist(out, name);
+        return out.isEmpty() ? null : out.get(0);
+    }
+
+    /** A title's text before its first dash and after its last, or null if it has none. */
+    private static String[] sides(final String title) {
+        if (title == null) {
+            return null;
+        }
+        final String t = TRACK_NUMBER.matcher(title).replaceFirst("");
+        final Matcher dash = DASH.matcher(t);
+        if (!dash.find()) {
+            return null;
+        }
+        final String front = t.substring(0, dash.start());
+        int end = dash.end();
+        while (dash.find()) {
+            end = dash.end();
+        }
+        return new String[] {front, t.substring(end)};
+    }
+
+    /** The names on one side of a title's dash (none if it says which version it is). */
+    private static List<String> names(final String side, final boolean afterDash) {
+        final List<String> out = new ArrayList<>(2);
+        final String s = BRACKETS.matcher(side).replaceAll("").trim();
+        if (s.isEmpty() || s.length() > 60 || afterDash && isVersion(s)) {
+            return out;
+        }
+        for (final String name : ARTIST_SPLIT.split(s)) {
+            addArtist(out, name);
+        }
+        return out;
+    }
+
+    private static boolean isVersion(final String s) {
+        for (final String word : s.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
+            if (VERSION_WORDS.contains(word)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addArtist(final List<String> out, final String name) {
@@ -275,13 +472,13 @@ public final class SmartOrder {
         private int size;
 
         /** A song: its own node, joined to every song that shares an artist with it. */
-        int add(final String uploader, final String title) {
+        int add(final List<String> artists) {
             if (size == parent.length) {
                 parent = Arrays.copyOf(parent, size * 2);
             }
             final int node = size++;
             parent[node] = node;
-            for (final String artist : artists(uploader, title)) {
+            for (final String artist : artists) {
                 final Integer other = byName.putIfAbsent(artist, node);
                 if (other != null) {
                     union(node, other);

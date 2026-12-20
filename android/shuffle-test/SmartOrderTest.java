@@ -67,8 +67,10 @@ public final class SmartOrderTest {
         justPlayedLastNotLatelyFirst();
         neverPlayedIsRandom();
         aSongTwicePlaysAgainLast();
+        repeatsDontStartWithTheLastArtist();
         theSongBeforeCounts();
         artistNames();
+        artistNamesInAList();
         manySongsAreQuick();
         if (failures > 0) {
             System.out.println(failures + " check(s) failed");
@@ -279,6 +281,24 @@ public final class SmartOrderTest {
         }
     }
 
+    /** The repeats start right after the first time round: not with the artist it ended with. */
+    private static void repeatsDontStartWithTheLastArtist() {
+        for (int t = 0; t < 1000; t++) {
+            final List<Song> list = new ArrayList<>();
+            list.add(new Song("a1", "Artist A", "A1", 0));
+            list.add(new Song("a2", "Artist A", "A2", NOW - 3 * DAY));
+            list.add(new Song("a3", "Artist A", "A3", NOW - MINUTE));   // just played: last
+            for (int k = 0; k < 6; k++) {
+                list.add(new Song("b" + k, "Artist B" + k, "B" + k, 0));
+            }
+            list.add(new Song("a1", "Artist A", "A1", 0));   // in the list twice
+            final List<Song> order = SmartOrder.order(list, null, FACTS, NOW,
+                    new Random(t));
+            check(backToBack(order) == 0 && order.get(order.size() - 1).url.equals("a1"),
+                    "the repeat doesn't follow the same artist: " + order);
+        }
+    }
+
     private static void theSongBeforeCounts() {
         final Song playing = new Song("p", "Artist A", "Playing now", NOW);
         for (int t = 0; t < 500; t++) {
@@ -329,6 +349,72 @@ public final class SmartOrderTest {
                 .equals(List.of("aha")), "a hyphen inside a name");
         check(SmartOrder.artists("billyjoelVEVO", "Billy Joel - Piano Man (Official Audio)")
                 .equals(List.of("billyjoel")), "VEVO and the title agree");
+    }
+
+    private static List<List<String>> read(final List<Song> list) {
+        final List<String> ids = new ArrayList<>();
+        final List<String> uploaders = new ArrayList<>();
+        final List<String> titles = new ArrayList<>();
+        for (final Song s : list) {
+            ids.add(s.url);
+            uploaders.add(s.uploader);
+            titles.add(s.title);
+        }
+        return SmartOrder.artistsOf(ids, uploaders, titles);
+    }
+
+    private static void artistNamesInAList() {
+        // a compilation channel that writes "Song - Artist": the artists come after the dash,
+        // and the channel's own name says nothing
+        final String[] singers = {"Don Moen", "Praise Band", "The Maranatha Singers",
+                "Paul Baloche", "Darlene Zschech", "Brian Doerksen", "Matt Redman", "Ron Kenoly"};
+        final List<Song> worship = new ArrayList<>();
+        for (int k = 0; k < 40; k++) {
+            worship.add(new Song("w" + k, "Worship Hits Channel", "Song Number " + k + " - "
+                    + singers[k % singers.length] + (k == 7 ? " feat. Someone Else" : ""), 0));
+        }
+        final List<List<String>> names = read(worship);
+        check(names.get(0).equals(List.of("donmoen")) && names.get(7).get(0).equals("ronkenoly"),
+                "Song - Artist, from a compilation channel: " + names.get(0) + " " + names.get(7));
+        for (int t = 0; t < 500; t++) {
+            final List<Song> order = SmartOrder.order(worship, null, FACTS, NOW, new Random(t));
+            for (int i = 1; i < order.size(); i++) {
+                final String a = order.get(i - 1).title.replaceAll(".* - | feat.*", "");
+                final String b = order.get(i).title.replaceAll(".* - | feat.*", "");
+                check(!a.equals(b), "two songs by " + a + " in a row: " + order);
+            }
+        }
+        // a lyrics channel's songs by different artists aren't one artist; an artist's songs on
+        // their own channel and on the lyrics channel are
+        final List<Song> mixed = List.of(
+                new Song("m1", "Lyric Vibes", "Adele - Hello", 0),
+                new Song("m2", "Lyric Vibes", "Sia - Chandelier", 0),
+                new Song("m3", "AdeleVEVO", "Adele - Skyfall (Official Video)", 0),
+                new Song("m4", "Sia - Topic", "Elastic Heart", 0));
+        final List<List<String>> m = read(mixed);
+        check(m.get(0).equals(List.of("adele")) && m.get(1).equals(List.of("sia"))
+                        && m.get(2).equals(List.of("adele")) && m.get(3).equals(List.of("sia")),
+                "a lyrics channel: " + m);
+        // "- Live", "- Remastered 2011" after the dash is a version, not an artist
+        final List<Song> live = new ArrayList<>();
+        for (int k = 0; k < 9; k++) {
+            live.add(new Song("l" + k, "Concerts", "Band " + (k % 3) + " - Song " + k + " - Live",
+                    0));
+            live.add(new Song("r" + k, "Oldies Vault", "Singer " + (k % 3) + " - Tune " + k
+                    + " - Remastered 2011", 0));
+        }
+        final List<List<String>> l = read(live);
+        check(l.get(0).equals(List.of("band0")) && l.get(1).equals(List.of("singer0")),
+                "a version after the dash: " + l.get(0) + " " + l.get(1));
+        // two channels that write titles the opposite ways, in one list
+        final List<Song> both = new ArrayList<>();
+        for (int k = 0; k < 6; k++) {
+            both.add(new Song("a" + k, "Hymn Uploads", "Hymn " + k + " - Choir " + (k % 2), 0));
+            both.add(new Song("b" + k, "Rock Lyrics", "Rocker " + (k % 2) + " - Riff " + k, 0));
+        }
+        final List<List<String>> two = read(both);
+        check(two.get(0).equals(List.of("choir0")) && two.get(1).equals(List.of("rocker0")),
+                "each channel's own way: " + two.get(0) + " " + two.get(1));
     }
 
     private static void manySongsAreQuick() {

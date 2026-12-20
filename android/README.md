@@ -6,6 +6,7 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
   your Mac, both ways, over your home Wi-Fi;
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
   a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
+- **Smart shuffle** on every playlist, and in the player's shuffle button (below).
 
 It installs beside the official NewPipe (app id `org.schabi.newpipe.sync`, name "NewPipe Sync").
 
@@ -186,6 +187,8 @@ there but won't play.
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in and Smart Play |
+| `app/src/main/…/shuffle/` | Smart shuffle (`SmartOrder`: the order; `SmartShuffle`: buttons, player, history) |
+| `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
 | `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |
@@ -200,7 +203,11 @@ update check (`NewVersionWorker`) at our `android-update/data.json` and trusts o
 (`ReleaseVersionUtil`), and has it hand what it finds to `sync/SelfUpdate.java` (below) instead
 of the browser, with the two install permissions and `SelfUpdateReceiver` in the manifest; keeps
 our classes in `proguard-rules.pro`; adds Find torrents to the menu and its four screens to the
-manifest. It also clones the NewPipe
+manifest; adds Smart shuffle (below) to `playlist_control.xml` (a second row of buttons),
+`PlayButtonHelper`, `PlayQueue` (`shuffle()`, `append()`, `startShuffled()`), `Player` and
+`video_audio_settings.xml`, and has `PlaylistFragment` and `ChannelTabFragment` hand the player
+the page after the ones on screen (NewPipe hands it the first page's next page, so Play all after
+scrolling played those pages twice). It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`) next to the checkout, applies
 `extractor/*.patch` to it, and switches on NewPipe's own `includeBuild` for a local extractor.
 
@@ -237,6 +244,37 @@ FlareSolverr) can.
 Tests: `torrents-test/run.sh` runs the engine against fake sites (`server.py`, `fixtures/`) and
 compares every result with Torrent Finder's own answers (`expected.json`, made by
 `reference.py` from Torrent Finder's code); CI runs it before the emulator test.
+
+## Smart shuffle
+
+Under **Play all** on every playlist (your own, YouTube's and other services', Home Media's
+albums and shows; also a channel's videos and History) there is a second row: **Smart shuffle**
+plays the whole list smart-shuffled in the background (sound only), **Smart shuffle with video**
+in the main player. Holding one adds the smart-shuffled list to the queue instead. The
+player's own shuffle button (also the one in the play queue screen and the notification's) is
+Smart shuffle too, and keeps the song that is playing; Settings → Video and audio →
+**Smart shuffle** off makes that button plain random again (the playlist buttons stay smart).
+
+The order (`shuffle/SmartOrder.java`):
+
+1. **Every song once.** The same songs, none added or left out; a song that is in the list twice
+   plays its second time after all the others.
+2. **Not played lately first, just played last.** Each song's time since it was last played
+   (NewPipe's own history, `stream_history`; "mark as watched" doesn't count) counts on a log
+   scale plus a random nudge, so plays an hour, a day and a week ago keep that order, while plays
+   about as old as each other (within about 3 times) mix at random, and so do songs never played
+   or not for 30 days.
+3. **No artist twice in a row** whenever the list allows it (as few as can be when most of it is
+   one artist). The artist is the uploader ("Adele", "Adele - Topic", "AdeleVEVO", Home Media's
+   "Adele · 25") and the artists in a title like "Adele feat. X - Song"; songs sharing any of
+   these count as one artist. Songs are taken in the order above, passing one over only when
+   taking it now would leave more same-artist neighbours than the list needs.
+
+A remote playlist is read to its end first (up to 1,500 songs or 40 pages; a YouTube Mix never
+ends), with "getting the whole playlist…" while it does. History is read on Room's threads; when
+the player's button waits for it on the main thread it gives up after 0.8 s (and shuffles
+without it). `shuffle-test/run.sh` checks the order, including against every possible order of
+small lists that no artist comes twice in a row more often than it must.
 
 ## Fixes to NewPipe Extractor
 

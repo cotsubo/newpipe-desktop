@@ -219,6 +219,10 @@ def main():
     # 11. Find torrents: Torrent Finder's search inside the app (android/app/.../torrents)
     add_find_torrents(np, edit)
 
+    # 12. Smart shuffle: a playlist's Smart shuffle buttons, and the player's shuffle button
+    #     (android/app/.../shuffle)
+    add_smart_shuffle(np, edit)
+
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
     m = re.search(r"NEWPIPE_VERSION_CODE = (\d+)", config)
@@ -639,6 +643,214 @@ def add_find_torrents(np, edit):
          + activities + "    </application>")
     with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
         f.write("-keep class org.schabi.newpipe.torrents.** { *; }\n")
+
+
+def add_smart_shuffle(np, edit):
+    """Smart shuffle (android/app/.../shuffle): every song once, not played lately first and just
+    played last (NewPipe's history), no artist twice in a row. Two buttons under every playlist's
+    Play all, and the player's own shuffle button (Settings → Video and audio: off = random)."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    queue = java + "player/playqueue/PlayQueue.java"
+    # the player's shuffle button: Smart shuffle, the item playing first …
+    edit(queue,
+         "        Collections.shuffle(streams);\n\n"
+         "        // Move currentItem to the head of the queue\n"
+         "        streams.remove(currentItem);\n"
+         "        streams.add(0, currentItem);\n"
+         "        queueIndex.set(0);\n",
+         "        // NewPipe Sync: Smart shuffle (org.schabi.newpipe.shuffle), or plain random when\n"
+         "        // switched off in Settings; the item playing first either way\n"
+         "        streams = new ArrayList<>(\n"
+         "                org.schabi.newpipe.shuffle.SmartShuffle.order(streams, currentItem));\n"
+         "        queueIndex.set(0);\n")
+    # … and what is added to a shuffled queue (a playlist's next page) after the last item
+    edit(queue,
+         "        final List<PlayQueueItem> itemList = new ArrayList<>(items);\n\n"
+         "        if (isShuffled()) {\n"
+         "            backup.addAll(itemList);\n"
+         "            Collections.shuffle(itemList);\n"
+         "        }\n",
+         "        List<PlayQueueItem> itemList = new ArrayList<>(items);\n\n"
+         "        if (isShuffled()) {\n"
+         "            backup.addAll(itemList);\n"
+         "            // NewPipe Sync: Smart shuffle (or plain random), after the queue's last item\n"
+         "            itemList = new ArrayList<>(org.schabi.newpipe.shuffle.SmartShuffle\n"
+         "                    .orderAppended(itemList,\n"
+         "                            streams.isEmpty() ? null : streams.get(streams.size() - 1)));\n"
+         "        }\n")
+    # a playlist's Smart shuffle buttons hand the player a queue that is shuffled already
+    edit(queue,
+         "    /**\n     * Unshuffles the current play queue if a backup play queue exists.\n",
+         "    /**\n"
+         "     * NewPipe Sync: plays the queue in this order (a playlist's Smart shuffle), as a\n"
+         "     * shuffled queue: the player's shuffle button is on, and pressing it puts the queue back\n"
+         "     * in its own order. For a queue that hasn't started playing.\n"
+         "     *\n"
+         "     * @param order the queue's items, all of them, in the order to play them\n"
+         "     */\n"
+         "    public synchronized void startShuffled(@NonNull final List<PlayQueueItem> order) {\n"
+         "        if (!identical(order, streams)) {\n"
+         "            return;   // not this queue's items: plays in its own order\n"
+         "        }\n"
+         "        if (backup == null) {\n"
+         "            backup = new ArrayList<>(streams);\n"
+         "        }\n"
+         "        streams = new ArrayList<>(order);\n"
+         "        queueIndex.set(0);\n"
+         "        history.clear();\n"
+         "        if (!streams.isEmpty()) {\n"
+         "            history.add(streams.get(0));\n"
+         "        }\n"
+         "    }\n\n"
+         "    /** NewPipe Sync: the same items (the same objects), in any order. */\n"
+         "    private static boolean identical(final List<PlayQueueItem> a,\n"
+         "                                     final List<PlayQueueItem> b) {\n"
+         "        if (a.size() != b.size()) {\n"
+         "            return false;\n"
+         "        }\n"
+         "        final java.util.Map<PlayQueueItem, Integer> left = new java.util.IdentityHashMap<>();\n"
+         "        for (final PlayQueueItem item : a) {\n"
+         "            final Integer n = left.get(item);\n"
+         "            left.put(item, n == null ? 1 : n + 1);\n"
+         "        }\n"
+         "        for (final PlayQueueItem item : b) {\n"
+         "            final Integer n = left.get(item);\n"
+         "            if (n == null || n == 0) {\n"
+         "                return false;\n"
+         "            }\n"
+         "            left.put(item, n - 1);\n"
+         "        }\n"
+         "        return true;\n"
+         "    }\n\n"
+         "    /**\n     * Unshuffles the current play queue if a backup play queue exists.\n")
+
+    player = java + "player/Player.java"
+    edit(player,
+         "        UIs.call(PlayerUi::initPlayback);\n\n"
+         "        simpleExoPlayer.setVolume(isMuted() ? 0 : 1);\n",
+         "        UIs.call(PlayerUi::initPlayback);\n\n"
+         "        // NewPipe Sync: a queue that comes shuffled (a playlist's Smart shuffle) shows as\n"
+         "        // shuffled: the shuffle button is on, and pressing it puts the queue back in order\n"
+         "        if (playQueue.isShuffled()) {\n"
+         "            simpleExoPlayer.setShuffleModeEnabled(true);\n"
+         "        }\n\n"
+         "        simpleExoPlayer.setVolume(isMuted() ? 0 : 1);\n")
+    edit(player,
+         "            if (shuffleModeEnabled) {\n"
+         "                playQueue.shuffle();\n"
+         "            } else {\n",
+         "            if (shuffleModeEnabled) {\n"
+         "                // NewPipe Sync: not again when the queue came shuffled (a playlist's Smart\n"
+         "                // shuffle); shuffle() itself is Smart shuffle (PlayQueue.java)\n"
+         "                if (!playQueue.isShuffled()) {\n"
+         "                    playQueue.shuffle();\n"
+         "                }\n"
+         "            } else {\n")
+
+    # the two buttons, under Play all (every screen with playlist_control: local and remote
+    # playlists, Home Media's, a channel's videos, History)
+    rel = "app/src/main/res/layout/playlist_control.xml"
+    f = np / rel
+    s = f.read_text(encoding="utf-8")
+    head = ('<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"\n'
+            '    xmlns:tools="http://schemas.android.com/tools"\n'
+            '    android:layout_width="match_parent"\n'
+            '    android:layout_height="wrap_content"\n'
+            '    android:visibility="invisible"\n'
+            '    tools:visibility="visible">\n')
+    end = "</LinearLayout>"
+    if s.count(head) != 1 or not s.rstrip().endswith(end) \
+            or s.count('android:id="@+id/playlist_ctrl_play_popup_button"') != 1:
+        sys.exit(f"apply: {rel}: the Play all / Background / Popup row changed; adjust add_smart_shuffle")
+    start = s.index(head) + len(head)
+    row = s[start:s.rstrip().rindex(end)]
+
+    def button(name, text):
+        return (
+            "        <LinearLayout\n"
+            f'            android:id="@+id/{name}"\n'
+            '            android:layout_width="match_parent"\n'
+            '            android:layout_height="@dimen/playlist_ctrl_height"\n'
+            '            android:layout_weight="1"\n'
+            '            android:background="?attr/selectableItemBackground"\n'
+            '            android:clickable="true"\n'
+            '            android:focusable="true"\n'
+            '            android:gravity="center">\n\n'
+            "            <org.schabi.newpipe.views.NewPipeTextView\n"
+            '                android:layout_width="wrap_content"\n'
+            '                android:layout_height="wrap_content"\n'
+            '                android:drawableStart="@drawable/ic_shuffle"\n'
+            '                android:drawablePadding="4dp"\n'
+            '                android:gravity="center_vertical"\n'
+            f'                android:text="@string/{text}"\n'
+            '                android:textColor="?attr/colorAccent"\n'
+            '                android:textSize="@dimen/channel_rss_title_size" />\n'
+            "        </LinearLayout>\n")
+
+    f.write_text(
+        s[:s.index(head)]
+        + head.replace('    android:visibility="invisible"\n',
+                       '    android:orientation="vertical"\n    android:visibility="invisible"\n')
+        + '\n    <LinearLayout\n        android:layout_width="match_parent"\n'
+        '        android:layout_height="wrap_content">\n'
+        + "".join("    " + line if line.strip() else line for line in row.splitlines(True))
+        + "    </LinearLayout>\n\n"
+        "    <!-- NewPipe Sync: Smart shuffle in the background (sound only), and with video -->\n"
+        '    <LinearLayout\n        android:layout_width="match_parent"\n'
+        '        android:layout_height="wrap_content">\n\n'
+        + button("playlist_ctrl_smart_shuffle_button", "smart_shuffle")
+        + "\n        <View\n"
+        '            android:layout_width="1dp"\n'
+        '            android:layout_height="match_parent"\n'
+        '            android:layout_marginTop="@dimen/playlist_ctrl_separator_margin"\n'
+        '            android:layout_marginBottom="@dimen/playlist_ctrl_separator_margin"\n'
+        '            android:background="?attr/colorAccent"\n'
+        '            android:clickable="false" />\n\n'
+        + button("playlist_ctrl_smart_shuffle_video_button", "smart_shuffle_video")
+        + "    </LinearLayout>\n" + end + "\n", encoding="utf-8")
+    edit(java + "util/PlayButtonHelper.kt",
+         "        // long click listener\n",
+         "        // NewPipe Sync: the two Smart shuffle buttons (org.schabi.newpipe.shuffle)\n"
+         "        org.schabi.newpipe.shuffle.SmartShuffle.initButtons(\n"
+         "            activity,\n"
+         "            playlistControlBinding,\n"
+         "            fragment\n"
+         "        )\n\n"
+         "        // long click listener\n")
+    # Smart shuffle reads a playlist (or channel) on from where the screen stopped loading:
+    # NewPipe hands the player the first page's "next page" even after more pages are on the
+    # screen, so Play all after scrolling also played those pages twice
+    edit(java + "fragments/list/playlist/PlaylistFragment.java",
+         "                currentInfo.getUrl(),\n"
+         "                currentInfo.getNextPage(),\n"
+         "                infoItems,\n",
+         "                currentInfo.getUrl(),\n"
+         "                currentNextPage,    // NewPipe Sync: after the pages on the screen\n"
+         "                infoItems,\n")
+    edit(java + "fragments/list/channel/ChannelTabFragment.java",
+         "                currentInfo.getNextPage(), streamItems, 0);\n",
+         "                currentNextPage, streamItems, 0);  // NewPipe Sync: after those on screen\n")
+
+    # Settings → Video and audio → Player behavior → Smart shuffle (after Auto-enqueue)
+    edit("app/src/main/res/xml/video_audio_settings.xml",
+         '            android:key="@string/auto_queue_key"\n'
+         '            android:summary="@string/auto_queue_summary"\n'
+         '            android:title="@string/auto_queue_title"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n',
+         '            android:key="@string/auto_queue_key"\n'
+         '            android:summary="@string/auto_queue_summary"\n'
+         '            android:title="@string/auto_queue_title"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n\n'
+         "        <!-- NewPipe Sync: the player's shuffle button is Smart shuffle (SmartShuffle.SETTING) -->\n"
+         "        <SwitchPreferenceCompat\n"
+         '            android:defaultValue="true"\n'
+         '            android:key="npsync_smart_shuffle"\n'
+         '            android:summary="@string/smart_shuffle_setting_summary"\n'
+         '            android:title="@string/smart_shuffle"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n')
 
 
 def xml(s):

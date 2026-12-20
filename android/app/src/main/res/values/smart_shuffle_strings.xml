@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- NewPipe Sync: Smart shuffle (org.schabi.newpipe.shuffle). The playlist buttons, under
+         Play all: in the background (sound only), and in the main player -->
+    <string name="smart_shuffle" translatable="false">Smart shuffle</string>
+    <string name="smart_shuffle_video" translatable="false">Smart shuffle with video</string>
+    <string name="smart_shuffle_reading" translatable="false">Smart shuffle: getting the whole playlist…</string>
+    <string name="smart_shuffle_failed" translatable="false">Smart shuffle couldn\'t get the playlist</string>
+    <!-- Settings → Video and audio → Player behavior -->
+    <string name="smart_shuffle_setting_summary" translatable="false">The shuffle button plays songs you haven\'t heard lately first and the ones you just heard last, and keeps one artist\'s songs apart. Off: plain random.</string>
+</resources>

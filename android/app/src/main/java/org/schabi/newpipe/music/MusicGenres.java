@@ -899,6 +899,23 @@ public final class MusicGenres {
             + "official performance video|with lyrics|w lyrics|karaoke|acoustic version|"
             + "piano version|cover|remastered|remaster|single version|album version|"
             + "radio edit|feat|ft)(?: |$)");
+    /** The same signs as a word list, to look up quickly. */
+    private static final Map<String, String> SONG_SIGN_WORDS = phrases("song",
+            "official video|official music video|official audio|official lyric video|"
+                    + "lyric video|lyrics|lyric|audio|music video|visualizer|"
+                    + "official live video|live video|official performance video|with lyrics|"
+                    + "w lyrics|karaoke|acoustic version|piano version|cover|remastered|"
+                    + "remaster|single version|album version|radio edit|feat|ft");
+
+    private static boolean hasDigit(final String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isDigit(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** "Op. 9 No. 2", "BWV 1007", "No. 5 in C minor": classical. */
     private static final Pattern OPUS = Pattern.compile("(?:^| )(?:(?:op|opus|bwv|hwv|rv|kv)"
             + " \\d{1,4}|no \\d{1,3} in [a-g](?: |$))");
@@ -981,18 +998,88 @@ public final class MusicGenres {
     // Text
     //////////////////////////////////////////////////////////////////////////*/
 
+    /**
+     * The text patterns, made once (making one per call made sorting 19,000 items take 38 s on
+     * the phone). In a class of their own: the word lists above already use {@link #norm} while
+     * this class is being set up.
+     */
+    private static final class Rx {
+        static final Pattern MARKS = Pattern.compile("\\p{M}+");
+        static final Pattern APOSTROPHES = Pattern.compile("['’‘`´]");
+        static final Pattern NOT_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
+        /** norm()'s answers (the same channels and playlist names come again and again). */
+        static final Map<String, String> NORMS = new java.util.concurrent.ConcurrentHashMap<>();
+        static final int MOST_NORMS = 200_000;
+        static final Map<Map<String, String>, Index> INDEXES =
+                java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+        /** knownArtist()'s answers ("" for none). */
+        static final Map<String, String> ARTISTS = new java.util.concurrent.ConcurrentHashMap<>();
+        /** cleanUploader()'s answers. */
+        static final Map<String, String> CHANNELS = new java.util.concurrent.ConcurrentHashMap<>();
+        /** firstArtist()'s answers. */
+        static final Map<String, String> FIRST_ARTISTS =
+                new java.util.concurrent.ConcurrentHashMap<>();
+    }
+
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+    private static final Pattern DOUBLE_QUOTES = Pattern.compile("[\"“”]");
+    private static final Pattern BY_FIRST = Pattern.compile("(?i)^by\\s+");
+    private static final Pattern TRAILING_MARKS = Pattern.compile("\\s*[-–—|~•:]+$");
+    private static final Pattern AFTER_LAST_BRACKET =
+            Pattern.compile("[)\\]]\\s+([^()\\[\\]]+)$");
+
     /** Lower case, no accents or apostrophes, words separated by single spaces. */
     static String norm(final String s) {
         if (s == null || s.isEmpty()) {
             return "";
         }
-        String t = Normalizer.normalize(s, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "")
-                .toLowerCase(Locale.ROOT)
-                .replace("&", " and ")
-                .replaceAll("['’‘`´]", "");
-        t = t.replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
-        return t;
+        final String known = Rx.NORMS.get(s);
+        if (known != null) {
+            return known;
+        }
+        String t = s;
+        for (int i = 0; i < t.length(); i++) {
+            if (t.charAt(i) >= 128) {
+                t = Normalizer.normalize(t, Normalizer.Form.NFD);
+                break;
+            }
+        }
+        final StringBuilder sb = new StringBuilder(t.length() + 8);
+        boolean space = false;
+        for (int i = 0; i < t.length(); i++) {
+            final char ch = t.charAt(i);
+            if (ch == '\'' || ch == '\u2019' || ch == '\u2018' || ch == '`' || ch == '\u00b4') {
+                continue;                                  // "it's" → "its"
+            }
+            if (ch >= 128) {
+                final int type = Character.getType(ch);
+                if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK
+                        || type == Character.COMBINING_SPACING_MARK) {
+                    continue;                              // an accent
+                }
+            }
+            if (ch == '&') {
+                if (sb.length() > 0) {
+                    sb.append(' ');
+                }
+                sb.append("and");
+                space = true;
+            } else if (Character.isLetterOrDigit(ch)) {
+                if (space && sb.length() > 0) {
+                    sb.append(' ');
+                }
+                space = false;
+                sb.append(Character.toLowerCase(ch));
+            } else {
+                space = true;
+            }
+        }
+        final String out = sb.toString();
+        if (Rx.NORMS.size() > Rx.MOST_NORMS) {
+            Rx.NORMS.clear();
+        }
+        Rx.NORMS.put(s, out);
+        return out;
     }
 
     /** Letters and digits only: "MercyMe", "mercymeVEVO" without VEVO and "Mercy Me" match. */
@@ -1000,15 +1087,42 @@ public final class MusicGenres {
         return norm(s).replace(" ", "");
     }
 
+    /** A word list's first words and its longest phrase (in words), to look up quickly. */
+    private static final class Index {
+        final Set<String> first = new java.util.HashSet<>();
+        int longest = 1;
+
+        Index(final Map<String, String> dictionary) {
+            for (final String phrase : dictionary.keySet()) {
+                final String[] w = phrase.split(" ");
+                first.add(w[0]);
+                longest = Math.max(longest, w.length);
+            }
+        }
+    }
+
+    private static Index index(final Map<String, String> dictionary) {
+        Index i = Rx.INDEXES.get(dictionary);
+        if (i == null) {
+            i = new Index(dictionary);
+            Rx.INDEXES.put(dictionary, i);
+        }
+        return i;
+    }
+
     /** The first phrase of {@code dictionary} found in {@code text}, as whole words, or null. */
     static String lookup(final Map<String, String> dictionary, final String text) {
         if (text.isEmpty()) {
             return null;
         }
+        final Index index = index(dictionary);
         final String[] w = text.split(" ");
         for (int i = 0; i < w.length; i++) {
+            if (!index.first.contains(w[i])) {
+                continue;
+            }
             final StringBuilder sb = new StringBuilder();
-            for (int n = 0; n < LONGEST_PHRASE && i + n < w.length; n++) {
+            for (int n = 0; n < index.longest && i + n < w.length; n++) {
                 if (n > 0) {
                     sb.append(' ');
                 }
@@ -1028,10 +1142,14 @@ public final class MusicGenres {
         if (text.isEmpty()) {
             return found;
         }
+        final Index index = index(dictionary);
         final String[] w = text.split(" ");
         for (int i = 0; i < w.length; i++) {
+            if (!index.first.contains(w[i])) {
+                continue;
+            }
             final StringBuilder sb = new StringBuilder();
-            for (int n = 0; n < LONGEST_PHRASE && i + n < w.length; n++) {
+            for (int n = 0; n < index.longest && i + n < w.length; n++) {
                 if (n > 0) {
                     sb.append(' ');
                 }
@@ -1047,10 +1165,40 @@ public final class MusicGenres {
 
     /** The channel without " - Topic", "VEVO", "Official". */
     static String cleanUploader(final String uploader) {
-        String u = TOPIC.matcher(uploader).replaceAll("");
-        u = VEVO.matcher(u).replaceAll("");
-        u = OFFICIAL_SUFFIX.matcher(u).replaceAll("");
-        return u.trim();
+        final String known = Rx.CHANNELS.get(uploader);
+        if (known != null) {
+            return known;
+        }
+        String u = withoutTopic(uploader);
+        final String lower = u.toLowerCase(Locale.ROOT);
+        if (lower.contains("vevo")) {
+            u = VEVO.matcher(u).replaceAll("");
+        }
+        if (lower.contains("official") || lower.trim().endsWith("music")) {
+            u = OFFICIAL_SUFFIX.matcher(u).replaceAll("");
+        }
+        u = u.trim();
+        Rx.CHANNELS.put(uploader, u);
+        return u;
+    }
+
+    /** "Artist - Topic" → "Artist" (YouTube's channels made for an artist's songs). */
+    static boolean isTopic(final String uploader) {
+        final String u = uploader.trim();
+        if (u.length() < 8 || !u.regionMatches(true, u.length() - 5, "topic", 0, 5)) {
+            return false;
+        }
+        final String before = u.substring(0, u.length() - 5).trim();
+        return before.endsWith("-");
+    }
+
+    static String withoutTopic(final String uploader) {
+        if (!isTopic(uploader)) {
+            return uploader;
+        }
+        final String u = uploader.trim();
+        final String before = u.substring(0, u.length() - 5).trim();
+        return before.substring(0, before.length() - 1).trim();
     }
 
     /** A known artist's genre for this name, or null. */
@@ -1060,13 +1208,27 @@ public final class MusicGenres {
 
     /** A known artist's genre for a channel ("Bethel Music", "mercymeVEVO"), or null. */
     static String channelGenre(final String uploader) {
-        final String withMusic = TOPIC.matcher(uploader).replaceAll("");
-        final String g = artistGenre(VEVO.matcher(withMusic).replaceAll("").trim());
+        final String withMusic = withoutTopic(uploader);
+        final String g = artistGenre(withMusic.toLowerCase(Locale.ROOT).contains("vevo")
+                ? VEVO.matcher(withMusic).replaceAll("").trim() : withMusic.trim());
         return g != null ? g : artistGenre(cleanUploader(uploader));
     }
 
     /** A known artist named by this text (or by its first part, "A, B & C"), or null. */
     private static String knownArtist(final String text) {
+        final String known = Rx.ARTISTS.get(text);
+        if (known != null) {
+            return known.isEmpty() ? null : known;
+        }
+        final String found = findArtist(text);
+        if (Rx.ARTISTS.size() > Rx.MOST_NORMS) {
+            Rx.ARTISTS.clear();
+        }
+        Rx.ARTISTS.put(text, found == null ? "" : found);
+        return found;
+    }
+
+    private static String findArtist(final String text) {
         final String whole = compact(text);
         if (ARTIST_BY_NAME.containsKey(whole)) {
             return whole;
@@ -1086,7 +1248,8 @@ public final class MusicGenres {
         final Matcher m = BRACKETS.matcher(t);
         final StringBuilder sb = new StringBuilder();
         int last = 0;
-        while (m.find()) {
+        while (t.indexOf('(') >= 0 || t.indexOf('[') >= 0 || t.indexOf('【') >= 0
+                || t.indexOf('{') >= 0 ? m.find() : false) {
             sb.append(t, last, m.start());
             if (!JUNK_IN_BRACKETS.matcher(m.group()).find()) {
                 sb.append(m.group());
@@ -1095,10 +1258,74 @@ public final class MusicGenres {
         }
         sb.append(t.substring(last));
         t = sb.toString();
-        t = JUNK_TAIL.matcher(t).replaceAll("");
-        t = t.replaceAll("[\"“”]", "").replaceAll("\\s+", " ").trim();
-        t = QUOTES.matcher(t).replaceAll("").trim();
+        final String lower = t.toLowerCase(Locale.ROOT);
+        if (lower.contains("lyric") || lower.contains("official") || lower.contains("audio")
+                || lower.contains("video") || lower.contains("visuali") || lower.endsWith("hd")
+                || lower.endsWith("hq") || lower.endsWith("4k")) {
+            t = JUNK_TAIL.matcher(t).replaceAll("");
+        }
+        t = trimQuotes(squeeze(t, true));
         return t.isEmpty() ? s.trim() : t;
+    }
+
+    /** One space between words; without double quotes when {@code noQuotes}. */
+    static String squeeze(final String t, final boolean noQuotes) {
+        final StringBuilder sb = new StringBuilder(t.length());
+        boolean space = false;
+        for (int i = 0; i < t.length(); i++) {
+            final char ch = t.charAt(i);
+            if (noQuotes && (ch == '"' || ch == '\u201c' || ch == '\u201d')) {
+                continue;
+            }
+            if (Character.isWhitespace(ch)) {
+                space = sb.length() > 0;
+            } else {
+                if (space) {
+                    sb.append(' ');
+                    space = false;
+                }
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isQuote(final char ch) {
+        return ch == '"' || ch == '\u201c' || ch == '\u201d' || ch == '\''
+                || ch == '\u2018' || ch == '\u2019';
+    }
+
+    private static String trimQuotes(final String t) {
+        int a = 0;
+        int b = t.length();
+        while (a < b && isQuote(t.charAt(a))) {
+            a++;
+        }
+        while (b > a && isQuote(t.charAt(b - 1))) {
+            b--;
+        }
+        return t.substring(a, b).trim();
+    }
+
+    private static boolean hasBracket(final String t) {
+        return t.indexOf('(') >= 0 || t.indexOf('[') >= 0 || t.indexOf('\u3010') >= 0
+                || t.indexOf('{') >= 0;
+    }
+
+    /** Brackets out ("(Official Video)", "[4K]"), one space between words. */
+    static String withoutBrackets(final String t) {
+        return squeeze(hasBracket(t) ? BRACKETS.matcher(t).replaceAll(" ") : t, false);
+    }
+
+    private static boolean hasSeparator(final String t) {
+        for (int i = 0; i < t.length(); i++) {
+            final char ch = t.charAt(i);
+            if (ch == '-' || ch == '\u2013' || ch == '\u2014' || ch == '|' || ch == '~'
+                    || ch == '\u2022' || ch == '\u00b7' || ch == '/') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1115,9 +1342,8 @@ public final class MusicGenres {
             final String key = knownArtist(s.albumArtist);
             return new String[]{s.albumArtist, cleanName(s.title), key == null ? "" : key};
         }
-        final boolean topic = TOPIC.matcher(s.uploader).find();
-        final String bare = BRACKETS.matcher(s.title).replaceAll(" ").replaceAll("\\s+", " ")
-                .trim();
+        final boolean topic = isTopic(s.uploader);
+        final String bare = withoutBrackets(s.title);
         if (topic) {
             final String key = knownArtist(channel);
             return new String[]{display(key, channel), cleanName(s.title),
@@ -1126,8 +1352,8 @@ public final class MusicGenres {
         final String channelKey = compact(channel);
         // 'Juice WRLD "Lucid Dreams"': an artist, then the song in quotes
         final Matcher quoted = QUOTED.matcher(bare);
-        if (quoted.matches()) {
-            final String who = quoted.group(1).replaceAll("\\s*[-–—|~•:]+$", "").trim();
+        if ((bare.indexOf('"') >= 0 || bare.indexOf('“') >= 0) && quoted.matches()) {
+            final String who = TRAILING_MARKS.matcher(quoted.group(1)).replaceAll("").trim();
             final String whoKey = knownArtist(who);
             if (whoKey != null || sameName(who, channelKey)) {
                 return new String[]{display(whoKey, who), cleanName(quoted.group(2)),
@@ -1136,10 +1362,10 @@ public final class MusicGenres {
         }
         final Matcher sep = SEPARATOR.matcher(bare);
         String[] sides = null;
-        if (sep.find()) {
+        if (hasSeparator(bare) && sep.find()) {
             sides = new String[]{bare.substring(0, sep.start()).trim(),
                     bare.substring(sep.end()).trim()};
-        } else {
+        } else if (bare.toLowerCase(Locale.ROOT).contains(" by ")) {
             final Matcher by = BY.matcher(bare);
             if (by.find() && knownArtist(bare.substring(by.end())) != null) {
                 sides = new String[]{bare.substring(by.end()).trim(),
@@ -1148,7 +1374,7 @@ public final class MusicGenres {
         }
         if (sides != null) {
             final String left = sides[0];
-            final String right = sides[1].replaceFirst("(?i)^by\\s+", "");
+            final String right = BY_FIRST.matcher(sides[1]).replaceFirst("");
             final boolean leftIsChannel = sameName(left, channelKey);
             final boolean rightIsChannel = sameName(right, channelKey);
             final String leftKey = knownArtist(left);
@@ -1183,8 +1409,8 @@ public final class MusicGenres {
         }
         // "Come Thou Fount Of Every Blessing (lyrics & chord) Chris Rice": a known artist after
         // the brackets at the end (only then: "… Tip to the Police" is not by The Police)
-        final Matcher lastBracket = Pattern.compile("[)\\]]\\s+([^()\\[\\]]+)$").matcher(s.title);
-        if (lastBracket.find()) {
+        final Matcher lastBracket = AFTER_LAST_BRACKET.matcher(s.title);
+        if ((s.title.indexOf(')') >= 0 || s.title.indexOf(']') >= 0) && lastBracket.find()) {
             final String tail = lastBracket.group(1).trim();
             final String tailKey = ARTIST_BY_NAME.containsKey(compact(tail)) ? compact(tail) : null;
             if (tailKey != null) {
@@ -1240,8 +1466,8 @@ public final class MusicGenres {
         final String artist = compact(artistSide);
         final StringBuilder sb = new StringBuilder();
         for (final String p : parts) {
-            final String bare = BRACKETS.matcher(p).replaceAll(" ").trim()
-                    .replaceFirst("(?i)^by\\s+", "");
+            final String bare = BY_FIRST.matcher(BRACKETS.matcher(p).replaceAll(" ").trim())
+                    .replaceFirst("");
             if (compact(bare).equals(artist) || VERSION.matcher(bare).matches()) {
                 continue;
             }
@@ -1278,15 +1504,52 @@ public final class MusicGenres {
         final double[] holiday = new double[n];
         final String[] artistKey = new String[n];
 
-        // 1. each song by itself
-        for (int i = 0; i < n; i++) {
-            final MusicSong s = songs.get(i);
-            final String[] an = artistAndName(s);
-            s.artist = an[0];
-            s.name = an[1];
-            artistKey[i] = !an[2].isEmpty() ? an[2] : compact(firstArtist(an[0]));
-            music[i] = evidence(s, an[2], ev[i]);
-            holiday[i] = holidayEvidence(s, ev[i]);
+        // 1. each song by itself (on all cores: a phone's library is thousands of items)
+        final int threads = n < 1000 ? 1
+                : Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        final int chunk = (n + threads - 1) / threads;
+        final List<Thread> workers = new ArrayList<>();
+        final Throwable[] failed = new Throwable[1];
+        for (int t = 0; t < threads; t++) {
+            final int from = t * chunk;
+            final int to = Math.min(n, from + chunk);
+            final Runnable part = () -> {
+                for (int i = from; i < to; i++) {
+                    final MusicSong s = songs.get(i);
+                    final String[] an = artistAndName(s);
+                    s.artist = an[0];
+                    s.name = an[1];
+                    artistKey[i] = !an[2].isEmpty() ? an[2] : compact(firstArtist(an[0]));
+                    music[i] = evidence(s, an[2], ev[i]);
+                    holiday[i] = holidayEvidence(s, ev[i]);
+                }
+            };
+            if (threads == 1) {
+                part.run();
+            } else {
+                final Thread w = new Thread(() -> {
+                    try {
+                        part.run();
+                    } catch (final Throwable e) {
+                        synchronized (failed) {
+                            failed[0] = e;
+                        }
+                    }
+                }, "music-sort-" + t);
+                workers.add(w);
+                w.start();
+            }
+        }
+        for (final Thread w : workers) {
+            try {
+                w.join();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Sorting was interrupted", e);
+            }
+        }
+        if (failed[0] != null) {
+            throw new IllegalStateException("Sorting failed", failed[0]);
         }
 
         // 2. the playlists: how much of each is music
@@ -1426,6 +1689,15 @@ public final class MusicGenres {
                 }
             }
         }
+        forgetText();
+    }
+
+    /** The text caches only help while sorting; they would hold thousands of titles. */
+    private static void forgetText() {
+        Rx.NORMS.clear();
+        Rx.ARTISTS.clear();
+        Rx.CHANNELS.clear();
+        Rx.FIRST_ARTISTS.clear();
     }
 
     private static String bestOf(final double[] e, final int otherIndex) {
@@ -1435,8 +1707,17 @@ public final class MusicGenres {
 
     /** The first of several artists ("Vince Gill, Alison Krauss" → Vince Gill). */
     static String firstArtist(final String artist) {
+        final String known = Rx.FIRST_ARTISTS.get(artist);
+        if (known != null) {
+            return known;
+        }
         final String[] parts = ARTIST_SPLIT.split(artist);
-        return parts.length == 0 ? artist : parts[0];
+        final String first = parts.length == 0 ? artist : parts[0];
+        if (Rx.FIRST_ARTISTS.size() > Rx.MOST_NORMS) {
+            Rx.FIRST_ARTISTS.clear();
+        }
+        Rx.FIRST_ARTISTS.put(artist, first);
+        return first;
     }
 
     /**
@@ -1499,7 +1780,7 @@ public final class MusicGenres {
         for (final String gk : lookupAll(KEYWORD_GENRE, channel)) {
             add(ev, gk, 1.5);
         }
-        if (OPUS.matcher(title).find()) {
+        if (hasDigit(title) && OPUS.matcher(title).find()) {
             add(ev, CLASSICAL, 2.5);
             m += 1;
         }
@@ -1531,11 +1812,10 @@ public final class MusicGenres {
         if (MUSIC_SERVICES.contains(s.serviceId)) {
             m += 2;
         }
-        if (TOPIC.matcher(s.uploader).find() || s.uploader.toLowerCase(Locale.ROOT)
-                .contains("vevo")) {
+        if (isTopic(s.uploader) || s.uploader.toLowerCase(Locale.ROOT).contains("vevo")) {
             m += 2.5;
         }
-        if (SONG_SIGNS.matcher(title).find()) {
+        if (lookup(SONG_SIGN_WORDS, title) != null) {
             m += 1.5;
         }
         final String category = s.category.toLowerCase(Locale.ROOT);
@@ -1711,19 +1991,20 @@ public final class MusicGenres {
             }
             out.add(keep);
         }
+        forgetText();
         return out;
     }
 
     /** Who sings it and what it is called, without brackets: the same for every upload. */
     static String songKey(final MusicSong s) {
-        final String name = compact(BRACKETS.matcher(s.name).replaceAll(" "));
+        final String name = compact(withoutBrackets(s.name));
         final String artist = compact(firstArtist(s.artist));
         return name.isEmpty() ? "" : artist + "|" + name;
     }
 
     private static double versionScore(final MusicSong s) {
         return 3.0 * s.plays + 5.0 * s.playlists.size()
-                + (TOPIC.matcher(s.uploader).find() ? 2 : 0)
+                + (isTopic(s.uploader) ? 2 : 0)
                 + (s.title.toLowerCase(Locale.ROOT).contains("official") ? 1 : 0)
                 + (s.serviceId == 5 ? 4 : 0);
     }

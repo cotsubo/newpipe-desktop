@@ -351,6 +351,12 @@ and the screens follow its pages:
   requests to one site, most result pages to open.
 - **Saved torrents** (`TorrentHistoryActivity`): what was saved.
 
+NewPipe Desktop (1.3.0 on) has Find torrents too, built from this very search engine:
+`TorrentResult`, `Matching`, `FinderSettings`, `Web`, `PirateBay`, `Sources` and `Finder` are
+compiled into the Mac app as they are, so they stay plain Java (no Android classes); the screens
+(`Torrents*Activity`, `TorrentStore`, `TorrentUi`) are the phone's own. `torrents-test/run.sh`
+runs against the Mac app's jar, and the Mac build runs it too.
+
 Not carried over: qBittorrent itself (connection, its search plugins, Transfers): Home Media
 downloads instead (Find torrents → menu → Saving to Home Media shows each download's bar). Sites that draw their results with
 JavaScript, check for bots or need a login can't be read directly; Jackett or Prowlarr (with

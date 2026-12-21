@@ -3,10 +3,15 @@ plugins {
     application
 }
 
-// NewPipe Sync's Save to Home Media progress rows (plain Java, no Android), shared as it is.
+// NewPipe Sync's plain-Java parts (no Android), shared as they are: Save to Home Media's progress
+// rows, and Find torrents' search engine (Torrent Finder's port: sources, matching, web, finder).
 val phoneCode = tasks.register<Sync>("phoneCode") {
     from(rootProject.file("android/app/src/main/java")) {
         include("org/schabi/newpipe/homemedia/SaveProgress.java")
+        include("org/schabi/newpipe/torrents/TorrentResult.java", "org/schabi/newpipe/torrents/Matching.java",
+            "org/schabi/newpipe/torrents/FinderSettings.java", "org/schabi/newpipe/torrents/Web.java",
+            "org/schabi/newpipe/torrents/PirateBay.java", "org/schabi/newpipe/torrents/Sources.java",
+            "org/schabi/newpipe/torrents/Finder.java")
     }
     into(layout.buildDirectory.dir("generated/phone"))
 }
@@ -35,6 +40,8 @@ dependencies {
     // @Nonnull / @Nullable, as NewPipe Extractor's own code (and the shared Home Media and
     // Internet Archive services) use them
     compileOnly("com.google.code.findbugs:jsr305:3.0.2")
+    // HTML parsing for Find torrents (NewPipe Extractor brings it at run time, at this version)
+    compileOnly("org.jsoup:jsoup:1.24.1")
 }
 
 // The window's pages, served by the backend from inside the jar.

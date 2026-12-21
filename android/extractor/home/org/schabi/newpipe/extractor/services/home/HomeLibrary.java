@@ -2,6 +2,8 @@ package org.schabi.newpipe.extractor.services.home;
 
 import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
+import com.grack.nanojson.JsonParser;
+import com.grack.nanojson.JsonParserException;
 import com.grack.nanojson.JsonWriter;
 
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
@@ -38,12 +40,16 @@ public final class HomeLibrary {
         public final String type;
         /** 0 when not known. */
         public final int year;
+        /** It is in the Saved videos library (where a plain "Video" save goes). */
+        public final boolean saved;
 
-        Item(final String id, final String name, final String type, final int year) {
+        Item(final String id, final String name, final String type, final int year,
+             final boolean saved) {
             this.id = id;
             this.name = name == null ? "" : name;
             this.type = type == null ? "" : type;
             this.year = year;
+            this.saved = saved;
         }
 
         public boolean isMovie() {
@@ -124,7 +130,24 @@ public final class HomeLibrary {
         final JsonObject o = HomeMediaConfig.getJson("/Items/" + itemId + "?userId="
                 + HomeMediaConfig.userId());
         return new Item(o.getString("Id", itemId), o.getString("Name", ""),
-                o.getString("Type", ""), o.getInt("ProductionYear", 0));
+                o.getString("Type", ""), o.getInt("ProductionYear", 0), inSavedVideos(itemId));
+    }
+
+    /** Whether the Saved videos library is among the folders this item sits in. */
+    private static boolean inSavedVideos(final String itemId) {
+        try {
+            for (final Object o : JsonParser.array().from(HomeMediaConfig.get("/Items/" + itemId
+                    + "/Ancestors?userId=" + HomeMediaConfig.userId()))) {
+                if (o instanceof JsonObject && HomeMediaConfig.SAVED_LIBRARY.equals(
+                        ((JsonObject) o).getString("Name", ""))) {
+                    return true;
+                }
+            }
+        } catch (final IOException | ExtractionException | JsonParserException
+                       | RuntimeException e) {
+            return false;                    // not known: every place is offered
+        }
+        return false;
     }
 
     /**

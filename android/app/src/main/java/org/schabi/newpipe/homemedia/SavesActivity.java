@@ -12,6 +12,7 @@ import android.util.TypedValue;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -250,7 +251,8 @@ public final class SavesActivity extends AppCompatActivity {
                         + "seconds.");
             }
             if (!entries.isEmpty()) {
-                h.append("\nTap one to stop it, delete it or take it off this list.");
+                h.append("\nStop or Delete is beside each one; tap a row for more (take it off "
+                        + "this list).");
             }
             if (waiting > 0 && onPhone == 0) {
                 h.append('\n').append(waiting).append(waiting == 1 ? " request waits"
@@ -285,6 +287,9 @@ public final class SavesActivity extends AppCompatActivity {
         final ProgressBar bar = new ProgressBar(SavesActivity.this, null,
                 android.R.attr.progressBarStyleHorizontal);
         final TextView line = text("", 13, false, false);
+        /** The one thing to do with it, beside its line: Stop, Delete, Don't send, Ask again. */
+        final Button action = new Button(SavesActivity.this, null,
+                android.R.attr.borderlessButtonStyle);
 
         SaveProgress.Entry entry;
 
@@ -311,7 +316,21 @@ public final class SavesActivity extends AppCompatActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(4);
             root.addView(bar, lp);
-            root.addView(line);
+            final LinearLayout under = new LinearLayout(SavesActivity.this);
+            under.setOrientation(LinearLayout.HORIZONTAL);
+            under.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            under.addView(line, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            action.setMinWidth(0);
+            action.setMinimumWidth(0);
+            action.setOnClickListener(v -> {
+                if (entry != null) {
+                    act(entry);
+                }
+            });
+            under.addView(action, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(under);
         }
 
         void bind(final SaveProgress.Entry e, final boolean isNew) {
@@ -329,6 +348,11 @@ public final class SavesActivity extends AppCompatActivity {
             }
             meta.setText(m);
             line.setText(e.line);
+            final String what = actionLabel(e);
+            action.setVisibility(what == null ? View.GONE : View.VISIBLE);
+            if (what != null) {
+                action.setText(what);
+            }
             if (e.busy()) {
                 bar.setVisibility(View.VISIBLE);
                 final boolean moving = e.fraction < 0;
@@ -352,9 +376,72 @@ public final class SavesActivity extends AppCompatActivity {
     // Stop, delete, don't send, take off the list
     //////////////////////////////////////////////////////////////////////////*/
 
+    /** The row's button: what it says, or null when there is nothing to do with it now. */
+    @Nullable
+    private static String actionLabel(final SaveProgress.Entry e) {
+        if (!e.pending.isEmpty()) {
+            return e.late ? "Ask again" : null;
+        }
+        switch (e.phase) {
+            case ON_PHONE:
+                return "Don't send";
+            case SENT:
+            case QUEUED:
+            case DOWNLOADING:
+                return "Stop";
+            case DONE:
+            case FAILED:
+                return "Delete";
+            default:
+                return null;                  // stopped, deleted: the row's menu takes it off
+        }
+    }
+
+    /** The row's button: the same as its menu's first choice. */
+    private void act(final SaveProgress.Entry e) {
+        if (!e.pending.isEmpty()) {
+            if (e.late) {
+                ask(e.pending, e);
+            }
+            return;
+        }
+        switch (e.phase) {
+            case ON_PHONE:
+                dontSend(e);
+                break;
+            case SENT:
+            case QUEUED:
+            case DOWNLOADING:
+                confirmStop(e);
+                break;
+            case DONE:
+                confirmDelete(e, true);
+                break;
+            case FAILED:
+                confirmDelete(e, false);
+                break;
+            default:
+                break;
+        }
+    }
+
     private void choices(final SaveProgress.Entry e) {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
+        if (!e.pending.isEmpty() && e.late) {
+            labels.add("stop".equals(e.pending) ? "Ask the laptop again to stop it"
+                    : "Ask the laptop again to delete it");
+            actions.add(() -> ask(e.pending, e));
+            labels.add("Take it off this list");
+            actions.add(() -> hide(e));
+            new AlertDialog.Builder(this)
+                    .setTitle(e.title)
+                    .setItems(labels.toArray(new String[0]),
+                            (d, which) -> actions.get(which).run())
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return;
+        }
         if (!e.pending.isEmpty()) {
             Toast.makeText(this, "stop".equals(e.pending)
                     ? "Already asked the laptop to stop it." : "Already asked the laptop to "
@@ -420,14 +507,27 @@ public final class SavesActivity extends AppCompatActivity {
                 .show();
     }
 
-    /** Keeps the stop or delete on the phone, shows it on its way, and sends it. */
+    /**
+     * Keeps the stop or delete on the phone, shows it on its way, and sends it at once, on its
+     * own thread: it goes even if you leave this screen right away (it stays on the phone, and
+     * goes later, only when the server can't be reached).
+     */
     private void ask(final String action, final SaveProgress.Entry e) {
         final Context app = getApplicationContext();
         SaveToHome.command(app, action, e.id);
+        Toast.makeText(this, "stop".equals(action) ? "Asked the laptop to stop it."
+                : "Asked the laptop to delete it.", Toast.LENGTH_SHORT).show();
         rows(SaveProgress.build(SaveToHome.recent(this), lastStatus,
                 System.currentTimeMillis() / 1000, FINISHED_SHOWN, false,
                 SaveToHome.commands(this), SaveToHome.hidden(this)));
-        load();                               // sends it, then looks again
+        new Thread(() -> {
+            SaveToHome.flush(app);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed() && resumed) {
+                    load();                   // look again now that it has gone
+                }
+            });
+        }, "home-media-command").start();
     }
 
     private void dontSend(final SaveProgress.Entry e) {

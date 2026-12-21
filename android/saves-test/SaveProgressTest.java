@@ -21,6 +21,7 @@ public final class SaveProgressTest {
         unreachable();
         realEntriesWithFields();
         stopAndDelete();
+        didNotTake();
         checking();
         formats();
         System.out.println(checks + " checks, " + failures + " failed");
@@ -378,7 +379,10 @@ public final class SaveProgressTest {
         same("busy while stopping", true, stopping.busy());
         final SaveProgress.Entry deleting = find(rows, "done");
         same("no answer for 8 min", "Asked the laptop 8 min ago to delete it; no answer yet. "
-                + "Is it on? (Its Home Media software may need an update.)", deleting.line);
+                + "Is it on? (Its Home Media software may need an update.) Tap to ask again.",
+                deleting.line);
+        same("no answer: may ask again", true, deleting.late);
+        same("stopping is not late yet", false, stopping.late);
         same("a saved one being deleted shows a bar", true, deleting.busy());
         same("…but isn't on its way", false, deleting.active());
         same("stop waiting on the phone", "Stopping it: waits on this phone until your server "
@@ -415,6 +419,59 @@ public final class SaveProgressTest {
         pl.put("p", p1);
         same("playlist flag", true, SaveProgress.build(new ArrayList<>(), pl, now, 5).get(0)
                 .playlist);
+    }
+
+    /** The laptop answers ok, but the entry says the stop or delete didn't take. */
+    private static void didNotTake() {
+        final long now = 2_000_000_000L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        final Map<String, Object> still = entry("downloading", "Still.Going", "video",
+                "33% of 6.8 GB", (double) now - 9000);
+        still.put("command", answer("c1", true));
+        status.put("still", still);
+        final Map<String, Object> back = entry("queued", "Back.In.Line", "video",
+                "next in line", (double) now - 500);
+        back.put("position", 1);
+        back.put("command", answer("c2", true));
+        status.put("back", back);
+        final Map<String, Object> listed = entry("done", "Still.Listed", "video",
+                "In Home Media → Saved videos.", (double) now - 800);
+        listed.put("command", answer("c3", true));
+        status.put("listed", listed);
+        final Map<String, Object> fine = entry("stopped", "Fine", "video",
+                "Stopped; what it had downloaded is deleted.", (double) now - 700);
+        fine.put("command", answer("c4", true));
+        status.put("fine", fine);
+        final Map<String, Object> shared = entry("done", "Shared", "video",
+                "Saved; it is no longer shared back.", (double) now - 600);
+        shared.put("command", answer("c5", true));
+        status.put("shared", shared);
+        final List<SaveProgress.Command> commands = new ArrayList<>();
+        commands.add(new SaveProgress.Command("c1", "stop", "still", now - 60, false));
+        commands.add(new SaveProgress.Command("c2", "stop", "back", now - 60, false));
+        commands.add(new SaveProgress.Command("c3", "delete", "listed", now - 60, false));
+        commands.add(new SaveProgress.Command("c4", "stop", "fine", now - 60, false));
+        commands.add(new SaveProgress.Command("c5", "stop", "shared", now - 60, false));
+        final List<SaveProgress.Entry> rows = SaveProgress.build(new ArrayList<>(), status, now,
+                20, false, commands, new java.util.HashSet<>());
+        same("said stopped, still going", "The laptop said it stopped this, but it is still "
+                + "going. Tap to stop it again.", find(rows, "still").line);
+        same("…and may be stopped again", "", find(rows, "still").pending);
+        same("said stopped, back in the queue", "The laptop said it stopped this, but it is "
+                + "still in its queue. Tap to stop it again.", find(rows, "back").line);
+        same("said deleted, still saved", "The laptop said it deleted this, but it still lists "
+                + "it as saved. Tap to try again.", find(rows, "listed").line);
+        same("stopped as said", "■ Stopped; what it had downloaded is deleted.",
+                find(rows, "fine").line);
+        same("a finished one no longer shared back", "✓ Saved; it is no longer shared back.",
+                find(rows, "shared").line);
+    }
+
+    private static Map<String, Object> answer(final String id, final boolean ok) {
+        final Map<String, Object> a = new LinkedHashMap<>();
+        a.put("id", id);
+        a.put("ok", ok);
+        return a;
     }
 
     private static void checking() {

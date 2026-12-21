@@ -43,6 +43,11 @@ final class HomeMovies {
         return lastCategories;
     }
 
+    /** A series changed (HomeLibrary): read the server's collections again next time. */
+    static void forgetCollections() {
+        collectionsAt = 0;
+    }
+
     static ListExtractor.InfoItemsPage<InfoItem> page(final int serviceId)
             throws IOException, ExtractionException {
         final String uid = HomeMediaConfig.userId();

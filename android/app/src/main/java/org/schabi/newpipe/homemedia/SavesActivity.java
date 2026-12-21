@@ -62,6 +62,9 @@ public final class SavesActivity extends AppCompatActivity {
     @Nullable
     private Map<String, Object> lastStatus;
     private long lastStatusAt;
+    /** The laptop's last answers to moves of single videos ({command id: answer}). */
+    @Nullable
+    private Map<String, Object> lastMoves;
 
     /** Opens the screen; requests made from {@code since} (unix s) on are marked as new. */
     public static void open(final Context context, final long since) {
@@ -119,7 +122,7 @@ public final class SavesActivity extends AppCompatActivity {
         setContentView(root);
         // what the phone knows, at once; the laptop's answer follows in a moment
         rows(SaveProgress.build(SaveToHome.recent(this), null, System.currentTimeMillis() / 1000,
-                FINISHED_SHOWN, true, SaveToHome.commands(this), SaveToHome.hidden(this)));
+                FINISHED_SHOWN, true, SaveToHome.commands(this), SaveToHome.hidden(this), null));
         header.setText("Checking with your home media server…");
     }
 
@@ -156,22 +159,30 @@ public final class SavesActivity extends AppCompatActivity {
         final Context app = getApplicationContext();
         new Thread(() -> {
             Map<String, Object> status = null;
+            Map<String, Object> moves = null;
             int waiting = 0;
             if (HomeMediaConfig.isSignedIn()) {
                 waiting = SaveToHome.waiting(app) > 0 ? SaveToHome.flush(app) : 0;
                 try {
-                    status = HomeMediaConfig.saveStatus();
+                    final com.grack.nanojson.JsonObject[] both =
+                            HomeMediaConfig.saveStatusAndMoves();
+                    status = both[0];
+                    moves = both[1];
                 } catch (final Exception e) {
                     android.util.Log.w("SavesActivity", "no status: " + e);
                 }
             }
             final List<SaveProgress.Sent> sent = SaveToHome.recent(app);
             final Map<String, Object> got = status;
+            final Map<String, Object> gotMoves = moves;
             final int left = waiting;
             runOnUiThread(() -> {
                 busy = false;
                 if (isFinishing() || isDestroyed()) {
                     return;
+                }
+                if (gotMoves != null) {
+                    lastMoves = gotMoves;
                 }
                 show(sent, got, left);
                 if (resumed) {
@@ -190,7 +201,7 @@ public final class SavesActivity extends AppCompatActivity {
         }
         final List<SaveProgress.Entry> entries = SaveProgress.build(sent,
                 status != null ? status : lastStatus, now, FINISHED_SHOWN, false,
-                SaveToHome.commands(this), SaveToHome.hidden(this));
+                SaveToHome.commands(this), SaveToHome.hidden(this), lastMoves);
 
         int downloading = 0;
         int queued = 0;
@@ -251,8 +262,8 @@ public final class SavesActivity extends AppCompatActivity {
                         + "seconds.");
             }
             if (!entries.isEmpty()) {
-                h.append("\nStop or Delete is beside each one; tap a row for more (take it off "
-                        + "this list).");
+                h.append("\nStop or Delete is beside each one; tap a row for more (move it to "
+                        + "Movies, Shows or Saved videos, take it off this list).");
             }
             if (waiting > 0 && onPhone == 0) {
                 h.append('\n').append(waiting).append(waiting == 1 ? " request waits"
@@ -382,6 +393,9 @@ public final class SavesActivity extends AppCompatActivity {
         if (!e.pending.isEmpty()) {
             return e.late ? "Ask again" : null;
         }
+        if (e.move) {                         // one video's move: nothing to stop or delete
+            return e.phase == SaveProgress.Phase.ON_PHONE ? "Don't ask" : null;
+        }
         switch (e.phase) {
             case ON_PHONE:
                 return "Don't send";
@@ -402,6 +416,12 @@ public final class SavesActivity extends AppCompatActivity {
         if (!e.pending.isEmpty()) {
             if (e.late) {
                 ask(e.pending, e);
+            }
+            return;
+        }
+        if (e.move) {
+            if (e.phase == SaveProgress.Phase.ON_PHONE) {
+                dontMove(e);
             }
             return;
         }
@@ -430,6 +450,7 @@ public final class SavesActivity extends AppCompatActivity {
         final List<Runnable> actions = new ArrayList<>();
         if (!e.pending.isEmpty() && e.late) {
             labels.add("stop".equals(e.pending) ? "Ask the laptop again to stop it"
+                    : "move".equals(e.pending) ? "Ask the laptop again to move it"
                     : "Ask the laptop again to delete it");
             actions.add(() -> ask(e.pending, e));
             labels.add("Take it off this list");
@@ -444,8 +465,25 @@ public final class SavesActivity extends AppCompatActivity {
         }
         if (!e.pending.isEmpty()) {
             Toast.makeText(this, "stop".equals(e.pending)
-                    ? "Already asked the laptop to stop it." : "Already asked the laptop to "
+                    ? "Already asked the laptop to stop it." : "move".equals(e.pending)
+                    ? "Already asked the laptop to move it." : "Already asked the laptop to "
                     + "delete it.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (e.move) {                         // one video's move, answered or still on the phone
+            if (e.phase == SaveProgress.Phase.ON_PHONE) {
+                labels.add("Don't ask the laptop to move it");
+                actions.add(() -> dontMove(e));
+            } else {
+                labels.add("Take it off this list");
+                actions.add(() -> hide(e));
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(e.title)
+                    .setItems(labels.toArray(new String[0]),
+                            (d, which) -> actions.get(which).run())
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
             return;
         }
         switch (e.phase) {
@@ -460,6 +498,14 @@ public final class SavesActivity extends AppCompatActivity {
                 actions.add(() -> confirmStop(e));
                 break;
             case DONE:
+                if (!e.playlist && LibraryMenu.placeOf(e.where) != null) {
+                    // it went to the wrong place (many films saved as Video, say)
+                    labels.add("Move it to Movies, Shows or Saved videos…");
+                    actions.add(() -> LibraryMenu.moveSave(this, e.title, e.where, to -> {
+                        SaveToHome.moveSave(getApplicationContext(), e.id, to);
+                        asked("Asked the laptop to move it.");
+                    }));
+                }
                 labels.add(e.playlist ? "Delete the playlist from Home Media…"
                         : "Delete it from Home Media…");
                 actions.add(() -> confirmDelete(e, true));
@@ -514,12 +560,24 @@ public final class SavesActivity extends AppCompatActivity {
      */
     private void ask(final String action, final SaveProgress.Entry e) {
         final Context app = getApplicationContext();
-        SaveToHome.command(app, action, e.id);
-        Toast.makeText(this, "stop".equals(action) ? "Asked the laptop to stop it."
-                : "Asked the laptop to delete it.", Toast.LENGTH_SHORT).show();
+        if ("move".equals(action)) {
+            if (!SaveToHome.moveAgain(app, e.id)) {
+                return;
+            }
+        } else {
+            SaveToHome.command(app, action, e.id);
+        }
+        asked("stop".equals(action) ? "Asked the laptop to stop it." : "move".equals(action)
+                ? "Asked the laptop again to move it." : "Asked the laptop to delete it.");
+    }
+
+    /** Shows what was just asked as on its way, and sends it at once, on its own thread. */
+    private void asked(final String said) {
+        final Context app = getApplicationContext();
+        Toast.makeText(this, said, Toast.LENGTH_SHORT).show();
         rows(SaveProgress.build(SaveToHome.recent(this), lastStatus,
                 System.currentTimeMillis() / 1000, FINISHED_SHOWN, false,
-                SaveToHome.commands(this), SaveToHome.hidden(this)));
+                SaveToHome.commands(this), SaveToHome.hidden(this), lastMoves));
         new Thread(() -> {
             SaveToHome.flush(app);
             runOnUiThread(() -> {
@@ -528,6 +586,17 @@ public final class SavesActivity extends AppCompatActivity {
                 }
             });
         }, "home-media-command").start();
+    }
+
+    private void dontMove(final SaveProgress.Entry e) {
+        if (SaveToHome.dontMove(getApplicationContext(), e.id)) {
+            Toast.makeText(this, "Not asked: " + e.title + " stays where it is.",
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "The laptop has just been asked; it is moving it.",
+                    Toast.LENGTH_LONG).show();
+        }
+        load();
     }
 
     private void dontSend(final SaveProgress.Entry e) {

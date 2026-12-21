@@ -60,7 +60,7 @@ public final class SaveToHome {
     private static final int RECENT_KEPT = 40;
     /** One send at a time (it waits on the network: queue() mustn't wait for it). */
     private static final Object SENDING = new Object();
-    /** Stops and deletes asked for: all of them (the last 50), and those not sent yet. */
+    /** Stops, deletes and moves asked for: all of them (the last 50), and those not sent yet. */
     private static final String COMMANDS = "save_commands";
     private static final String COMMANDS_PENDING = "save_commands_pending";
     private static final int COMMANDS_KEPT = 50;
@@ -475,8 +475,15 @@ public final class SaveToHome {
                 continue;
             }
             try {
-                HomeMediaConfig.sendCommand(c.getString("id"), c.getString("action"),
-                        c.getString("target"), c.optLong("at"));
+                if ("move".equals(c.optString("action"))) {
+                    HomeMediaConfig.sendMove(c.getString("id"), c.optString("item"),
+                            c.optString("target"), c.getString("to"), c.optString("title"),
+                            c.optInt("year"), c.optInt("season"), c.optInt("episode"),
+                            c.optLong("at"));
+                } else {
+                    HomeMediaConfig.sendCommand(c.getString("id"), c.getString("action"),
+                            c.getString("target"), c.optLong("at"));
+                }
                 sent.add(c.optString("id"));
             } catch (final Exception e) {
                 android.util.Log.w("SaveToHome", "command not sent yet: " + e);
@@ -502,10 +509,113 @@ public final class SaveToHome {
      */
     public static synchronized void command(final Context context, final String action,
                                             final String target) {
-        final SharedPreferences p = HomeMedia.prefs(context);
         try {
-            final JSONObject c = new JSONObject().put("id", UUID.randomUUID().toString())
-                    .put("action", action).put("target", target)
+            keep(HomeMedia.prefs(context), new JSONObject().put("action", action)
+                    .put("target", target));
+        } catch (final JSONException ignored) {
+            // not kept
+        }
+    }
+
+    /**
+     * Asks the laptop to move one video that is already in the library ({@code itemId}, its id
+     * on the server) to Movies ("movie"), Shows ("show") or Saved videos ("video").
+     * {@code name}: what it is called now, for Saving to Home Media's row. {@code title} and
+     * {@code year}: what to file it as ("" and 0: the laptop works it out); for a show the
+     * show's name, with {@code season} and {@code episode} (0: not given). Kept on the phone
+     * until it is sent: call {@link #flush} next (not on the UI thread).
+     */
+    public static synchronized void moveItem(final Context context, final String itemId,
+                                             final String to, final String name,
+                                             final String title, final int year,
+                                             final int season, final int episode) {
+        try {
+            keep(HomeMedia.prefs(context), new JSONObject().put("action", "move")
+                    .put("item", itemId).put("to", to).put("name", name).put("title", title)
+                    .put("year", year).put("season", season).put("episode", episode));
+        } catch (final JSONException ignored) {
+            // not kept
+        }
+    }
+
+    /**
+     * Asks the laptop to move everything a save put in the library ({@code requestId}) to
+     * Movies, Shows or Saved videos: for a torrent of many films that was saved as Video.
+     */
+    public static synchronized void moveSave(final Context context, final String requestId,
+                                             final String to) {
+        try {
+            keep(HomeMedia.prefs(context), new JSONObject().put("action", "move")
+                    .put("target", requestId).put("to", to));
+        } catch (final JSONException ignored) {
+            // not kept
+        }
+    }
+
+    /**
+     * Asks again for a move the laptop hasn't answered: the newest move with this command id
+     * (one video) or of this save. A one-video move's old row gives way to the new one
+     * (SaveProgress shows the newest move of a video). Returns false when there is no such move.
+     */
+    public static synchronized boolean moveAgain(final Context context, final String idOrSave) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        final JSONArray all = array(p, COMMANDS);
+        for (int i = all.length() - 1; i >= 0; i--) {
+            final JSONObject c = all.optJSONObject(i);
+            if (c == null || !"move".equals(c.optString("action"))
+                    || !idOrSave.equals(c.optString("id"))
+                    && !idOrSave.equals(c.optString("target"))) {
+                continue;
+            }
+            try {
+                final JSONObject again = new JSONObject(c.toString());
+                again.remove("id");
+                again.remove("at");
+                keep(p, again);
+                return true;
+            } catch (final JSONException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * "Don't ask": a move that still waits on the phone is dropped (nothing reaches the laptop).
+     * Returns false when it had already gone.
+     */
+    public static synchronized boolean dontMove(final Context context, final String id) {
+        final SharedPreferences p = HomeMedia.prefs(context);
+        final JSONArray waiting = array(p, COMMANDS_PENDING);
+        final JSONArray left = new JSONArray();
+        boolean found = false;
+        for (int i = 0; i < waiting.length(); i++) {
+            final JSONObject c = waiting.optJSONObject(i);
+            if (c != null && id.equals(c.optString("id"))) {
+                found = true;
+            } else if (c != null) {
+                left.put(c);
+            }
+        }
+        if (found) {
+            final JSONArray all = array(p, COMMANDS);
+            final JSONArray kept = new JSONArray();
+            for (int i = 0; i < all.length(); i++) {
+                final JSONObject c = all.optJSONObject(i);
+                if (c != null && !id.equals(c.optString("id"))) {
+                    kept.put(c);
+                }
+            }
+            p.edit().putString(COMMANDS_PENDING, left.toString())
+                    .putString(COMMANDS, kept.toString()).apply();
+        }
+        return found;
+    }
+
+    /** Gives a stop, delete or move its id and time and keeps it: to send, and for the list. */
+    private static void keep(final SharedPreferences p, final JSONObject c) {
+        try {
+            c.put("id", UUID.randomUUID().toString())
                     .put("at", System.currentTimeMillis() / 1000);
             final JSONArray waiting = array(p, COMMANDS_PENDING);
             waiting.put(c);
@@ -521,7 +631,7 @@ public final class SaveToHome {
         }
     }
 
-    /** The stops and deletes asked for on this phone, each marked if it still waits here. */
+    /** The stops, deletes and moves asked for on this phone, each marked if it still waits here. */
     public static synchronized List<SaveProgress.Command> commands(final Context context) {
         final SharedPreferences p = HomeMedia.prefs(context);
         final java.util.Set<String> waiting = new java.util.HashSet<>();
@@ -539,7 +649,8 @@ public final class SaveToHome {
             if (c != null) {
                 out.add(new SaveProgress.Command(c.optString("id"), c.optString("action"),
                         c.optString("target"), c.optLong("at"),
-                        waiting.contains(c.optString("id"))));
+                        waiting.contains(c.optString("id")), c.optString("item"),
+                        c.optString("to"), c.optString("name")));
             }
         }
         return out;
@@ -636,6 +747,11 @@ public final class SaveToHome {
             }
         }
         return out;
+    }
+
+    /** Whether what was asked of the laptop has all been sent (call after {@link #flush}). */
+    public static synchronized boolean allSent(final Context app) {
+        return waiting(app) == 0;
     }
 
     public static synchronized int waiting(final Context app) {

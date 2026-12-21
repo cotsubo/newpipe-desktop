@@ -7,6 +7,7 @@ import com.grack.nanojson.JsonParserException;
 import com.grack.nanojson.JsonWriter;
 
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
@@ -455,6 +456,57 @@ public final class HomeMediaConfig {
         throw last;
     }
 
+    /** POSTs {@code json} ("" for none) and returns what the server answered ("" for nothing). */
+    static String post(final String pathAndQuery, final String json)
+            throws IOException, ExtractionException {
+        return send("POST", pathAndQuery, json == null ? "" : json);
+    }
+
+    static String delete(final String pathAndQuery) throws IOException, ExtractionException {
+        return send("DELETE", pathAndQuery, null);
+    }
+
+    /**
+     * A change on the server (not sent twice: a change that got there but whose answer was lost
+     * must not be made again).
+     */
+    private static String send(final String method, final String pathAndQuery, final String json)
+            throws IOException, ExtractionException {
+        if (!isSignedIn()) {
+            throw new HomeMediaException(
+                    "Sign in to your home media server first: Settings → Home media");
+        }
+        final Map<String, List<String>> headers = new HashMap<>(headers(token));
+        if (json != null) {
+            headers.put("Content-Type", List.of("application/json"));
+        }
+        final Response r;
+        try {
+            r = NewPipe.getDownloader().execute(new Request.Builder().httpMethod(method)
+                    .url(address() + pathAndQuery).headers(headers)
+                    .dataToSend(json == null ? null : json.getBytes(StandardCharsets.UTF_8))
+                    .automaticLocalizationHeader(false).build());
+        } catch (final IOException e) {
+            forgetAddress();                 // the network changed: look for the server again
+            throw e;
+        }
+        if (r.responseCode() == 401) {
+            throw new HomeMediaException("Your home media sign-in has ended. Sign in again: "
+                    + "Settings → Home media");
+        }
+        if (r.responseCode() == 403) {
+            throw new HomeMediaException("Your account on the home media server isn't allowed "
+                    + "to change that");
+        }
+        if (r.responseCode() == 404) {
+            throw new HomeMediaException("This is no longer on your home media server");
+        }
+        if (r.responseCode() >= 400) {
+            throw new ExtractionException("Home media server answered " + r.responseCode());
+        }
+        return r.responseBody() == null ? "" : r.responseBody();
+    }
+
     static JsonObject parse(final String body) throws ParsingException {
         try {
             return JsonParser.object().from(body);
@@ -500,6 +552,20 @@ public final class HomeMediaConfig {
                                    final String title, final long atSeconds,
                                    final boolean playlist)
             throws IOException, ExtractionException {
+        final JsonObject req = new JsonObject();
+        req.put("id", id);
+        req.put("url", url);
+        req.put("kind", kind);
+        req.put("title", title);
+        req.put("at", atSeconds);
+        if (playlist) {
+            req.put("playlist", true);
+        }
+        addRequest(req);
+    }
+
+    private static void addRequest(final JsonObject req) throws IOException, ExtractionException {
+        final String id = req.getString("id");
         final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
         final JsonObject prefs = getJson(path);
         JsonObject custom = prefs.getObject("CustomPrefs");
@@ -518,15 +584,6 @@ public final class HomeMediaConfig {
                 return;                      // already there (sent before, answer lost)
             }
         }
-        final JsonObject req = new JsonObject();
-        req.put("id", id);
-        req.put("url", url);
-        req.put("kind", kind);
-        req.put("title", title);
-        req.put("at", atSeconds);
-        if (playlist) {
-            req.put("playlist", true);
-        }
         list.add(req);
         while (list.size() > 50) {
             list.remove(0);
@@ -542,19 +599,103 @@ public final class HomeMediaConfig {
     /**
      * Ask the laptop to stop a request ({@code "stop"}: it stops downloading and deletes what it
      * got so far) or to delete what one saved ({@code "delete"}). Kept beside the requests, under
-     * "commands"; the laptop answers on the target's status entry ("command": {id, ok, message}).
-     * Network.
+     * "commands" (the laptop reads the last 50); it answers on the target's status entry
+     * ("command": {id, ok, message}). Network.
      */
     public static void sendCommand(final String id, final String action, final String target,
                                    final long atSeconds) throws IOException, ExtractionException {
+        final JsonObject cmd = new JsonObject();
+        cmd.put("id", id);
+        cmd.put("action", action);
+        cmd.put("target", target);
+        cmd.put("at", atSeconds);
+        sendCommand(cmd);
+    }
+
+    /**
+     * Ask the laptop to move something that is already in the library into another part of it:
+     * {@code to} "movie" (Movies), "show" (Shows) or "video" (Saved videos). Either one video,
+     * {@code itemId} (its id on the server; answered in "moves", see {@link #moveAnswers}), or
+     * everything an earlier save put there, {@code requestId} (a torrent of many films saved as
+     * Video; answered on that save's status entry, as a stop is). {@code title} and
+     * {@code year}: what to file one video as ("" and 0: the laptop works it out); for a show,
+     * {@code title} is the show's name, with {@code season} and {@code episode} (0: not given).
+     * Network.
+     */
+    public static void sendMove(final String id, final String itemId, final String requestId,
+                                final String to, final String title, final int year,
+                                final int season, final int episode, final long atSeconds)
+            throws IOException, ExtractionException {
+        final JsonObject cmd = new JsonObject();
+        cmd.put("id", id);
+        cmd.put("action", "move");
+        if (!Utils.isNullOrEmpty(itemId)) {
+            cmd.put("item", itemId);
+        } else {
+            cmd.put("target", requestId);
+        }
+        cmd.put("to", to);
+        if (!Utils.isBlank(title)) {
+            cmd.put("title", title.trim());
+        }
+        if (year > 0) {
+            cmd.put("year", year);
+        }
+        if (season > 0) {
+            cmd.put("season", season);
+        }
+        if (episode > 0) {
+            cmd.put("episode", episode);
+        }
+        cmd.put("at", atSeconds);
+        sendCommand(cmd);
+    }
+
+    private static void sendCommand(final JsonObject cmd) throws IOException, ExtractionException {
         // written, then read back: twice at most, so a write lost on the way isn't taken as sent
         for (int attempt = 0; attempt < 2; attempt++) {
-            writeCommand(id, action, target, atSeconds);
-            if (hasCommand(id)) {
+            writeCommand(cmd);
+            if (hasCommand(cmd.getString("id"))) {
                 return;
             }
         }
         throw new ExtractionException("The server didn't keep the request; it is tried again");
+    }
+
+    /**
+     * What the laptop answered to the moves of single videos: {command id: {item, ok, message,
+     * to, new_item, at}} (it keeps its newest 50 for a day). Network.
+     */
+    public static JsonObject moveAnswers() throws IOException, ExtractionException {
+        return moves(getJson(INBOX_STATUS + "?userId=" + userId + "&client=newpipe-sync")
+                .getObject("CustomPrefs"));
+    }
+
+    /**
+     * {@link #saveStatus} and {@link #moveAnswers} read together (one request): {how the saves
+     * are doing, the answers to the moves}. Network.
+     */
+    public static JsonObject[] saveStatusAndMoves() throws IOException, ExtractionException {
+        final JsonObject custom = getJson(INBOX_STATUS + "?userId=" + userId
+                + "&client=newpipe-sync").getObject("CustomPrefs");
+        return new JsonObject[]{status(custom), moves(custom)};
+    }
+
+    private static JsonObject moves(final JsonObject custom) {
+        final JsonObject out = new JsonObject();
+        if (custom == null) {
+            return out;
+        }
+        try {
+            for (final Object o : JsonParser.array().from(custom.getString("moves", "[]"))) {
+                if (o instanceof JsonObject && !((JsonObject) o).getString("id", "").isEmpty()) {
+                    out.put(((JsonObject) o).getString("id"), o);
+                }
+            }
+        } catch (final JsonParserException e) {
+            return out;
+        }
+        return out;
     }
 
     private static boolean hasCommand(final String id) throws IOException, ExtractionException {
@@ -575,8 +716,9 @@ public final class HomeMediaConfig {
         return false;
     }
 
-    private static void writeCommand(final String id, final String action, final String target,
-                                     final long atSeconds) throws IOException, ExtractionException {
+    private static void writeCommand(final JsonObject cmd)
+            throws IOException, ExtractionException {
+        final String id = cmd.getString("id");
         final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
         final JsonObject prefs = getJson(path);
         JsonObject custom = prefs.getObject("CustomPrefs");
@@ -595,11 +737,6 @@ public final class HomeMediaConfig {
                 return;                      // already there (sent before, answer lost)
             }
         }
-        final JsonObject cmd = new JsonObject();
-        cmd.put("id", id);
-        cmd.put("action", action);
-        cmd.put("target", target);
-        cmd.put("at", atSeconds);
         list.add(cmd);
         while (list.size() > 50) {
             list.remove(0);
@@ -614,9 +751,11 @@ public final class HomeMediaConfig {
 
     /** How the requests are doing: {id: {state, title, kind, message, at}}. Network. */
     public static JsonObject saveStatus() throws IOException, ExtractionException {
-        final JsonObject prefs = getJson(INBOX_STATUS + "?userId=" + userId
-                + "&client=newpipe-sync");
-        final JsonObject custom = prefs.getObject("CustomPrefs");
+        return status(getJson(INBOX_STATUS + "?userId=" + userId + "&client=newpipe-sync")
+                .getObject("CustomPrefs"));
+    }
+
+    private static JsonObject status(final JsonObject custom) {
         try {
             return custom == null ? new JsonObject()
                     : JsonParser.object().from(custom.getString("status", "{}"));

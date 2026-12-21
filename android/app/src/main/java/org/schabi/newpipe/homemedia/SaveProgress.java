@@ -30,27 +30,54 @@ import java.util.regex.Pattern;
  * message}. Until then the row says it is stopping or deleting. Rows you remove from the list
  * are only hidden on this phone.</p>
  *
+ * <p>Moves ({@link Command} with action "move"): a save that went to the wrong place can be moved
+ * whole ("target": the request; the laptop answers on its entry like a stop, and changes its
+ * "kind"), and one video already in the library can be moved by itself ("item": its id on the
+ * server). Such a move has a row of its own: asked, then what the laptop answered in "moves"
+ * ({command id: {ok, message, to}}).</p>
+ *
  * <p>Plain Java (no Android), so android/saves-test checks it on a computer.</p>
  */
 public final class SaveProgress {
     public enum Phase { ON_PHONE, SENT, QUEUED, DOWNLOADING, DONE, FAILED, STOPPED, DELETED }
 
-    /** A stop or delete the phone asked for, and whether it still waits on the phone. */
+    /** A stop, delete or move the phone asked for, and whether it still waits on the phone. */
     public static final class Command {
         public final String id;
-        /** "stop" or "delete". */
+        /** "stop", "delete" or "move". */
         public final String action;
+        /** The save it is about (its request id); "" for the move of one video. */
         public final String target;
         public final long at;
         public final boolean onPhone;
+        /** A move of one video: its id on the server, else "". */
+        public final String item;
+        /** A move: where to ("movie", "show", "video"), else "". */
+        public final String to;
+        /** A move of one video: its name, for the row. */
+        public final String title;
 
         public Command(final String id, final String action, final String target, final long at,
                        final boolean onPhone) {
+            this(id, action, target, at, onPhone, "", "", "");
+        }
+
+        public Command(final String id, final String action, final String target, final long at,
+                       final boolean onPhone, final String item, final String to,
+                       final String title) {
             this.id = id;
             this.action = action == null ? "" : action;
             this.target = target == null ? "" : target;
             this.at = at;
             this.onPhone = onPhone;
+            this.item = item == null ? "" : item;
+            this.to = to == null ? "" : to;
+            this.title = title == null ? "" : title;
+        }
+
+        /** The move of one video (a row of its own), not of a whole save. */
+        public boolean movesOneVideo() {
+            return "move".equals(action) && !item.isEmpty();
         }
     }
 
@@ -87,10 +114,12 @@ public final class SaveProgress {
         public final long at;
         /** A whole playlist. */
         public final boolean playlist;
-        /** "stop" or "delete" while the laptop hasn't done it yet, else "". */
+        /** "stop", "delete" or "move" while the laptop hasn't done it yet, else "". */
         public final String pending;
-        /** That stop or delete has waited long for an answer: it may be asked again. */
+        /** That stop, delete or move has waited long for an answer: it may be asked again. */
         public final boolean late;
+        /** The move of one video already in the library (its id: the command's), not a save. */
+        public final boolean move;
 
         Entry(final String id, final String title, final String where, final Phase phase,
               final double fraction, final String line, final long at) {
@@ -106,6 +135,12 @@ public final class SaveProgress {
         Entry(final String id, final String title, final String where, final Phase phase,
               final double fraction, final String line, final long at, final boolean playlist,
               final String pending, final boolean late) {
+            this(id, title, where, phase, fraction, line, at, playlist, pending, late, false);
+        }
+
+        Entry(final String id, final String title, final String where, final Phase phase,
+              final double fraction, final String line, final long at, final boolean playlist,
+              final String pending, final boolean late, final boolean move) {
             this.id = id;
             this.title = title;
             this.where = where;
@@ -116,20 +151,27 @@ public final class SaveProgress {
             this.playlist = playlist;
             this.pending = pending;
             this.late = late;
+            this.move = move;
         }
 
         Entry with(final double newFraction, final String newLine, final String newPending) {
             return new Entry(id, title, where, phase, newFraction, newLine, at, playlist,
-                    newPending, false);
+                    newPending, false, move);
         }
 
         Entry late(final String newLine) {
-            return new Entry(id, title, where, phase, -1, newLine, at, playlist, pending, true);
+            return new Entry(id, title, where, phase, -1, newLine, at, playlist, pending, true,
+                    move);
         }
 
         Entry asPlaylist(final boolean isPlaylist) {
             return new Entry(id, title, where, phase, fraction, line, at, isPlaylist, pending,
-                    late);
+                    late, move);
+        }
+
+        Entry asMove() {
+            return new Entry(id, title, where, phase, fraction, line, at, playlist, pending,
+                    late, true);
         }
 
         /** Still on its way (on the phone, sent, queued or downloading). */
@@ -152,6 +194,11 @@ public final class SaveProgress {
     static final long FORGET = 2 * 24 * 3600;
     /** A stop or delete the laptop hasn't answered for this long: say so. */
     static final long SLOW_COMMAND = 2 * 60;
+    /**
+     * One video's move without an answer is dropped from the list after this long: the laptop
+     * keeps its answers a day, so an answered move's answer goes missing no sooner than this.
+     */
+    static final long MOVE_FORGET = 20 * 3600;
 
     private static final Pattern PERCENT = Pattern.compile("(\\d{1,3}(?:[.,]\\d+)?)\\s*%");
     private static final Pattern OF = Pattern.compile("\\b(\\d+) of (\\d+)\\b");
@@ -186,8 +233,22 @@ public final class SaveProgress {
     public static List<Entry> build(final List<Sent> sent, final Map<String, ?> status,
                                     final long now, final int finished, final boolean checking,
                                     final List<Command> commands, final Set<String> hidden) {
+        return build(sent, status, now, finished, checking, commands, hidden, null);
+    }
+
+    /**
+     * With the laptop's answers to the moves of single videos ({@code moves}: {command id: {ok,
+     * message, to}}, or null when they couldn't be read): each such move is a row of its own.
+     */
+    public static List<Entry> build(final List<Sent> sent, final Map<String, ?> status,
+                                    final long now, final int finished, final boolean checking,
+                                    final List<Command> commands, final Set<String> hidden,
+                                    final Map<String, ?> moves) {
         final Map<String, Command> latest = new HashMap<>();
         for (final Command c : commands) {
+            if (c.movesOneVideo() || c.target.isEmpty()) {
+                continue;                     // a row of its own, below
+            }
             final Command before = latest.get(c.target);
             if (before == null || c.at >= before.at) {
                 latest.put(c.target, c);
@@ -274,6 +335,35 @@ public final class SaveProgress {
                 final Entry entry = new Entry(s.id, name(s.title), where(s.kind, s.playlist),
                         Phase.SENT, -1, line, s.at, s.playlist, "");
                 waiting.add(c == null ? entry : command(entry, c, null, now));
+            }
+        }
+
+        // one video's moves: the newest for each video (asked again: the earlier one gives way)
+        final Map<String, Command> newestMove = new HashMap<>();
+        for (final Command c : commands) {
+            if (c.movesOneVideo()) {
+                final Command before = newestMove.get(c.item);
+                if (before == null || c.at >= before.at) {
+                    newestMove.put(c.item, c);
+                }
+            }
+        }
+        for (final Command c : commands) {
+            if (!c.movesOneVideo() || newestMove.get(c.item) != c) {
+                continue;
+            }
+            final Object answer = moves == null ? null : moves.get(c.id);
+            final Entry entry = moveRow(c, answer instanceof Map ? (Map<?, ?>) answer : null,
+                    moves == null, checking, now);
+            if (entry == null || !entry.busy() && hidden.contains(c.id)) {
+                continue;
+            }
+            if (entry.phase == Phase.ON_PHONE) {
+                onPhone.add(entry);
+            } else if (entry.phase == Phase.SENT) {
+                waiting.add(entry);
+            } else {
+                done.add(entry);
             }
         }
 
@@ -414,9 +504,86 @@ public final class SaveProgress {
         }
     }
 
+    /**
+     * The row of one video's move: waiting on the phone, asked, moved or not (the laptop's own
+     * sentence). Null: so old and unanswered that it is dropped.
+     */
+    private static Entry moveRow(final Command c, final Map<?, ?> answer, final boolean unread,
+                                 final boolean checking, final long now) {
+        final String title = name(c.title);
+        final String where = where(c.to, false);
+        final String place = where.replace(" › ", " → ");
+        if (answer != null) {
+            final String message = str(answer, "message").trim();
+            if (answer.get("ok") == Boolean.FALSE) {
+                return new Entry(c.id, title, where, Phase.FAILED, 0, "✗ "
+                        + (message.isEmpty() ? "The laptop couldn't move it." : message), c.at)
+                        .asMove();
+            }
+            return new Entry(c.id, title, where, Phase.DONE, 1, "✓ "
+                    + (message.isEmpty() ? "Moved to " + place + "." : message), c.at).asMove();
+        }
+        if (c.onPhone) {
+            return new Entry(c.id, title, where, Phase.ON_PHONE, checking ? -1 : 0, checking
+                    ? "Asking the laptop to move it…"
+                    : "Waiting on this phone: the laptop is asked to move it as soon as your "
+                    + "server can be reached (Tailscale on, or the home Wi-Fi).", c.at).asMove();
+        }
+        final long age = now - c.at;
+        if (age > (unread || checking ? FORGET : MOVE_FORGET)) {
+            return null;
+        }
+        final Entry asked = new Entry(c.id, title, where, Phase.SENT, -1,
+                checking ? "Asked. Looking for the laptop's answer…"
+                        : unread ? "Asked. Can't reach your home media server right now to see "
+                        + "how it went."
+                        : "The laptop is moving it to " + place + "…", c.at, false, "move",
+                false, true);
+        if (!unread && !checking && age >= SLOW_COMMAND) {
+            return asked.late("Asked the laptop " + ago(age) + " to move it; no answer yet. Is "
+                    + "it on? (Its Home Media software may need an update.) Tap to ask again.");
+        }
+        return asked;
+    }
+
+    /** A whole save's move: on its way, or why the laptop couldn't. */
+    private static Entry moving(final Entry entry, final Command c, final Map<?, ?> s,
+                                final long now) {
+        final String place = where(c.to, false).replace(" › ", " → ");
+        final Object answer = s == null ? null : s.get("command");
+        if (answer instanceof Map && c.id.equals(str((Map<?, ?>) answer, "id"))) {
+            final Map<?, ?> a = (Map<?, ?>) answer;
+            if (a.get("ok") == Boolean.FALSE) {
+                final String why = str(a, "message").trim();
+                return entry.with(entry.fraction, "Couldn't move it"
+                        + (why.isEmpty() ? "." : ": " + why), "");
+            }
+            final String message = str(a, "message").trim();
+            return entry.phase == Phase.DONE && !message.isEmpty()
+                    ? entry.with(entry.fraction, "✓ " + message, "") : entry;
+        }
+        if (entry.phase != Phase.DONE) {
+            return entry;                     // only what is saved can be moved
+        }
+        if (c.onPhone) {
+            return entry.with(0, "Moving it to " + place + ": waits on this phone until your "
+                    + "server can be reached.", c.action);
+        }
+        final long age = now - c.at;
+        if (age >= SLOW_COMMAND) {
+            return entry.with(-1, "", c.action).late("Asked the laptop " + ago(age) + " to move "
+                    + "it; no answer yet. Is it on? (Its Home Media software may need an "
+                    + "update.) Tap to ask again.");
+        }
+        return entry.with(-1, "The laptop is moving it to " + place + "…", c.action);
+    }
+
     /** The row while a stop or delete is on its way, or when the laptop couldn't do it. */
     private static Entry command(final Entry entry, final Command c, final Map<?, ?> s,
                                  final long now) {
+        if ("move".equals(c.action)) {
+            return moving(entry, c, s, now);
+        }
         final boolean stop = "stop".equals(c.action);
         final Object answer = s == null ? null : s.get("command");
         if (answer instanceof Map && c.id.equals(str((Map<?, ?>) answer, "id"))) {

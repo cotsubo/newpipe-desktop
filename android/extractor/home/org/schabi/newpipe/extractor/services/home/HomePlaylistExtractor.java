@@ -54,6 +54,8 @@ public class HomePlaylistExtractor extends PlaylistExtractor {
         parent = HomeMediaConfig.getJson("/Items/" + getId() + "?userId="
                 + HomeMediaConfig.userId() + "&" + HomeItems.FIELDS);
         HomeMediaConfig.rememberParentName(getId(), parent.getString("Name", ""));
+        // a playlist or a movie series: a video can be taken out of it (HomeLibrary)
+        HomeLibrary.rememberListType(getId(), parent.getString("Type", ""));
         count = HomeMediaConfig.getJson(childrenQuery(0).replace("&Limit=" + PAGE_SIZE,
                 "&Limit=0")).getLong("TotalRecordCount", -1);
     }

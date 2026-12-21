@@ -53,6 +53,9 @@ final class HomeMovies {
         final Map<String, JsonObject> byId = new HashMap<>();
         for (final Object o : items) {
             final JsonObject item = (JsonObject) o;
+            if (!"Movie".equals(item.getString("Type", "Movie"))) {
+                continue;                 // a collection in a movie's place: grouped below
+            }
             final MovieShelf.Movie m = movie(item);
             if (!m.id.isEmpty()) {
                 movies.add(m);

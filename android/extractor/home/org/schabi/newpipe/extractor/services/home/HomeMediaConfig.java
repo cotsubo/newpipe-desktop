@@ -52,6 +52,48 @@ public final class HomeMediaConfig {
     public static final String KIOSK_RECENT = "Recently added";
     public static final List<String> ALL_KIOSKS = List.of(KIOSK_MOVIES, KIOSK_CONTINUE,
             KIOSK_SAVED, KIOSK_COURSES, KIOSK_SHOWS, KIOSK_MUSIC, KIOSK_PLAYLISTS, KIOSK_RECENT);
+    /** Movies' "Recently added" (a list of its own, not an item on the server). */
+    public static final String RECENT_MOVIES_ID = "00000000000000000000000000000001";
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // How Movies is shown: one category (all, Kids & family, a genre) in one order
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static volatile String moviesCategory = MovieShelf.ALL;
+    private static volatile String moviesSort = MovieShelf.SORT_AZ;
+
+    /** The app sets what you chose (kept on the phone); Movies reads it when it loads. */
+    public static void setMoviesView(final String category, final String sort) {
+        moviesCategory = category == null ? MovieShelf.ALL : category;
+        moviesSort = sort == null || sort.isEmpty() ? MovieShelf.SORT_AZ : sort;
+    }
+
+    public static String moviesCategory() {
+        return moviesCategory;
+    }
+
+    public static String moviesSort() {
+        return moviesSort;
+    }
+
+    /** "All movies", "Kids & family", "Action"… */
+    public static String movieCategoryLabel(final String category) {
+        return category == null || category.isEmpty() ? "All movies" : category;
+    }
+
+    /** The categories the last look at Movies found: {category, count}, All first. */
+    public static List<String[]> movieCategories() {
+        return HomeMovies.categories();
+    }
+
+    /** The orders Movies can be in: {id, label}. */
+    public static String[][] movieSorts() {
+        return MovieShelf.SORTS.clone();
+    }
+
+    public static String movieSortLabel(final String sort) {
+        return MovieShelf.sortLabel(sort);
+    }
 
     static final String CLIENT = "NewPipe Sync";
     private static final long ADDRESS_CACHE_MS = 120_000;

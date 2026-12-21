@@ -38,6 +38,10 @@ jobs:
       - name: Test Saving to Home Media's bars
         run: bash android/saves-test/run.sh
 
+      # Movies' layout: series grouped, one-offs alone, categories and orders (android/movies-test)
+      - name: Test the Movies layout
+        run: bash android/movies-test/run.sh
+
       - name: Get NewPipe
         run: |
           TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)

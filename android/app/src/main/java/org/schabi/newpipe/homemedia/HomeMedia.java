@@ -27,6 +27,8 @@ public final class HomeMedia {
     static final String K_DEVICE = "device_id";
     static final String K_KIOSKS = "kiosks";
     static final String K_SMART = "smart_play";
+    static final String K_MOVIES_CATEGORY = "movies_category";
+    static final String K_MOVIES_SORT = "movies_sort";
     static final String K_SERVER_ID = "server_id";
     static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) NewPipeSync";
 
@@ -73,6 +75,15 @@ public final class HomeMedia {
             HomeMediaConfig.setKiosks(Arrays.asList(kiosks.split("\n")));
         }
         smartPlay = p.getBoolean(K_SMART, true);
+        HomeMediaConfig.setMoviesView(p.getString(K_MOVIES_CATEGORY, ""),
+                p.getString(K_MOVIES_SORT, ""));
+    }
+
+    /** Movies' category and order (MoviesMenu): kept on the phone, and given to Movies. */
+    static void setMoviesView(final Context app, final String category, final String sort) {
+        prefs(app).edit().putString(K_MOVIES_CATEGORY, category == null ? "" : category)
+                .putString(K_MOVIES_SORT, sort == null ? "" : sort).apply();
+        HomeMediaConfig.setMoviesView(category, sort);
     }
 
     static String server(final Context app) {

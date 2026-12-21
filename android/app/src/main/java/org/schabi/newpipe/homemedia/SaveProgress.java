@@ -535,6 +535,10 @@ public final class SaveProgress {
             return "Home Media › Playlists";
         }
         switch (kind == null ? "" : kind) {
+            case "movie":
+                return "Home Media › Movies";
+            case "show":
+                return "Home Media › Shows";
             case "song":
                 return "Home Media › Music";
             case "audiobook":

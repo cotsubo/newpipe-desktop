@@ -40,6 +40,17 @@ public class HomePlaylistExtractor extends PlaylistExtractor {
     @Override
     public void onFetchPage(@Nonnull final Downloader downloader)
             throws IOException, ExtractionException {
+        if (isRecentMovies()) {
+            parent = new JsonObject();
+            parent.put("Id", HomeMediaConfig.RECENT_MOVIES_ID);
+            parent.put("Name", "Recently added movies");
+            parent.put("Type", "RecentMovies");
+            parent.put("Overview", "The newest movies first.");
+            count = Math.min(HomeMovies.RECENT_SHOWN, HomeMediaConfig.getJson("/Items?userId="
+                    + HomeMediaConfig.userId() + "&Recursive=true&IncludeItemTypes=Movie&Limit=0")
+                    .getLong("TotalRecordCount", 0));
+            return;
+        }
         parent = HomeMediaConfig.getJson("/Items/" + getId() + "?userId="
                 + HomeMediaConfig.userId() + "&" + HomeItems.FIELDS);
         HomeMediaConfig.rememberParentName(getId(), parent.getString("Name", ""));
@@ -95,7 +106,25 @@ public class HomePlaylistExtractor extends PlaylistExtractor {
     @Nonnull
     @Override
     public InfoItemsPage<StreamInfoItem> getInitialPage() throws IOException, ExtractionException {
+        if (isRecentMovies()) {
+            // Movies' "Recently added": the newest movies, one page of them
+            final JsonArray items = HomeMediaConfig.items(HomeMediaConfig.getJson("/Items?userId="
+                    + HomeMediaConfig.userId() + "&Recursive=true&IncludeItemTypes=Movie"
+                    + "&SortBy=DateCreated,SortName&SortOrder=Descending&" + HomeItems.FIELDS
+                    + "&Limit=" + HomeMovies.RECENT_SHOWN));
+            if (!items.isEmpty()) {
+                firstPicture = HomeItems.images(items.getObject(0), true);
+            }
+            final StreamInfoItemsCollector collector =
+                    new StreamInfoItemsCollector(getServiceId());
+            HomeItems.collectStreams(collector, items, null);
+            return new InfoItemsPage<>(collector, null);
+        }
         return getPage(new Page(childrenQuery(0)));
+    }
+
+    private boolean isRecentMovies() {
+        return HomeMediaConfig.RECENT_MOVIES_ID.equals(getLinkHandler().getId());
     }
 
     @Override

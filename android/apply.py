@@ -623,6 +623,61 @@ def add_home_media_to_app(np, edit, p):
          '        android:name=".App"\n'
          '        android:networkSecurityConfig="@xml/home_media_network"\n')
 
+    # Movies: a Category button (All, Kids & family, Action…) and a Sort button (A–Z with each
+    # series together, Recently added, Year, Rating) in its toolbar (homemedia/MoviesMenu);
+    # the title says the category ("Movies · Action")
+    kiosk = java + "fragments/list/kiosk/KioskFragment.java"
+    edit(kiosk,
+         "        super.onCreateOptionsMenu(menu, inflater);\n",
+         "        super.onCreateOptionsMenu(menu, inflater);\n"
+         "        if (org.schabi.newpipe.homemedia.MoviesMenu.applies(serviceId, kioskId)) {\n"
+         "            org.schabi.newpipe.homemedia.MoviesMenu.addTo(menu);\n"
+         "        }\n")
+    edit(kiosk,
+         "    /*//////////////////////////////////////////////////////////////////////////\n"
+         "    // Load and handle\n",
+         "    @Override\n"
+         "    public boolean onOptionsItemSelected(@NonNull final android.view.MenuItem item) {\n"
+         "        if (org.schabi.newpipe.homemedia.MoviesMenu.applies(serviceId, kioskId)\n"
+         "                && org.schabi.newpipe.homemedia.MoviesMenu.onSelected(requireContext(),\n"
+         "                item, () -> {\n"
+         "                    requireActivity().invalidateOptionsMenu();   // says what's chosen\n"
+         "                    // the title says the category (on the main page too, where\n"
+         "                    // setTitle() leaves the title to the tab's name)\n"
+         "                    final androidx.appcompat.app.ActionBar bar =\n"
+         "                            activity.getSupportActionBar();\n"
+         "                    if (bar != null) {\n"
+         "                        bar.setTitle(org.schabi.newpipe.homemedia.MoviesMenu.title(\n"
+         "                                serviceId, kioskId, kioskTranslatedName));\n"
+         "                    }\n"
+         "                    reloadContent();\n"
+         "                })) {\n"
+         "            return true;\n"
+         "        }\n"
+         "        return super.onOptionsItemSelected(item);\n"
+         "    }\n"
+         "\n"
+         "    /*//////////////////////////////////////////////////////////////////////////\n"
+         "    // Load and handle\n")
+    edit(kiosk,
+         "        name = kioskTranslatedName;\n"
+         "        setTitle(kioskTranslatedName);\n",
+         "        name = kioskTranslatedName;\n"
+         "        setTitle(org.schabi.newpipe.homemedia.MoviesMenu.title(serviceId, kioskId,\n"
+         "                kioskTranslatedName));\n")
+    # … and so does the main page's tab ("Movies · Kids & family"), its own or the default one
+    tabs = java + "settings/tabs/Tab.java"
+    edit(tabs,
+         "            return KioskTranslator.getTranslatedKioskName(kioskId, context);\n",
+         "            return org.schabi.newpipe.homemedia.MoviesMenu.title(kioskServiceId, kioskId,\n"
+         "                    KioskTranslator.getTranslatedKioskName(kioskId, context));\n")
+    edit(tabs,
+         "            return KioskTranslator.getTranslatedKioskName(getDefaultKioskId(context), context);\n",
+         "            return org.schabi.newpipe.homemedia.MoviesMenu.title(\n"
+         "                    ServiceHelper.getSelectedServiceId(context), getDefaultKioskId(context),\n"
+         "                    KioskTranslator.getTranslatedKioskName(getDefaultKioskId(context),\n"
+         "                            context));\n")
+
 
 def add_find_torrents(np, edit):
     """Find torrents (Torrent Finder's search: your sites, Jackett/Prowlarr/Torznab feeds and

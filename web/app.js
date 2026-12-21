@@ -20,6 +20,7 @@ function h(tag, attrs, ...kids) {
       else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
       else if (k === 'value') el.value = v;
       else if (k === 'checked') el.checked = !!v;
+      else if (k === 'src' && tag === 'img') el.setAttribute('src', img(v));
       else el.setAttribute(k, v === true ? '' : v);
     }
   }
@@ -29,6 +30,31 @@ function h(tag, attrs, ...kids) {
   }
   return el;
 }
+
+// Home Media's pictures are on the family's server, under whichever address it had when they were
+// listed (on the phone: Tailscale). This engine fetches them from wherever the server is now.
+function img(u) {
+  const m = typeof u === 'string' && /^https?:\/\/[^/]+(\/Items\/[0-9a-fA-F]{32}\/Images\/.*)$/.exec(u);
+  return m ? 'hm' + m[1] : u;
+}
+
+// What this Mac's web engine plays besides H.264 and AAC, so the engine offers Home Media's films
+// as they are whenever it can (else it repackages or converts them).
+const CAPS = (() => {
+  const v = document.createElement('video');
+  const can = (t) => { try { return v.canPlayType(t) !== ''; } catch { return false; } };
+  return [
+    (can('video/mp4; codecs="hvc1.1.6.L120.90"') || can('video/mp4; codecs="hev1.1.6.L120.90"')) && 'hevc',
+    can('video/mp4; codecs="av01.0.08M.08"') && 'av1',
+    can('audio/mp4; codecs="ac-3"') && 'ac3',
+    can('audio/mp4; codecs="ec-3"') && 'eac3',
+    (can('audio/flac') || can('audio/x-flac')) && 'flac',
+    (can('audio/ogg; codecs="opus"') || can('audio/webm; codecs="opus"')) && 'opus',
+    can('video/webm; codecs="vp9, opus"') && 'webm',
+  ].filter(Boolean).join(',');
+})();
+
+const streamInfo = (url, fresh) => api('stream', { url, caps: CAPS, fresh: fresh ? 1 : null });
 
 // Material Design icons (Apache License 2.0)
 const ICONS = {
@@ -71,6 +97,11 @@ const ICONS = {
   mini: 'M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z',
   up: 'M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z',
   down: 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z',
+  movie: 'M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z',
+  archive: 'M4 10v7h3v-7H4zm6 0v7h3v-7h-3zM2 22h19v-3H2v3zm14-12v7h3v-7h-3zm-4.5-9L2 6v2h19V6l-9.5-5z',
+  saveHome: 'M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z',
+  tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
+  stop: 'M6 6h12v12H6z',
 };
 
 function icon(name, cls = 'i') {
@@ -95,7 +126,11 @@ const enc = encodeURIComponent;
 const watchHref = (url, t) => `#/watch?url=${enc(url)}` + (t ? `&t=${t}` : '');
 const channelHref = (url) => `#/channel?url=${enc(url)}`;
 const playlistHref = (url) => `#/playlist?url=${enc(url)}`;
-const searchHref = (q, f) => `#/search?q=${enc(q)}` + (f && f !== 'all' ? `&f=${f}` : '');
+const searchHref = (q, f, s) => `#/search?q=${enc(q)}` + (f && f !== 'all' ? `&f=${enc(f)}` : '') + (s && s !== 'youtube' ? `&s=${s}` : '');
+// Home Media (the family's Jellyfin server) and the Internet Archive, as on NewPipe Sync
+const SERVICE_NAMES = { youtube: 'YouTube', home: 'Home Media', archive: 'Internet Archive' };
+const serviceOf = (url) => (/\/web\/#\/(details|list|home|search)\?/.test(url || '') ? 'home'
+  : /^https?:\/\/(www\.)?archive\.org\//i.test(url || '') ? 'archive' : 'youtube');
 const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 
 // ==================================================================== api
@@ -557,6 +592,7 @@ function itemMenu(it, ctx = {}) {
       { icon: 'playlist', label: 'Add to queue', run: () => enqueue(it, false) }]),
     { icon: 'playlistAdd', label: 'Add to playlist…', run: () => addToPlaylistDialog(it) },
     { icon: 'download', label: 'Download…', run: () => downloadDialog(it) },
+    HM.signedIn && serviceOf(it.url) !== 'home' && !isLive(it) ? { icon: 'saveHome', label: 'Save to Home Media…', run: () => saveToHomeDialog(it.url, it.title, false, it.streamType === 'AUDIO_STREAM') } : null,
     'sep',
     it.uploaderUrl ? { icon: 'person', label: 'Go to channel', run: () => go(channelHref(it.uploaderUrl)) } : null,
     { icon: 'link', label: 'Copy link', run: () => copyText(it.url) },
@@ -630,6 +666,7 @@ async function groupEditor(group) {
 
 let S = {};
 let GROUPS = [];
+let HM = { signedIn: false };   // Home Media: signed in, categories (api/home)
 
 function applyTheme() { document.documentElement.dataset.theme = S.theme || 'black'; }
 
@@ -641,18 +678,22 @@ async function setSetting(key, value) {
 
 async function refreshNav() {
   try { GROUPS = await api('feed/groups'); } catch { GROUPS = []; }
+  try { HM = await api('home'); } catch { /* keeps what it knew */ }
   const nav = $('#nav');
   const link = (href, ic, label, cls = '') => h('a', { href, class: cls, 'data-path': href }, ic ? icon(ic) : null, h('span', { text: label }));
-  nav.replaceChildren(
+  nav.replaceChildren(...[
     link('#/feed', 'feed', "What's New"),
     ...GROUPS.map((g) => link('#/feed/' + g.uid, null, g.name, 'sub')),
     link('#/trending', 'trending', 'Trending'),
+    link('#/home', 'movie', 'Home Media'),
+    HM.signedIn ? link('#/saves', null, 'Saving to Home Media', 'sub') : null,
+    link('#/archive', 'archive', 'Internet Archive'),
     link('#/subscriptions', 'subs', 'Subscriptions'),
     link('#/playlists', 'playlist', 'Playlists'),
     link('#/history', 'history', 'History'),
     link('#/downloads', 'download', 'Downloads'),
     h('div', { class: 'sep' }),
-    link('#/settings', 'settings', 'Settings'));
+    link('#/settings', 'settings', 'Settings')].filter(Boolean));
   markNav();
   watchDownloads();
 }
@@ -672,6 +713,9 @@ function markNav() {
 const P = {
   player: null, ui: null, video: null, box: null, info: null, active: false,
   audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0,
+  // Home Media and Internet Archive: the file or HLS address playing (one of info.player.sources),
+  // a quality picked from the menu, and Home Media's play session (for the server's reports)
+  source: null, sourceId: null, homeQuality: null, playSession: '', reported: false, reportAt: 0,
 };
 const Q = { items: [], index: -1, name: '' };
 const playedThisSession = new Set();
@@ -705,7 +749,7 @@ async function ensurePlayer() {
   const v = P.video;
   v.volume = Math.max(0, Math.min(1, S.volume ?? 1));
   v.addEventListener('playing', onPlaying);
-  v.addEventListener('pause', () => saveProgress());
+  v.addEventListener('pause', () => { saveProgress(); homeReport('progress'); });
   v.addEventListener('timeupdate', onTime);
   v.addEventListener('ended', onEnded);
   let volTimer;
@@ -784,18 +828,48 @@ function configurePlayer() {
     preferredVideo: preferredCodecs(),
     preferredAudio: preferredAudio(),
     // (only with a picture: Shaka 5.3 fails on sound-only streams when these are set)
-    preferredDecodingAttributes: P.audioOnly || (P.info && P.info.player.live) ? [] : ['smooth', 'powerEfficient'],
+    preferredDecodingAttributes: P.audioOnly || (P.info && (P.info.player.live || P.info.streamType === 'AUDIO_STREAM'))
+      ? [] : ['smooth', 'powerEfficient'],
     streaming: {
       bufferingGoal: 60, rebufferingGoal: 2, bufferBehind: 30,
+      // Home Media's converted copies are HLS: the system's own player handles those best
+      // (not for an archive.org MP3: WebKit's own player can't, so it goes through Media Source)
+      preferNativeHls: !!(P.info && P.info.player && P.info.player.sources) && !(P.source && P.source.mse),
       retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000 },
     },
     manifest: { retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 2, timeout: 40000 } },
   });
 }
 
+const NATIVE_AUDIO = { 'audio/mp4': 'audio/x-m4a', 'audio/flac': 'audio/x-flac', 'audio/wav': 'audio/x-wav' };
+
+// Home Media or Internet Archive: the quality to play. One picked from the menu for this video
+// first, then the one picked last time (the same or the next smaller), then the engine's choice
+// (Home Media: the best that keeps ahead of the connection, as Smart Play picks on the phone).
+function pickSource(info) {
+  const list = info.player.sources || [];
+  if (P.sourceId) { const s = list.find((x) => x.id === P.sourceId); if (s) return s; }
+  if (info.service === 'home' && P.homeQuality) {
+    if (P.homeQuality === 'original') { const s = list.find((x) => x.kind !== 'transcode'); if (s) return s; }
+    const hq = parseInt(P.homeQuality, 10);
+    if (hq) { const s = list.filter((x) => x.height && x.height <= hq).sort((a, b) => b.height - a.height)[0]; if (s) return s; }
+  }
+  return list.find((x) => x.id === info.player.default) || list[0] || null;
+}
+
 function sourceFor(info, audioOnly) {
   const pl = info.player;
   const abs = (u) => new URL(u, location.href).href;
+  if (pl.sources) {
+    P.source = audioOnly && pl.audio ? pl.audio : pickSource(info);
+    if (!P.source) return [null, null];
+    let url = abs(P.source.url);
+    if (info.service === 'home') url += (url.includes('?') ? '&' : '?') + 'PlaySessionId=' + P.playSession;
+    // A sound file goes to the system's own player: given "audio/mpeg" and the like, the player
+    // library cuts it into Media Source pieces itself, and in WebKit an MP3 then ends at once.
+    // (These other names for the same formats it leaves to the system.)
+    return [url, NATIVE_AUDIO[P.source.mime] || P.source.mime];
+  }
   if (pl.live) {
     if (pl.hls) return [abs(pl.hls), 'application/x-mpegurl'];
     if (pl.dashLive) return [abs(pl.dashLive), 'application/dash+xml'];
@@ -808,29 +882,58 @@ function sourceFor(info, audioOnly) {
 }
 
 function resumePoint(info) {
-  if (!S.resumePlayback || !info.progressMs || isLive(info)) return 0;
-  const it = { duration: info.duration, progressMs: info.progressMs };
-  return isFinished(it) ? 0 : info.progressMs / 1000;
+  if (!S.resumePlayback || isLive(info)) return 0;
+  if (info.progressMs) {
+    const it = { duration: info.duration, progressMs: info.progressMs };
+    return isFinished(it) ? 0 : info.progressMs / 1000;
+  }
+  // Home Media: stopped part-way on another device (the TV, the phone): pick up there
+  const there = (info.player && info.player.serverResumeMs) || 0;
+  if (there > 30000 && !(info.duration > 0 && there > (info.duration - 60) * 1000)) return there / 1000;
+  return 0;
 }
 
-async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly } = {}) {
+function resumeToast(info, start) {
+  if (start > 0) toast(info.progressMs ? `Resuming at ${fmtDuration(start)}` : `Picking up at ${fmtDuration(start)}, where you stopped last time.`);
+}
+
+// Tells the home media server where you are (start, every 15 s, on pause, stop), so Continue
+// watching and the other apps know, and a conversion stops when you stop, as on the phone.
+function homeReport(event) {
+  if (!P.info || P.info.service !== 'home' || !P.source || !P.video) return;
+  if (event === 'start') P.reported = true;
+  else if (!P.reported) return;
+  if (event === 'stop') P.reported = false;
+  P.reportAt = Date.now();
+  post('home/playing', {
+    url: P.info.url, event, ms: Math.floor((P.video.currentTime || 0) * 1000), paused: P.video.paused || event === 'stop',
+    kind: P.source.kind, mediaSourceId: P.info.player.mediaSourceId, playSessionId: P.playSession,
+  }).catch(() => {});
+}
+
+async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sourceId = null } = {}) {
   await ensurePlayer();
   const seq = ++P.loadSeq;
   if (P.info && !sameVideo(P.info.url, info.url)) saveProgress();
+  homeReport('stop');   // the one before (or this one in another quality)
   autoNext = null;
   P.info = info;
   P.active = true;
   P.viewed = false;
   P.retried = false;
-  P.audioOnly = audioOnly && !!info.player.dashAudio;
+  P.audioOnly = audioOnly && !!(info.player.dashAudio || info.player.audio);
+  P.sourceId = sourceId;
+  P.source = null;
+  P.playSession = Math.random().toString(16).slice(2) + Date.now().toString(16);
   playedThisSession.add(info.url);
   P.box.hidden = false;
-  P.box.classList.toggle('audio-only', P.audioOnly);
-  $('#shaka-box').style.backgroundImage = P.audioOnly && info.thumbnail ? `url("${info.thumbnail}")` : '';
-  P.video.poster = info.thumbnail || '';
+  const soundOnly = P.audioOnly || info.streamType === 'AUDIO_STREAM';
+  P.box.classList.toggle('audio-only', soundOnly);
+  $('#shaka-box').style.backgroundImage = soundOnly && info.thumbnail ? `url("${img(info.thumbnail)}")` : '';
+  P.video.poster = info.thumbnail ? img(info.thumbnail) : '';
   $('#mini-title').textContent = info.title;
-  configurePlayer();
   const [src, mime] = sourceFor(info, P.audioOnly);
+  configurePlayer();   // (after the source: its player settings depend on it)
   if (!src) { playerMsg(h('div', { text: 'This video has nothing this app can play.' })); return; }
   playerMsg(h('div', { class: 'spinner' }));
   try {
@@ -852,7 +955,7 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly } = 
 
 // Lock the picture at the default resolution (or let it adapt when the setting is Auto).
 function applyQuality(info) {
-  if (S.quality === 'auto' || P.audioOnly || info.player.live) return;
+  if (S.quality === 'auto' || P.audioOnly || info.player.live || info.player.sources) return;
   const maxH = parseInt(S.quality, 10) || 1080;
   const all = P.player.getVariantTracks();
   const active = all.find((t) => t.active);
@@ -888,13 +991,23 @@ async function addTracks(info, seq) {
 async function onPlayerError(err) {
   if (!err || err.code === 7000) return;
   console.warn('player error', err);
+  post('log', { message: `player error ${err.code} on ${P.info ? P.info.url : '?'} (${P.source ? P.source.mime + ' ' + P.source.id : 'dash'}): ${JSON.stringify(err.data || []).slice(0, 300)} ${String(err && err.message || err).slice(0, 200)}` }).catch(() => {});
   const status = err.data && err.data[1];
+  // Home Media, Internet Archive: a quality this Mac can't play (or that failed to load) gives way
+  // to the next one in the list
+  const list = P.info && P.info.player.sources;
+  if (list && !P.audioOnly && P.source && list.indexOf(P.source) >= 0 && list.indexOf(P.source) + 1 < list.length) {
+    const next = list[list.indexOf(P.source) + 1];
+    toast(`${P.source.label} didn’t play here; trying ${next.label}.`);
+    startPlayback(P.info, { startAt: P.video.currentTime || 0, sourceId: next.id });
+    return;
+  }
   // Stream addresses expire after a few hours: fetch fresh ones once and carry on.
-  if (P.info && !P.retried && (err.code === 1001 || err.code === 1002 || err.code === 1003)) {
+  if (P.info && !list && !P.retried && (err.code === 1001 || err.code === 1002 || err.code === 1003)) {
     P.retried = true;
     const at = P.video.currentTime;
     try {
-      const fresh = await api('stream', { url: P.info.url, fresh: 1 });
+      const fresh = await streamInfo(P.info.url, true);
       P.info.player = fresh.player;
       const [src, mime] = sourceFor(P.info, P.audioOnly);
       await P.player.load(src, at > 1 ? at : null, mime);
@@ -903,13 +1016,14 @@ async function onPlayerError(err) {
       return;
     } catch (e2) { console.warn('retry failed', e2); }
   }
-  const msg = err.code === 1001 ? `YouTube refused the video data (HTTP ${status || 'error'}).`
+  const who = P.info && P.info.service === 'home' ? 'Your home media server' : P.info && P.info.service === 'archive' ? 'archive.org' : 'YouTube';
+  const msg = err.code === 1001 ? `${who} refused the video data (HTTP ${status || 'error'}).`
     : err.code === 4032 || err.code === 3016 ? 'This video’s format cannot be played on this system.'
       : (err.message || `Playback failed (code ${err.code}).`);
   playerMsg([h('div', { text: msg }),
     h('div', { style: { display: 'flex', gap: '8px' } },
       h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); } }, 'Try again'),
-      !P.audioOnly && P.info && P.info.player.dashAudio ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
+      !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
 }
 
 function onPlaying() {
@@ -918,12 +1032,14 @@ function onPlaying() {
     P.viewed = true;
     post('history/viewed', { url: P.info.url, item: P.info.item }).catch(() => {});
   }
+  homeReport(P.reported ? 'progress' : 'start');
 }
 
 function onTime() {
   if (!P.info || P.video.paused) return;
   const now = Date.now();
   if (now - P.lastSave > 10000) { P.lastSave = now; saveProgress(); }
+  if (P.reported && now - P.reportAt > 15000) homeReport('progress');
 }
 
 function saveProgress(ms) {
@@ -935,6 +1051,7 @@ function saveProgress(ms) {
 
 function onEnded() {
   if (P.info && P.info.duration > 0) saveProgress(P.info.duration * 1000);
+  homeReport('stop');
   playNext(true);
 }
 
@@ -949,8 +1066,8 @@ function setMediaSession(info) {
   if (!('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: info.title, artist: info.uploader, album: 'NewPipe',
-      artwork: info.thumbnail ? [{ src: info.thumbnail, sizes: '1280x720', type: 'image/jpeg' }] : [],
+      title: info.title, artist: info.uploader, album: SERVICE_NAMES[info.service] || 'NewPipe',
+      artwork: info.thumbnail ? [{ src: new URL(img(info.thumbnail), location.href).href, sizes: '1280x720', type: 'image/jpeg' }] : [],
     });
     const ms = navigator.mediaSession;
     ms.setActionHandler('play', () => P.video.play());
@@ -979,6 +1096,7 @@ function undockPlayer() {
 
 async function closePlayer() {
   saveProgress();
+  homeReport('stop');
   P.active = false;
   P.info = null;
   P.loadSeq++;
@@ -1111,8 +1229,10 @@ async function playInBackground(item, audioOnly, keepQueue) {
     P.box.classList.add('mini');
     $('#mini-title').textContent = item.title || 'Loading…';
     playerMsg(h('div', { class: 'spinner' }));
-    const info = await api('stream', { url: item.url });
-    await startPlayback(info, { startAt: resumePoint(info), audioOnly });
+    const info = await streamInfo(item.url);
+    const start = resumePoint(info);
+    if (!info.progressMs) resumeToast(info, start);
+    await startPlayback(info, { startAt: start, audioOnly });
   } catch (e) {
     if (skipUnplayable(item.url, e)) return;
     toast(e.message);
@@ -1131,7 +1251,10 @@ const routes = [
   [/^#\/history(?:\/(search))?$/, (c, m) => viewHistory(c, m[1])],
   [/^#\/settings$/, (c) => viewSettings(c)],
   [/^#\/downloads$/, (c) => viewDownloads(c)],
-  [/^#\/search$/, (c, m, q) => viewSearch(c, q.get('q') || '', q.get('f') || 'all')],
+  [/^#\/search$/, (c, m, q) => viewSearch(c, q.get('q') || '', q.get('f') || 'all', q.get('s') || 'youtube')],
+  [/^#\/home(?:\/(.+))?$/, (c, m) => viewHome(c, m[1] ? decodeURIComponent(m[1]) : null)],
+  [/^#\/archive(?:\/(.+))?$/, (c, m) => viewArchive(c, m[1] ? decodeURIComponent(m[1]) : null)],
+  [/^#\/saves$/, (c) => viewSaves(c)],
   [/^#\/watch$/, (c, m, q) => viewWatch(c, q.get('url'), q.get('t'))],
   [/^#\/channel$/, (c, m, q) => viewChannel(c, q.get('url'), q.get('tab'))],
   [/^#\/playlist$/, (c, m, q) => viewRemotePlaylist(c, q.get('url'))],
@@ -1177,6 +1300,9 @@ async function render(opts = {}) {
   markNav();
   document.title = 'NewPipe';
   if (path !== '#/search') $('#search-input').value = '';
+  const svcHere = searchServiceHere(hash);
+  $('#search-input').placeholder = svcHere === 'home' ? 'Search Home Media' : svcHere === 'archive' ? 'Search the Internet Archive'
+    : 'Search YouTube or paste a link';
   const ctx = { view, alive: () => seq === renderSeq, rerender: () => { if (seq === renderSeq) render(); } };
   const route = routes.find(([re]) => re.test(path));
   if (!route) { view.append(errorCard({ message: 'That page does not exist.', status: 404 })); return; }
@@ -1319,6 +1445,263 @@ async function viewTrending(ctx, id) {
   ctx.view.append(data.items.length ? grid : h('div', { class: 'empty', text: 'YouTube shows nothing in this list right now. Try another one.' }));
   pager(grid, grid, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }),
     (it) => anyItem(it, itemCtx));
+}
+
+// ---------------------------------------------------------------- Home Media, Internet Archive
+
+// One category of a service (YouTube's Trending, Home Media's Movies, the Archive's Audiobooks):
+// a grid that loads more as you scroll, played as a queue when you click a video.
+async function kioskGrid(ctx, service, id, name, empty) {
+  let data;
+  try { data = await api('kiosk', { id, service: service === 'youtube' ? null : service }); } catch (e) {
+    if (!ctx.alive()) return;
+    $$('.loading', ctx.view).forEach((x) => x.remove());
+    ctx.view.append(errorCard(e, ctx.rerender));
+    return;
+  }
+  if (!ctx.alive()) return;
+  $$('.loading', ctx.view).forEach((x) => x.remove());
+  const grid = h('div', { class: 'grid' });
+  const list = data.items.slice();
+  // Home Media's and the Archive's films play on their own (as on the phone): "Up next" is
+  // then the next episode, lesson or song, not the next film in the list
+  const itemCtx = service === 'youtube' ? { grid: true, list, queueName: name } : { grid: true };
+  for (const it of data.items) { const el = anyItem(it, itemCtx); if (el) grid.append(el); }
+  ctx.view.append(data.items.length ? grid : h('div', { class: 'empty', text: empty }));
+  pager(grid, grid, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); return r; }),
+    (it) => anyItem(it, itemCtx));
+}
+
+// Home Media: the family's movies, shows, courses and music on their Jellyfin server, sorted the
+// NewPipe way, as NewPipe Sync shows them on the phone.
+async function viewHome(ctx, kiosk) {
+  HM = await api('home');
+  if (!HM.signedIn) { mount(ctx, homeSignIn(ctx.rerender)); return; }
+  const kiosks = await api('kiosks', { service: 'home' });
+  const chosen = kiosk && kiosks.some((k) => k.id === kiosk) ? kiosk : (kiosks[0] && kiosks[0].id);
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'Home Media' }),
+    h('a', { class: 'btn ghost', href: '#/saves' }, icon('saveHome', 'i sm'), 'Saving to Home Media'));
+  const chips = h('div', { class: 'chips' }, kiosks.map((k) =>
+    h('a', { class: 'chip' + (k.id === chosen ? ' on' : ''), href: '#/home/' + enc(k.id) }, k.id)));
+  const tools = h('div', { class: 'chips movie-tools' });
+  mount(ctx, head, chips, chosen === 'Movies' ? tools : null, spinner());
+  document.title = 'Home Media — NewPipe';
+  await kioskGrid(ctx, 'home', chosen, chosen, chosen === 'Continue watching'
+    ? 'Nothing started and left part-way, here or on another device.' : 'Nothing here yet.');
+  if (chosen === 'Movies' && ctx.alive()) drawMovieTools(ctx, tools);
+}
+
+// Movies, as on the phone: a category (All movies, Kids & family, each genre the movies have,
+// with counts) and an order (A–Z with each series together, Recently added, Year, Rating).
+async function drawMovieTools(ctx, tools) {
+  let mv;
+  try { mv = await api('home/movies'); } catch { return; }
+  if (!ctx.alive()) return;
+  const set = async (change) => {
+    try { await post('home/movies', change); } catch (e) { toast(e.message); return; }
+    ctx.rerender();
+  };
+  tools.replaceChildren(
+    h('button', { class: 'chip', onclick: (e) => openMenu(e.currentTarget, mv.categories.length ? mv.categories.map((c) => ({
+      icon: c.id === mv.category ? 'check' : null, label: `${c.label} (${c.count})`, run: () => set({ category: c.id }) }))
+      : [{ label: 'Movies hasn’t loaded yet. Try again in a moment.', run: () => {} }]) }, `Category: ${mv.categoryLabel}`),
+    h('button', { class: 'chip', onclick: (e) => openMenu(e.currentTarget, mv.sorts.map((o) => ({
+      icon: o.id === mv.sort ? 'check' : null, label: o.label, run: () => set({ sort: o.id }) }))) }, `Sort: ${mv.sortLabel}`));
+  if (mv.category) $('h1', ctx.view).textContent = `Home Media · ${mv.categoryLabel}`;
+}
+
+// The Internet Archive: public-domain films, TV, cartoons, LibriVox audiobooks and old-time
+// radio, played straight from archive.org.
+async function viewArchive(ctx, kiosk) {
+  const kiosks = await api('kiosks', { service: 'archive' });
+  const chosen = kiosk && kiosks.some((k) => k.id === kiosk) ? kiosk : kiosks[0].id;
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'Internet Archive' }));
+  const note = h('div', { class: 'muted', style: { margin: '-6px 0 12px' }, text: 'Public-domain films, TV, cartoons, audiobooks and old-time radio, played straight from archive.org.' });
+  const chips = h('div', { class: 'chips' }, kiosks.map((k) =>
+    h('a', { class: 'chip' + (k.id === chosen ? ' on' : ''), href: '#/archive/' + enc(k.id) }, k.id)));
+  mount(ctx, head, note, chips, spinner());
+  document.title = 'Internet Archive — NewPipe';
+  await kioskGrid(ctx, 'archive', chosen, chosen, 'archive.org shows nothing in this list right now. Try another one.');
+}
+
+function homeSignIn(after) {
+  return h('div', { class: 'home-signin' },
+    icon('movie', 'i big'),
+    h('h2', { text: 'Your movies, shows, courses and music' }),
+    h('div', { class: 'muted', text: 'Home Media is the family’s Jellyfin server, as NewPipe Sync shows it on the phone. Sign in once on this Mac; it finds the server on your home Wi-Fi by itself.' }),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn red', onclick: () => homeCodeDialog(after) }, 'Sign in with a code'),
+      h('button', { class: 'btn', onclick: () => homePasswordDialog(after) }, 'Sign in with a password')));
+}
+
+// Quick Connect, as on the phone: this Mac shows a code; a Jellyfin app that is signed in
+// approves it (Settings → Quick Connect), and this Mac is signed in as that person.
+async function homeCodeDialog(after) {
+  const body = h('div', {}, h('div', { class: 'spinner', style: { margin: '20px auto' } }));
+  let done = false;
+  const m = modal({ title: 'Sign in to Home Media', body, buttons: [{ label: 'Cancel', cls: 'ghost' }],
+    onclose: () => { if (!done) { done = true; post('home/code/cancel').catch(() => {}); } } });
+  let st;
+  try { st = await post('home/code'); } catch (e) { body.replaceChildren(h('div', { text: e.message })); return; }
+  body.replaceChildren(
+    h('div', { class: 'muted', text: 'On a device where Jellyfin is signed in (the Jellyfin app on your phone or TV, or Jellyfin’s web page), open Settings → Quick Connect and type this code:' }),
+    h('div', { class: 'code-big', text: st.code }),
+    h('div', { class: 'muted', text: 'Waiting for it to be approved…' }));
+  const poll = async () => {
+    if (done) return;
+    try {
+      const r = await api('home/code/poll');
+      if (r.signedIn) {
+        done = true;
+        m.close();
+        toast('Signed in to Home Media' + (r.user ? ` as ${r.user}` : ''));
+        await refreshNav();
+        if (after) after();
+        return;
+      }
+      if (r.expired) { body.replaceChildren(h('div', { text: 'The code ran out. Close this and try again.' })); done = true; return; }
+    } catch (e) { /* the server may be busy: ask again */ }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2000);
+}
+
+async function homePasswordDialog(after) {
+  const user = h('input', { type: 'text', placeholder: 'User name', autocomplete: 'username' });
+  const pass = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password', style: { marginTop: '8px' } });
+  const msg = h('div', { class: 'muted', style: { marginTop: '8px' } });
+  modal({ title: 'Sign in to Home Media', body: [h('div', { class: 'muted', style: { marginBottom: '10px' }, text: 'Your Jellyfin user name and password. Only the sign-in it gives back is kept on this Mac, not the password.' }), user, pass, msg],
+    buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Sign in', cls: 'primary', onclick: async (close) => {
+      msg.textContent = 'Signing in…';
+      try {
+        const r = await post('home/signin', { user: user.value, password: pass.value });
+        close();
+        toast('Signed in to Home Media' + (r.user ? ` as ${r.user}` : ''));
+        await refreshNav();
+        if (after) after();
+      } catch (e) { msg.textContent = e.message; }
+    } }] });
+  setTimeout(() => user.focus(), 50);
+}
+
+// Save to Home Media, as on the phone: the laptop downloads it and files it (a video, a song or
+// an audiobook; a whole YouTube playlist as songs or videos; a torrent also as an ebook or files).
+async function saveToHomeDialog(url, title, playlist, sound) {
+  if (!HM.signedIn) { toast('Sign in to Home Media first: Settings → Home Media', 5000, { label: 'Settings', run: () => go('#/settings') }); return; }
+  let c;
+  try { c = await api('home/save/choices', { url, playlist: playlist ? 1 : null, sound: sound ? 1 : null }); } catch (e) { toast(e.message); return; }
+  let kind = c.kinds[0].kind;
+  const body = h('div', {},
+    h('div', { class: 'muted', style: { marginBottom: '10px' }, text: title || url }),
+    c.kinds.map((k, i) => h('label', { class: 'pick' },
+      h('input', { type: 'radio', name: 'savekind', checked: i === 0, onchange: () => { kind = k.kind; } }), h('span', { class: 'n', text: k.label }))),
+    h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' }, text: 'The laptop downloads it and files it in Home Media. If the server can’t be reached now, it goes as soon as it can.' }));
+  modal({ title: playlist ? 'Save the whole playlist to Home Media' : 'Save to Home Media', body, buttons: [
+    { label: 'Cancel', cls: 'ghost' },
+    { label: 'Save', cls: 'primary', onclick: async (close) => {
+      try {
+        await post('home/save', { url, kind, title, playlist: !!playlist });
+        close();
+        toast(`Saving “${title || 'it'}” to Home Media`, 5000, { label: 'Show', run: () => go('#/saves') });
+        if (!HM.signedIn) return;
+        refreshNav();
+      } catch (e) { toast(e.message); }
+    } }] });
+}
+
+// Saving to Home Media: each save with a bar, as on the phone (NewPipe Sync's own rows): still on
+// this Mac, sent, in the laptop's queue, downloading, then saved or failed. Saves made on the
+// phone show too. Looks again every 4 s while open.
+async function viewSaves(ctx) {
+  HM = await api('home');
+  const head = h('div', { class: 'page-head' }, h('h1', { text: 'Saving to Home Media' }));
+  if (!HM.signedIn) { mount(ctx, head, homeSignIn(ctx.rerender)); return; }
+  const note = h('div', { class: 'muted', style: { margin: '-6px 0 14px' }, text: 'Videos, songs, playlists and torrents saved to Home Media, here or on the phone. The laptop downloads them; this page looks again every few seconds.' });
+  const list = h('div', { class: 'saves' }, spinner());
+  mount(ctx, head, note, list);
+  document.title = 'Saving to Home Media — NewPipe';
+  let first = true;
+  const act = async (fn) => { try { await fn(); } catch (e) { toast(e.message); } tick(true); };
+  const button = (e) => {
+    const b = (label, cls, run) => h('button', { class: 'btn ' + cls, onclick: () => act(run) }, label);
+    if (e.late && e.pending) return b('Ask again', '', () => post('home/saves/command', { action: e.pending, target: e.id }));
+    if (e.pending) return null;
+    if (e.phase === 'ON_PHONE') return b('Don’t send', 'ghost', () => post('home/saves/dontsend', { id: e.id }));
+    if (e.active) {
+      return b('Stop', 'ghost', async () => {
+        if (await confirmBox('Stop this save?', e.playlist ? 'The laptop stops downloading this playlist. The videos it already saved stay.'
+          : 'The laptop stops downloading it and deletes what it got so far.', 'Stop', true)) await post('home/saves/command', { action: 'stop', target: e.id });
+      });
+    }
+    if (e.phase === 'DONE' || e.phase === 'FAILED') {
+      return b('Delete', 'ghost', async () => {
+        if (await confirmBox('Delete it from Home Media?', e.phase === 'DONE' ? (e.playlist ? 'The laptop deletes the playlist and its folder from Home Media, on every device.'
+          : 'The laptop deletes its files from Home Media, on every device.') : 'The laptop deletes what it had downloaded.', 'Delete', true)) await post('home/saves/command', { action: 'delete', target: e.id });
+      });
+    }
+    return b('Take off the list', 'ghost', () => post('home/saves/hide', { id: e.id }));
+  };
+  const row = (e) => {
+    const pct = e.fraction >= 0 ? Math.round(e.fraction * 100) : null;
+    return h('div', { class: 'save-row ' + e.phase.toLowerCase() },
+      h('div', { class: 'text' },
+        h('div', { class: 'title', text: e.title }),
+        h('div', { class: 'meta', text: e.where + (e.playlist ? ' · whole playlist' : '') }),
+        e.busy || e.phase === 'DONE' ? h('div', { class: 'save-bar' + (pct == null ? ' moving' : '') }, h('div', { style: { width: (pct == null ? 30 : pct) + '%' } })) : null,
+        h('div', { class: 'meta line', text: e.line })),
+      h('div', { class: 'save-act' }, button(e),
+        !e.busy && e.phase !== 'ON_PHONE' && (e.phase === 'DONE' || e.phase === 'FAILED')
+          ? h('button', { class: 'icon-btn', title: 'More', onclick: (ev) => openMenu(ev.currentTarget, [
+            { icon: 'close', label: 'Take off this list (here only)', run: () => act(() => post('home/saves/hide', { id: e.id })) }]) }, icon('more')) : null));
+  };
+  let timer = null;
+  async function tick(now) {
+    clearTimeout(timer);
+    if (!ctx.alive()) return;
+    try {
+      const d = await api('home/saves', { send: first || now ? 1 : null });
+      first = false;
+      if (!ctx.alive()) return;
+      list.replaceChildren(...(d.error ? [h('div', { class: 'muted', style: { marginBottom: '10px' }, text: d.error })] : []),
+        ...(d.rows.length ? d.rows.map(row) : [h('div', { class: 'empty', text: 'Nothing saved lately. Use “Save to Home” on a YouTube or Internet Archive video, a YouTube playlist, or paste a magnet link into the search box.' })]));
+    } catch (e) {
+      if (ctx.alive()) list.replaceChildren(errorCard(e, () => tick(true)));
+    }
+    if (ctx.alive()) timer = setTimeout(tick, 4000);
+  }
+  tick(true);
+}
+
+function homeMediaSection(row) {
+  const box = h('section', {}, h('h2', { text: 'Home Media' }));
+  const body = h('div');
+  box.append(body);
+  const draw = (st) => {
+    HM = st;
+    const rows = [];
+    if (st.signedIn) {
+      rows.push(row('Signed in' + (st.user ? ` as ${st.user}` : ''), 'Your movies, shows, courses and music from the family’s Jellyfin server, as NewPipe Sync shows them on the phone. Where you stop is kept on the server, so the TV and the phone pick up there.',
+        h('button', { class: 'btn ghost', onclick: async () => {
+          if (!await confirmBox('Sign out of Home Media?', 'This Mac stops showing Home Media until you sign in again.', 'Sign out', true)) return;
+          try { draw(await post('home/signout')); refreshNav(); } catch (e) { toast(e.message); }
+        } }, 'Sign out')));
+      rows.push(row('Saving to Home Media', 'What you saved from YouTube, the Internet Archive or a torrent, on its way to Home Media.',
+        h('a', { class: 'btn', href: '#/saves' }, icon('saveHome', 'i sm'), 'Open')));
+    } else {
+      rows.push(row('Sign in', 'With a code: approve it in a Jellyfin app that is signed in (Settings → Quick Connect). Or with your Jellyfin user name and password.',
+        h('div', { style: { display: 'flex', gap: '8px' } },
+          h('button', { class: 'btn red', onclick: () => homeCodeDialog(() => api('home').then(draw)) }, 'Sign in with a code'),
+          h('button', { class: 'btn', onclick: () => homePasswordDialog(() => api('home').then(draw)) }, 'Password'))));
+    }
+    rows.push(row('Server address', st.lan ? `Found on your home network at ${st.lan.replace(/^https?:\/\//, '')}. Type an address only if it isn’t found by itself.`
+      : 'Found by itself on your home network. Type an address only if it isn’t.',
+    h('input', { type: 'text', value: st.custom || '', placeholder: 'e.g. 192.168.0.20:8096', style: { minWidth: '220px' }, onchange: async (e) => {
+      try { draw(await post('home/address', { address: e.target.value.trim() })); toast(e.target.value.trim() ? 'Server address saved' : 'Server address cleared'); } catch (err) { toast(err.message); }
+    } })));
+    body.replaceChildren(...rows);
+  };
+  api('home').then(draw).catch((e) => body.replaceChildren(h('div', { class: 'muted', text: e.message })));
+  return box;
 }
 
 // ---------------------------------------------------------------- Subscriptions
@@ -1517,12 +1900,21 @@ async function viewRemotePlaylist(ctx, url) {
     playlistThumb(data.thumbnail, data.streamCount),
     h('div', {},
       h('h1', { text: data.name }),
-      h('div', { class: 'meta' }, uploaderLink(data), data.streamCount >= 0 ? ` · ${fmtCount(data.streamCount, 'video', 'videos')}` : ''),
+      h('div', { class: 'meta' }, uploaderLink(data), data.streamCount >= 0 ? `${data.uploader ? ' · ' : ''}${data.service && data.service !== 'youtube' ? fmtCount(data.streamCount, 'item', 'items') : fmtCount(data.streamCount, 'video', 'videos')}` : ''),
       data.description ? h('div', { class: 'muted', style: { marginTop: '8px', maxWidth: '760px' }, text: data.description.replace(/<[^>]+>/g, ' ').slice(0, 300) }) : null,
       h('div', { class: 'actions' }, playlistActions(list, data.name, () => (next ? readAll() : null)), bm,
-        h('button', { class: 'btn ghost', onclick: () => openExternal(data.url) }, icon('openNew', 'i sm'), 'Browser'))));
+        HM.signedIn && youtubePlaylistSavable(data.url) ? h('button', { class: 'btn ghost', title: 'The laptop downloads every video into a folder of its own and keeps it as a playlist',
+          onclick: () => saveToHomeDialog(data.url, data.name, true) }, icon('saveHome', 'i sm'), 'Save to Home Media') : null,
+        data.service === 'home' ? null : h('button', { class: 'btn ghost', onclick: () => openExternal(data.url) }, icon('openNew', 'i sm'), 'Browser'))));
   if (!mount(ctx, head, rows)) return;
   pager(rows, rows, data.next, (p) => api('more', { page: p }).then((r) => { list.push(...r.items); next = r.next; return r; }), (it) => streamRow(it, rowCtx));
+}
+
+// A YouTube playlist that can be saved whole to Home Media (not a mix: those never end).
+function youtubePlaylistSavable(url) {
+  if (serviceOf(url) !== 'youtube') return false;
+  const m = /[?&]list=([\w-]+)/.exec(url || '');
+  return !!m && !/^RD/.test(m[1]) && m[1] !== 'WL' && m[1] !== 'LL';
 }
 
 // ---------------------------------------------------------------- History
@@ -1579,19 +1971,35 @@ async function viewHistory(ctx, tab) {
 
 // ---------------------------------------------------------------- Search
 
-async function viewSearch(ctx, q, f) {
+// Which service the search box searches on this page: the one whose pages you are on.
+function searchServiceHere(hash = location.hash) {
+  if (hash.startsWith('#/home') || hash.startsWith('#/saves')) return 'home';
+  if (hash.startsWith('#/archive')) return 'archive';
+  if (hash.startsWith('#/search')) return new URLSearchParams(hash.split('?')[1] || '').get('s') || 'youtube';
+  return 'youtube';
+}
+
+const HOME_FILTERS = { all: 'All', videos: 'Videos', playlists: 'Courses, shows and albums', tracks: 'Songs' };
+
+async function viewSearch(ctx, q, f, svc = 'youtube') {
   $('#search-input').value = q;
   if (!q) { mount(ctx, h('div', { class: 'empty', text: 'Type something to search for.' })); return; }
-  const filters = [['all', 'All'], ['videos', 'Videos'], ['channels', 'Channels'], ['playlists', 'Playlists'], ['music_songs', 'Songs'], ['music_videos', 'Music videos'], ['music_albums', 'Albums']];
-  const chips = h('div', { class: 'chips' }, filters.map(([k, l]) => h('a', { class: 'chip' + (k === f ? ' on' : ''), href: searchHref(q, k) }, l)));
-  const data = await api('search', { q, filter: f });
+  const services = h('div', { class: 'chips services' }, Object.entries(SERVICE_NAMES).map(([k, l]) =>
+    h('a', { class: 'chip' + (k === svc ? ' on' : ''), href: searchHref(q, null, k) }, l)));
+  if (svc !== 'youtube') mount(ctx, services, spinner());
+  const data = await api('search', { q, filter: f, service: svc === 'youtube' ? null : svc });
+  const filters = svc === 'youtube'
+    ? [['all', 'All'], ['videos', 'Videos'], ['channels', 'Channels'], ['playlists', 'Playlists'], ['music_songs', 'Songs'], ['music_videos', 'Music videos'], ['music_albums', 'Albums']]
+    : (data.filters || []).map((k) => [k, (svc === 'home' && HOME_FILTERS[k]) || k]);
+  const current = svc === 'youtube' ? f : data.filter;
+  const chips = h('div', { class: 'chips' }, filters.map(([k, l]) => h('a', { class: 'chip' + (k === current ? ' on' : ''), href: searchHref(q, k, svc) }, l)));
   const list = data.items.slice();
   const rows = h('div', { class: 'rows' });
-  const ctxItem = { list, queueName: 'Search' };
+  const ctxItem = svc === 'youtube' ? { list, queueName: 'Search' } : {};
   for (const it of list) { const el = anyItem(it, ctxItem); if (el) rows.append(el); }
   const note = data.suggestion ? h('div', { class: 'muted', style: { marginBottom: '14px' } },
-    data.corrected ? 'Showing results for ' : 'Did you mean ', h('a', { href: searchHref(data.suggestion, f), style: { color: '#3ea6ff', fontWeight: 600 } }, data.suggestion), '?') : null;
-  if (!mount(ctx, chips, note, list.length ? rows : h('div', { class: 'empty', text: 'No results.' }))) return;
+    data.corrected ? 'Showing results for ' : 'Did you mean ', h('a', { href: searchHref(data.suggestion, f, svc), style: { color: '#3ea6ff', fontWeight: 600 } }, data.suggestion), '?') : null;
+  if (!mount(ctx, svc === 'youtube' ? services : null, chips, note, list.length ? rows : h('div', { class: 'empty', text: 'No results.' }))) return;
   pager(rows, rows, data.next, (p) => api('search/more', { page: p }).then((r) => { list.push(...r.items); return r; }), (it) => anyItem(it, ctxItem));
 }
 
@@ -1668,7 +2076,7 @@ async function viewWatch(ctx, url, t) {
     P.active = true;
     playerMsg(h('div', { class: 'spinner' }));
     try {
-      info = await api('stream', { url });
+      info = await streamInfo(url);
     } catch (e) {
       if (!ctx.alive()) return;
       P.active = false;
@@ -1683,7 +2091,7 @@ async function viewWatch(ctx, url, t) {
   drawWatchSide(side, info);
   if (!same) {
     const start = t ? parseTime(t) : resumePoint(info);
-    if (info.progressMs && !t && start > 0) toast(`Resuming at ${fmtDuration(start)}`);
+    if (!t) resumeToast(info, start);
     const audioOnly = nextAudioOnly ?? !!S.audioOnly;
     nextAudioOnly = null;
     await startPlayback(info, { startAt: start, audioOnly });
@@ -1709,25 +2117,37 @@ function drawWatchDetails(main, info) {
   const audioBtn = h('button', { class: 'btn', title: 'Keep the sound, drop the picture (uses less data)', onclick: async () => {
     if (!P.info) return;
     const want = !P.audioOnly;
-    if (want && !P.info.player.dashAudio) { toast('This video has no separate sound to play on its own.'); return; }
+    if (want && !P.info.player.dashAudio && !P.info.player.audio) { toast('This video has no separate sound to play on its own.'); return; }
     audioBtn.classList.toggle('red', want);
     await startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: want });
     audioBtn.classList.toggle('red', P.audioOnly);
   } }, icon('headphones', 'i sm'), 'Audio only');
   if (P.audioOnly) audioBtn.classList.add('red');
-  const bar = h('div', { class: 'w-bar' },
-    h('div', { class: 'w-channel' },
+  const sources = info.player.sources || [];
+  // Home Media, Internet Archive: pick a quality (the original, or a smaller copy the server makes)
+  const qualityBtn = sources.length > 1 ? h('button', { class: 'btn', title: 'Quality', onclick: (e) => openMenu(e.currentTarget,
+    sources.map((src) => ({ icon: P.info === info && P.source === src ? 'check' : 'tune', label: src.label + (src.bps > 0 ? ' · ' + fmtBitrate(src.bps) : ''),
+      run: () => chooseQuality(info, src) }))) }, icon('tune', 'i sm'), 'Quality') : null;
+  const channel = info.uploaderUrl
+    ? h('div', { class: 'w-channel' },
       h('a', { href: channelHref(info.uploaderUrl) }, info.uploaderAvatar ? h('img', { src: info.uploaderAvatar, alt: '' }) : null),
       h('div', {}, h('a', { class: 'name', href: channelHref(info.uploaderUrl) }, info.uploader, info.uploaderVerified ? verifiedMark() : null),
         h('div', { class: 'subs', text: fmtSubs(info.uploaderSubscriberCount) })),
-      info.uploaderUrl ? subBtn : null),
+      subBtn)
+    : h('div', { class: 'w-channel' }, h('div', {}, h('div', { class: 'name', text: info.uploader || '' }),
+      h('div', { class: 'subs', text: SERVICE_NAMES[info.service] || '' })));
+  const savable = HM.signedIn && info.service !== 'home' && !isLive(info);
+  const bar = h('div', { class: 'w-bar' },
+    channel,
     info.likeCount >= 0 ? h('span', { class: 'btn', style: { cursor: 'default' } }, icon('like', 'i sm'), compact.format(info.likeCount)) : null,
-    audioBtn,
+    info.streamType === 'AUDIO_STREAM' || (info.player.sources && !info.player.audio) ? null : audioBtn,
+    qualityBtn,
     h('button', { class: 'btn', onclick: () => addToPlaylistDialog(info.item) }, icon('playlistAdd', 'i sm'), 'Save'),
+    savable ? h('button', { class: 'btn', title: 'The laptop downloads it into Home Media', onclick: () => saveToHomeDialog(info.url, info.title, false, info.streamType === 'AUDIO_STREAM') }, icon('saveHome', 'i sm'), 'Save to Home') : null,
     isLive(info) ? null : h('button', { class: 'btn', onclick: () => downloadDialog(info.item || info) }, icon('download', 'i sm'), 'Download'),
     h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
       { icon: 'link', label: 'Copy link', run: () => copyText(info.url) },
-      { icon: 'link', label: 'Copy link at this moment', run: () => copyText(info.url + '&t=' + Math.floor(P.video ? P.video.currentTime : 0)) },
+      info.service ? null : { icon: 'link', label: 'Copy link at this moment', run: () => copyText(info.url + '&t=' + Math.floor(P.video ? P.video.currentTime : 0)) },
       { icon: 'mini', label: 'Mini player', run: () => minimizePlayer() },
       { icon: 'next', label: 'Play next video', run: () => playNext(false) },
       { icon: 'refresh', label: 'Play from the start', run: () => seekTo(0) },
@@ -1738,7 +2158,7 @@ function drawWatchDetails(main, info) {
   const body = richText(info.description, info.descriptionType);
   const desc = h('div', { class: 'w-desc clamped' },
     h('div', { class: 'stats', text: stats }), body,
-    info.tags && info.tags.length ? h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, info.tags.slice(0, 20).map((tg) => h('a', { href: searchHref(tg), style: { marginRight: '8px' } }, '#' + tg))) : null,
+    info.tags && info.tags.length ? h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, info.tags.slice(0, 20).map((tg) => h('a', { href: searchHref(tg, null, info.service), style: { marginRight: '8px' } }, '#' + tg))) : null,
     h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, [info.category, info.license].filter(Boolean).join(' · ')));
   const toggle = h('button', { class: 'linkish', onclick: () => { desc.classList.toggle('clamped'); toggle.textContent = desc.classList.contains('clamped') ? 'Show more' : 'Show less'; } }, 'Show more');
   desc.append(toggle);
@@ -1748,7 +2168,18 @@ function drawWatchDetails(main, info) {
       s.preview ? h('img', { src: s.preview, loading: 'lazy', alt: '' }) : h('img', { src: info.thumbnail, alt: '' }),
       h('div', { class: 't', text: s.title }), h('div', { class: 's', text: fmtDuration(s.start) })))) : null;
   main.append(...[h('h1', { class: 'w-title', text: info.title }), bar, desc, chapters].filter(Boolean));
-  if (S.showComments) main.append(commentsSection(info));
+  if (S.showComments && !info.service) main.append(commentsSection(info));
+}
+
+function fmtBitrate(bps) {
+  return bps >= 1e6 ? (bps / 1e6).toFixed(bps < 1e7 ? 1 : 0) + ' Mbit/s' : Math.round(bps / 1000) + ' kbit/s';
+}
+
+// A quality picked from the menu: plays on from the same moment, and is kept for the next ones.
+function chooseQuality(info, src) {
+  if (!P.info || P.info !== info) return;
+  if (info.service === 'home') P.homeQuality = src.kind !== 'transcode' ? 'original' : String(src.height);
+  startPlayback(info, { startAt: P.video.currentTime || 0, sourceId: src.id, audioOnly: false });
 }
 
 function commentsSection(info) {
@@ -1983,6 +2414,7 @@ async function viewSettings(ctx) {
         [['subscriptions', 'subscriptions'], ['playlists', 'playlists'], ['remote_playlists', 'saved playlists'], ['stream_history', 'history entries'], ['feed_group', 'feed groups'], ['search_history', 'searches']]
           .map(([k, l]) => h('div', { class: 'stat' }, h('b', { text: full.format(st[k] || 0) }), h('span', { text: l }))))),
     phoneSyncSection(row),
+    homeMediaSection(row),
     h('section', {},
       h('h2', { text: 'Appearance' }),
       row('Theme', null, select('theme', [['black', 'Black'], ['dark', 'Dark'], ['light', 'Light']]))),
@@ -2167,14 +2599,34 @@ async function downloadDialog(item) {
   const body = h('div', {}, h('div', { class: 'spinner', style: { margin: '20px auto' } }));
   let kind = 'video';
   let o = null;
+  let startFiles = null;
   const m = modal({ title: 'Download', wide: true, body, buttons: [
     { label: 'Cancel', cls: 'ghost' },
-    { label: 'Download', cls: 'primary', onclick: (close) => start(close) },
+    { label: 'Download', cls: 'primary', onclick: (close) => (startFiles ? startFiles(close) : start(close)) },
   ] });
   try {
     o = await api('download/options', { url: item.url });
   } catch (e) {
     body.replaceChildren(h('div', { text: e.message }));
+    return;
+  }
+  if (o.files) {
+    // Home Media (the original file) and the Internet Archive (its files): as they are
+    if (!o.files.length) { body.replaceChildren(h('div', { text: 'There is no file to download here.' })); return; }
+    const fileSel = h('select', {}, o.files.map((f) => h('option', { value: f.id }, f.label + (f.size > 0 ? ' · ' + fmtBytes(f.size) : ''))));
+    const fileName = h('input', { type: 'text', value: o.title });
+    const fieldF = (label, control) => h('label', { class: 'dl-field' }, h('span', { text: label }), control);
+    body.replaceChildren(fieldF('File', fileSel), fieldF('File name', fileName),
+      h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' }, text: 'Saved to ' + o.folder }));
+    startFiles = async (close) => {
+      try {
+        await post('downloads/add', { url: o.url, name: fileName.value.trim(), kind: 'file', choice: fileSel.value,
+          label: fileSel.options[fileSel.selectedIndex].textContent.split(' · ')[0] });
+        close();
+        toast(`Downloading “${o.title}”`, 5000, { label: 'Show', run: () => go('#/downloads') });
+        watchDownloads();
+      } catch (e) { toast(e.message); }
+    };
     return;
   }
   if (o.live || (!o.videos.length && !o.audios.length && !o.captions.length)) {
@@ -2407,6 +2859,14 @@ async function submitSearch(text) {
   hideSuggest();
   $('#search-input').blur();
   if (!q) return;
+  if (/^magnet:\?/i.test(q) || /^https?:\/\/\S+\.torrent([?#]\S*)?$/i.test(q)) { saveToHomeDialog(q, null, false); return; }
+  if (/^https?:\/\//i.test(q) && serviceOf(q) !== 'youtube') {
+    try {
+      const r = await api('resolve', { url: q });
+      if (r.kind === 'stream') return go(watchHref(r.url));
+      if (r.kind === 'playlist') return go(playlistHref(r.url));
+    } catch (e) { toast(e.message); return; }
+  }
   const yt = parseYouTube(q);
   if (yt && /youtu/i.test(q)) {
     if (yt.kind === 'stream') return go(watchHref(yt.url, yt.t));
@@ -2414,7 +2874,7 @@ async function submitSearch(text) {
     if (yt.kind === 'playlist') return go(playlistHref(yt.url));
     if (yt.kind === 'search') return go(searchHref(yt.q));
   }
-  go(searchHref(q));
+  go(searchHref(q, null, searchServiceHere()));
 }
 
 // ==================================================================== keyboard

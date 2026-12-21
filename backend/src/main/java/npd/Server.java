@@ -34,6 +34,8 @@ import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
+import org.schabi.newpipe.extractor.services.archive.MacArchive;
+import org.schabi.newpipe.extractor.services.home.MacHome;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
@@ -60,7 +62,9 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
@@ -69,6 +73,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Executors;
 
@@ -89,6 +94,8 @@ final class Server {
     private final BackupIO backups;
     private final PhoneSync phoneSync;
     private final Upstream upstream;
+    private final HomeMedia home;
+    private final HomeSaves saves;
     private final Path dataDir;
     private final Path devWebDir;
     private final String token = HexFormat.of().formatHex(new SecureRandom().generateSeed(16));
@@ -102,7 +109,7 @@ final class Server {
     private final Map<String, Cached<ChannelInfo>> channels = lru(32);
     private final Map<String, Object> pages = lru(2000);
 
-    private record SearchPage(SearchQueryHandler query, Page page) {
+    private record SearchPage(StreamingService service, SearchQueryHandler query, Page page) {
     }
 
     private record TabPage(ListLinkHandler tab, Page page) {
@@ -129,7 +136,19 @@ final class Server {
         this.devWebDir = devWebDir;
         this.feed = new FeedUpdater(db);
         this.backups = new BackupIO(db, dataDir);
-        this.downloads = new Downloads(dataDir, settings, downloader, this::info);
+        this.home = new HomeMedia(dataDir, downloader);
+        this.saves = new HomeSaves(dataDir, home);
+        this.downloads = new Downloads(dataDir, settings, downloader, this::info, new Downloads.FileSource() {
+            @Override
+            public JsonArray choices(final String url) throws Exception {
+                return fileChoices(url);
+            }
+
+            @Override
+            public JsonObject resolve(final String url, final String id) throws Exception {
+                return fileResolve(url, id);
+            }
+        });
         this.phoneSync = new PhoneSync(db, settings, dataDir, backups, feed::startNew);
         this.upstream = new Upstream(dataDir);
     }
@@ -296,7 +315,8 @@ final class Server {
             code = 502;
             msg = "Network problem: " + msg;
         }
-        if ((r.path.equals("/proxy") || r.path.equals("/media")) && Net.clientGone(e)) {
+        if ((r.path.equals("/proxy") || r.path.equals("/media") || r.path.startsWith("/hm/")
+                || r.path.startsWith("/ia/")) && Net.clientGone(e)) {
             return; // the player stopped reading (seek or a new video): nothing went wrong
         }
         if (code >= 500) {
@@ -367,6 +387,20 @@ final class Server {
         return Page.isValid(p);
     }
 
+    /**
+     * NewPipe's lists keep what went wrong beside the items instead of throwing: with nothing
+     * to show, say why (Home Media: "Sign in…", "Can't reach your home media server…").
+     */
+    private static void failIfEmpty(final List<?> items, final List<Throwable> errors) throws Exception {
+        if ((items == null || items.isEmpty()) && errors != null && !errors.isEmpty()) {
+            final Throwable e = errors.get(0);
+            if (e instanceof Exception ex) {
+                throw ex;
+            }
+            throw new RuntimeException(e);
+        }
+    }
+
     // ================================================================== routes
 
     private void route(final Req r) throws Exception {
@@ -374,6 +408,12 @@ final class Server {
         switch (p) {
             case "/", "/index.html" -> staticFile(r, "index.html");
             case "/api/ping" -> ok(r, obj("ok", true, "version", VERSION));
+            case "/api/log" -> {
+                // what went wrong in the window's player, for engine.log
+                final String m = r.json().getString("message", "");
+                System.err.println("window: " + (m.length() > 600 ? m.substring(0, 600) : m));
+                ok(r, obj("ok", true));
+            }
             case "/api/settings" -> settingsRoute(r);
             case "/api/suggest" -> suggest(r);
             case "/api/search" -> search(r);
@@ -381,6 +421,7 @@ final class Server {
             case "/api/stream" -> stream(r);
             case "/api/manifest.mpd" -> manifest(r);
             case "/api/hls.m3u8" -> hls(r);
+            case "/api/mp3.m3u8" -> archiveMp3(r);
             case "/api/subtitle.vtt" -> subtitle(r);
             case "/api/chapters.vtt" -> chaptersVtt(r);
             case "/proxy" -> proxy(r);
@@ -519,6 +560,50 @@ final class Server {
             case "/api/stats" -> ok(r, statsJson());
             case "/api/open" -> openExternal(r);
             case "/api/download/options" -> ok(r, downloads.options(r.need("url")));
+            case "/api/home" -> ok(r, home.status());
+            case "/api/home/address" -> ok(r, home.setAddress(r.json().getString("address", "")));
+            case "/api/home/code" -> ok(r, home.startCode());
+            case "/api/home/code/poll" -> ok(r, home.pollCode());
+            case "/api/home/code/cancel" -> {
+                home.cancelCode();
+                ok(r, home.status());
+            }
+            case "/api/home/signin" -> {
+                final JsonObject j = r.json();
+                ok(r, home.signIn(j.getString("user"), j.getString("password")));
+            }
+            case "/api/home/signout" -> {
+                streams.clear();
+                ok(r, home.signOut());
+            }
+            case "/api/home/playing" -> {
+                home.report(r.json());
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/save/choices" -> ok(r, HomeSaves.choices(r.need("url"), r.b("playlist"), r.b("sound")));
+            case "/api/home/movies" -> {
+                if ("POST".equals(r.ex.getRequestMethod())) {
+                    final JsonObject j = r.json();
+                    home.setMoviesView(j.getString("category"), j.getString("sort"));
+                }
+                ok(r, home.moviesView());
+            }
+            case "/api/home/save" -> {
+                final JsonObject j = r.json();
+                ok(r, saves.save(j.getString("url"), j.getString("kind"), j.getString("title"),
+                        j.getBoolean("playlist", false)));
+            }
+            case "/api/home/saves" -> ok(r, saves.rows(r.b("send")));
+            case "/api/home/saves/command" -> {
+                final JsonObject j = r.json();
+                saves.command(j.getString("action"), j.getString("target"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/saves/dontsend" -> ok(r, obj("ok", saves.dontSend(r.json().getString("id"))));
+            case "/api/home/saves/hide" -> {
+                saves.hide(r.json().getString("id"));
+                ok(r, obj("ok", true));
+            }
             case "/api/downloads" -> ok(r, downloads.list());
             case "/api/downloads/add" -> ok(r, downloads.add(r.json()));
             case "/api/downloads/pause" -> {
@@ -547,7 +632,11 @@ final class Server {
                 ok(r, obj("ok", true));
             }
             default -> {
-                if (p.startsWith("/api/")) {
+                if (p.startsWith("/hm/")) {
+                    homeProxy(r);
+                } else if (p.startsWith("/ia/")) {
+                    archiveProxy(r);
+                } else if (p.startsWith("/api/")) {
                     send(r.ex, 404, "text/plain", "no such call".getBytes(StandardCharsets.UTF_8));
                 } else {
                     staticFile(r, p.substring(1));
@@ -639,24 +728,37 @@ final class Server {
 
     private void search(final Req r) throws Exception {
         final String q = r.need("q").trim();
-        final String filter = r.p("filter") == null || r.p("filter").isEmpty() ? "all" : r.p("filter");
+        final StreamingService svc = Services.byName(r.p("service"));
+        final List<String> filters = Arrays.asList(svc.getSearchQHFactory().getAvailableContentFilter());
+        String filter = r.p("filter") == null || r.p("filter").isEmpty() ? "all" : r.p("filter");
+        if (svc != YT && !filters.contains(filter)) {
+            filter = filters.isEmpty() ? "" : filters.get(0);
+        }
+        if (svc == Services.HOME_MEDIA) {
+            home.address();
+        }
         if (settings.bool("searchHistory")) {
             db.onSearched(q);
         }
-        final SearchQueryHandler h = YT.getSearchQHFactory().fromQuery(q, List.of(filter), "");
-        final var info = org.schabi.newpipe.extractor.search.SearchInfo.getInfo(YT, h);
+        final SearchQueryHandler h = svc.getSearchQHFactory().fromQuery(q,
+                filter.isEmpty() ? List.of() : List.of(filter), "");
+        final var info = org.schabi.newpipe.extractor.search.SearchInfo.getInfo(svc, h);
+        failIfEmpty(info.getRelatedItems(), info.getErrors());
         ok(r, obj("items", Items.items(info.getRelatedItems()),
-                "next", hasPage(info.getNextPage()) ? pageToken(new SearchPage(h, info.getNextPage())) : null,
+                "next", hasPage(info.getNextPage()) ? pageToken(new SearchPage(svc, h, info.getNextPage())) : null,
                 "suggestion", info.getSearchSuggestion(),
-                "corrected", info.isCorrectedSearch()));
+                "corrected", info.isCorrectedSearch(),
+                "service", Services.name(svc), "filter", filter,
+                "filters", svc == YT ? null : new JsonArray(filters)));
     }
 
     private void searchMore(final Req r) throws Exception {
         final SearchPage sp = (SearchPage) page(r);
         final InfoItemsPage<InfoItem> pg = org.schabi.newpipe.extractor.search.SearchInfo
-                .getMoreItems(YT, sp.query(), sp.page());
+                .getMoreItems(sp.service(), sp.query(), sp.page());
         ok(r, obj("items", Items.items(pg.getItems()),
-                "next", hasPage(pg.getNextPage()) ? pageToken(new SearchPage(sp.query(), pg.getNextPage())) : null));
+                "next", hasPage(pg.getNextPage())
+                        ? pageToken(new SearchPage(sp.service(), sp.query(), pg.getNextPage())) : null));
     }
 
     /** Work out what a pasted YouTube link points to. */
@@ -664,6 +766,22 @@ final class Server {
         final String url = r.need("url").trim();
         final String kind;
         final String canonical;
+        if (HomeSaves.isTorrent(url)) {
+            ok(r, obj("kind", "torrent", "url", url, "t", 0));
+            return;
+        }
+        if (!Services.isYouTube(url)) {
+            // a Home Media or Internet Archive link
+            final StreamingService svc = Services.forUrl(url);
+            if (svc.getStreamLHFactory().acceptUrl(url)) {
+                ok(r, obj("kind", "stream", "url", svc.getStreamLHFactory().fromUrl(url).getUrl(), "t", 0));
+            } else if (svc.getPlaylistLHFactory().acceptUrl(url)) {
+                ok(r, obj("kind", "playlist", "url", svc.getPlaylistLHFactory().fromUrl(url).getUrl(), "t", 0));
+            } else {
+                ok(r, obj("kind", "none", "url", url, "t", 0));
+            }
+            return;
+        }
         if (YT.getStreamLHFactory().acceptUrl(url)) {
             kind = "stream";
             canonical = YT.getStreamLHFactory().fromUrl(url).getUrl();
@@ -714,7 +832,7 @@ final class Server {
     // ------------------------------------------------------------------ videos
 
     private String streamUrl(final String url) throws Exception {
-        return YT.getStreamLHFactory().fromUrl(url).getUrl();
+        return Services.forUrl(url).getStreamLHFactory().fromUrl(url).getUrl();
     }
 
     private StreamInfo info(final String url, final boolean fresh) throws Exception {
@@ -723,6 +841,21 @@ final class Server {
     }
 
     private StreamInfo info(final String url, final boolean fresh, final boolean checkSession) throws Exception {
+        final StreamingService svc = Services.forUrl(url);
+        if (svc != YT) {
+            // Home Media and the Internet Archive: no sessions to check
+            final String key = streamUrl(url);
+            final Cached<StreamInfo> c = streams.get(key);
+            if (!fresh && c != null && System.currentTimeMillis() - c.at() < 20 * 60_000) {
+                return c.value();
+            }
+            if (svc == Services.HOME_MEDIA) {
+                home.address();
+            }
+            final StreamInfo i = StreamInfo.getInfo(svc, key);
+            streams.put(key, new Cached<>(i, System.currentTimeMillis()));
+            return i;
+        }
         final String key = streamUrl(url);
         final Cached<StreamInfo> c = streams.get(key);
         if (!fresh && c != null && System.currentTimeMillis() - c.at() < INFO_TTL_MS) {
@@ -796,6 +929,10 @@ final class Server {
     }
 
     private void stream(final Req r) throws Exception {
+        if (!Services.isYouTube(r.need("url"))) {
+            otherStream(r);
+            return;
+        }
         final StreamInfo i = info(r.need("url"), r.b("fresh"));
         final String enc = URLEncoder.encode(i.getUrl(), StandardCharsets.UTF_8);
         final long stamp = streams.get(i.getUrl()) == null ? 0 : streams.get(i.getUrl()).at();
@@ -884,6 +1021,266 @@ final class Server {
         o.put("subscribed", db.isSubscribed(i.getUploaderUrl()));
         o.put("item", Items.stream(toItem(i)));
         ok(r, o);
+    }
+
+    /**
+     * A Home Media or Internet Archive video or song: the same page as a YouTube one, with what
+     * the Mac's player can play of it ("sources", best first; "audio" for sound only).
+     */
+    private void otherStream(final Req r) throws Exception {
+        final StreamingService svc = Services.forUrl(r.need("url"));
+        final StreamInfo i = info(r.need("url"), r.b("fresh"));
+        final String enc = URLEncoder.encode(i.getUrl(), StandardCharsets.UTF_8);
+        final JsonObject o = new JsonObject();
+        o.put("service", Services.name(svc));
+        o.put("url", i.getUrl());
+        o.put("id", i.getId());
+        o.put("title", i.getName());
+        o.put("description", Items.description(i.getDescription()));
+        o.put("descriptionType", Items.descriptionType(i.getDescription()));
+        o.put("duration", i.getDuration());
+        o.put("viewCount", i.getViewCount());
+        o.put("likeCount", i.getLikeCount());
+        o.put("dislikeCount", i.getDislikeCount());
+        o.put("uploadDate", Items.millis(i.getUploadDate()));
+        o.put("textualUploadDate", i.getTextualUploadDate());
+        o.put("uploader", i.getUploaderName());
+        o.put("uploaderUrl", i.getUploaderUrl() == null || i.getUploaderUrl().isEmpty() ? null : i.getUploaderUrl());
+        o.put("uploaderAvatar", Items.image(i.getUploaderAvatars(), 88));
+        o.put("uploaderSubscriberCount", -1);
+        o.put("uploaderVerified", false);
+        o.put("thumbnail", Items.image(i.getThumbnails(), 720));
+        o.put("streamType", i.getStreamType().name());
+        o.put("category", i.getCategory());
+        o.put("license", i.getLicence());
+        o.put("tags", new JsonArray(i.getTags()));
+        o.put("ageLimit", i.getAgeLimit());
+        o.put("startPosition", i.getStartPosition());
+        o.put("related", Items.items(i.getRelatedItems()));
+        final JsonArray segs = new JsonArray();
+        for (final StreamSegment seg : i.getStreamSegments()) {
+            segs.add(obj("title", seg.getTitle(), "start", seg.getStartTimeSeconds(), "preview", seg.getPreviewUrl()));
+        }
+        o.put("segments", segs);
+        final JsonArray subs = new JsonArray();
+        final List<SubtitlesStream> all = i.getSubtitles();
+        for (final int n : Captions.pick(all)) {
+            final SubtitlesStream sub = all.get(n);
+            subs.add(obj("index", n, "lang", sub.getLanguageTag(), "name", sub.getDisplayLanguageName(),
+                    "auto", sub.isAutoGenerated()));
+        }
+        o.put("subtitles", subs);
+        final JsonObject player = new JsonObject();
+        player.put("live", false);
+        final Set<String> caps = Set.of((r.p("caps") == null ? "" : r.p("caps")).split(","));
+        if (svc == Services.HOME_MEDIA) {
+            player.putAll(home.player(i.getId(), caps));
+        } else {
+            archiveSources(i, caps, player);
+        }
+        if (!i.getStreamSegments().isEmpty()) {
+            player.put("chapters", "api/chapters.vtt?url=" + enc);
+        }
+        o.put("player", player);
+        o.put("progressMs", settings.bool("resumePlayback") ? db.progressOf(i.getUrl()) : 0);
+        o.put("subscribed", false);
+        o.put("item", Items.stream(toItem(i)));
+        ok(r, o);
+    }
+
+    /**
+     * An Internet Archive film or chapter: archive.org's own files, through this engine ("ia/…"):
+     * the Mac's web view doesn't play them straight from archive.org's download servers.
+     */
+    private static String viaEngine(final String archiveUrl) {
+        final String site = "https://archive.org/download/";
+        return archiveUrl != null && archiveUrl.startsWith(site) ? "ia/download/" + archiveUrl.substring(site.length())
+                : archiveUrl;
+    }
+
+    /** An archive.org MP3 as the HLS playlist above (the window's player reads it piece by piece). */
+    private static JsonObject archiveMp3Source(final String archiveUrl, final long seconds) {
+        final String site = "https://archive.org/";
+        return obj("url", "api/mp3.m3u8?p=" + URLEncoder.encode(archiveUrl.substring(site.length()), StandardCharsets.UTF_8)
+                + "&d=" + Math.max(seconds, 1), "mime", "application/x-mpegurl", "mse", true, "kind", "original");
+    }
+
+    private static void archiveSources(final StreamInfo i, final Set<String> caps, final JsonObject player) {
+        final JsonArray list = new JsonArray();
+        final List<VideoStream> videos = new ArrayList<>(i.getVideoStreams());
+        videos.sort(Comparator.comparingInt((VideoStream v) -> -height(v.getResolution())));
+        for (final VideoStream v : videos) {
+            final String mime = v.getFormat() == MediaFormat.MPEG_4 ? "video/mp4"
+                    : v.getFormat() == MediaFormat.WEBM && caps.contains("webm") ? "video/webm" : null;
+            if (mime != null && v.getContent() != null && v.isUrl()) {
+                list.add(obj("id", "v" + list.size(), "kind", "original", "label", v.getResolution(),
+                        "url", viaEngine(v.getContent()), "mime", mime, "height", height(v.getResolution()), "bps", 0));
+            }
+        }
+        JsonObject audio = null;
+        for (final AudioStream a : i.getAudioStreams()) {
+            final String mime = a.getFormat() == MediaFormat.MP3 ? "audio/mpeg"
+                    : a.getFormat() == MediaFormat.M4A ? "audio/mp4"
+                    : a.getFormat() == MediaFormat.FLAC ? "audio/flac"
+                    : (a.getFormat() == MediaFormat.OGG || a.getFormat() == MediaFormat.OPUS) && caps.contains("opus")
+                    ? "audio/ogg" : null;
+            if (mime != null && a.getContent() != null && a.isUrl() && audio == null) {
+                audio = "audio/mpeg".equals(mime) && a.getContent().startsWith("https://archive.org/download/")
+                        ? archiveMp3Source(a.getContent(), i.getDuration())
+                        : obj("url", viaEngine(a.getContent()), "mime", mime, "kind", "original");
+            }
+        }
+        if (list.isEmpty() && audio != null) {
+            final JsonObject s = new JsonObject(audio);
+            s.put("id", "audio");
+            s.put("label", "Sound");
+            s.put("bps", 0);
+            list.add(s);
+        }
+        player.put("sources", list);
+        if (audio != null) {
+            player.put("audio", audio);
+        }
+        player.put("default", list.isEmpty() ? null : ((JsonObject) list.get(0)).getString("id"));
+    }
+
+    private static int height(final String resolution) {
+        try {
+            return Integer.parseInt(resolution == null ? "0" : resolution.replaceAll("p.*", ""));
+        } catch (final NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Home Media's pictures, video and sound for the player, through this engine: it adds the
+     * sign-in and sends each request to wherever the server is now. HLS playlists name their
+     * pieces relative to themselves, so those come through here too.
+     */
+    private void homeProxy(final Req r) throws Exception {
+        final String path = r.path.substring(3);   // after /hm
+        if (!(path.startsWith("/Videos/") || path.startsWith("/Audio/") || path.startsWith("/Items/"))
+                || path.contains("..") || !("GET".equals(r.ex.getRequestMethod())
+                || "HEAD".equals(r.ex.getRequestMethod()))) {
+            send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        final String raw = r.ex.getRequestURI().getRawQuery();
+        final String base = home.address();
+        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path + (raw == null ? "" : "?" + raw)))
+                .timeout(Duration.ofSeconds(60))
+                .header("Authorization", home.authorization(home.token()));
+        final String range = r.ex.getRequestHeaders().getFirst("Range");
+        if (range != null) {
+            b.header("Range", range);
+        }
+        b.method("HEAD".equals(r.ex.getRequestMethod()) ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
+        final HttpResponse<InputStream> up;
+        try {
+            up = downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+        } catch (final IOException e) {
+            MacHome.forgetAddress();   // the network changed: look for the server again next time
+            throw e;
+        }
+        relay(up, r);
+    }
+
+    /**
+     * An Internet Archive MP3 as an HLS playlist of 2 MB pieces of the file. WebKit's own player
+     * doesn't play archive.org's MP3s (it loads one, then takes it for a fraction of a second
+     * long and stops), but WebKit's Media Source plays MP3, so the window's player library reads
+     * the file through it, a piece at a time, as it reads YouTube's sound.
+     */
+    private void archiveMp3(final Req r) throws Exception {
+        final String path = r.need("p");
+        if (!path.startsWith("download/") || path.contains("..")) {
+            throw new IllegalArgumentException("not an archive.org file");
+        }
+        final double seconds = Math.max(1, Double.parseDouble(r.need("d")));
+        final HttpResponse<Void> head = downloader.client().send(HttpRequest.newBuilder(
+                        URI.create("https://archive.org/" + path)).timeout(Duration.ofSeconds(20))
+                .header("User-Agent", HttpDownloader.USER_AGENT)
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
+        final long size = head.headers().firstValueAsLong("content-length").orElse(-1);
+        if (head.statusCode() >= 400 || size <= 0) {
+            throw new IOException("archive.org didn't say how big the file is (HTTP " + head.statusCode() + ")");
+        }
+        final long piece = 2L << 20;
+        final StringBuilder m = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:")
+                .append((long) Math.ceil(seconds * Math.min(piece, size) / size) + 1)
+                .append("\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n");
+        for (long from = 0; from < size; from += piece) {
+            final long len = Math.min(piece, size - from);
+            m.append(String.format(Locale.ROOT, "#EXTINF:%.3f,%n", seconds * len / size))
+                    .append("#EXT-X-BYTERANGE:").append(len).append('@').append(from).append('\n')
+                    .append('/').append(token).append("/ia/").append(path).append('\n');
+        }
+        m.append("#EXT-X-ENDLIST\n");
+        send(r.ex, 200, "application/vnd.apple.mpegurl", m.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** archive.org's files for the player, passed through (only archive.org's /download/ paths). */
+    private void archiveProxy(final Req r) throws Exception {
+        final String path = r.path.substring(3);   // after /ia
+        if (!path.startsWith("/download/") || path.contains("..") || !("GET".equals(r.ex.getRequestMethod())
+                || "HEAD".equals(r.ex.getRequestMethod()))) {
+            send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        final String raw = r.ex.getRequestURI().getRawQuery();
+        final String rawPath = r.ex.getRequestURI().getRawPath();
+        final String after = rawPath.substring(rawPath.indexOf("/ia/download/") + 3);
+        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("https://archive.org" + after
+                        + (raw == null ? "" : "?" + raw)))
+                .timeout(Duration.ofSeconds(60)).header("User-Agent", HttpDownloader.USER_AGENT);
+        final String range = r.ex.getRequestHeaders().getFirst("Range");
+        if (range != null) {
+            b.header("Range", range);
+        }
+        b.method("HEAD".equals(r.ex.getRequestMethod()) ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
+        relay(downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream()), r);
+    }
+
+    /** What can be downloaded of a Home Media or Internet Archive item: [{id, label, size, ext}]. */
+    private JsonArray fileChoices(final String url) throws Exception {
+        final JsonArray a = new JsonArray();
+        if (Services.idOf(url) == Services.HOME) {
+            final JsonObject f = home.originalFile(HomeMedia.itemId(url));
+            a.add(obj("id", "original", "label", "The original file (" + f.getString("ext").toUpperCase(Locale.ROOT) + ")",
+                    "size", f.getLong("size", -1), "ext", f.getString("ext")));
+            return a;
+        }
+        final StreamInfo i = info(url, false);
+        final List<VideoStream> videos = i.getVideoStreams();
+        for (int n = 0; n < videos.size(); n++) {
+            final VideoStream v = videos.get(n);
+            if (v.getFormat() != null && v.isUrl() && v.getContent() != null) {
+                a.add(obj("id", "v" + n, "label", v.getResolution() + " · " + v.getFormat().getName(), "size", -1,
+                        "ext", v.getFormat().getSuffix()));
+            }
+        }
+        final List<AudioStream> audios = i.getAudioStreams();
+        for (int n = 0; n < audios.size(); n++) {
+            final AudioStream au = audios.get(n);
+            if (au.getFormat() != null && au.isUrl() && au.getContent() != null) {
+                a.add(obj("id", "a" + n, "label", "Sound · " + au.getFormat().getName()
+                        + (au.getAverageBitrate() > 0 ? " · " + au.getAverageBitrate() + " kbps" : ""),
+                        "size", -1, "ext", au.getFormat().getSuffix()));
+            }
+        }
+        return a;
+    }
+
+    /** Where to download one of those from now: {url, ext, size}. */
+    private JsonObject fileResolve(final String url, final String id) throws Exception {
+        if (Services.idOf(url) == Services.HOME) {
+            return home.originalFile(HomeMedia.itemId(url));
+        }
+        final StreamInfo i = info(url, false);
+        final int n = Integer.parseInt(id.substring(1));
+        final org.schabi.newpipe.extractor.stream.Stream s = id.startsWith("v")
+                ? i.getVideoStreams().get(n) : i.getAudioStreams().get(n);
+        return obj("url", s.getContent(), "ext", s.getFormat() == null ? "bin" : s.getFormat().getSuffix(), "size", -1);
     }
 
     private static StreamInfoItem toItem(final StreamInfo i) {
@@ -1028,6 +1425,11 @@ final class Server {
         for (final String name : new String[]{"content-type", "content-range", "accept-ranges", "last-modified"}) {
             up.headers().firstValue(name).ifPresent(v -> h.set(name, v));
         }
+        // archive.org answers a range without saying it takes ranges; Apple's player then won't
+        // stream the file (an MP3 sits loading)
+        if (!h.containsKey("Accept-Ranges") && (up.statusCode() == 206 || up.headers().firstValue("content-range").isPresent())) {
+            h.set("Accept-Ranges", "bytes");
+        }
         h.set("Cache-Control", "no-store");
         final long len = up.headers().firstValueAsLong("content-length").orElse(-1);
         try (InputStream in = up.body()) {
@@ -1071,6 +1473,10 @@ final class Server {
     }
 
     private void comments(final Req r) throws Exception {
+        if (!Services.isYouTube(r.need("url"))) {
+            ok(r, obj("items", new JsonArray(), "disabled", true, "count", -1, "next", null));
+            return;
+        }
         final String url = streamUrl(r.need("url"));
         final CommentsInfo ci = CommentsInfo.getInfo(YT, url);
         ok(r, obj("items", comments(ci.getRelatedItems()), "disabled", ci.isCommentsDisabled(),
@@ -1136,11 +1542,19 @@ final class Server {
             pg = x;
             nextCtx = hasPage(x.getNextPage()) ? new TabPage(tp.tab(), x.getNextPage()) : null;
         } else if (ctx instanceof UrlPage up && up.kind().equals("playlist")) {
-            final InfoItemsPage<StreamInfoItem> x = PlaylistInfo.getMoreItems(YT, up.url(), up.page());
+            final StreamingService svc = Services.forUrl(up.url());
+            if (svc == Services.HOME_MEDIA) {
+                home.address();
+            }
+            final InfoItemsPage<StreamInfoItem> x = PlaylistInfo.getMoreItems(svc, up.url(), up.page());
             pg = x;
             nextCtx = hasPage(x.getNextPage()) ? new UrlPage("playlist", up.url(), x.getNextPage()) : null;
         } else if (ctx instanceof UrlPage up && up.kind().equals("kiosk")) {
-            final InfoItemsPage<StreamInfoItem> x = KioskInfo.getMoreItems(YT, up.url(), up.page());
+            final StreamingService svc = Services.forUrl(up.url());
+            if (svc == Services.HOME_MEDIA) {
+                home.address();
+            }
+            final InfoItemsPage<StreamInfoItem> x = KioskInfo.getMoreItems(svc, up.url(), up.page());
             pg = x;
             nextCtx = hasPage(x.getNextPage()) ? new UrlPage("kiosk", up.url(), x.getNextPage()) : null;
         } else {
@@ -1150,8 +1564,14 @@ final class Server {
     }
 
     private void playlist(final Req r) throws Exception {
-        final PlaylistInfo i = PlaylistInfo.getInfo(YT, r.need("url"));
+        final StreamingService svc = Services.forUrl(r.need("url"));
+        if (svc == Services.HOME_MEDIA) {
+            home.address();
+        }
+        final PlaylistInfo i = PlaylistInfo.getInfo(svc, r.need("url"));
+        failIfEmpty(i.getRelatedItems(), i.getErrors());
         ok(r, obj("url", i.getUrl(), "name", i.getName(), "uploader", i.getUploaderName(),
+                "service", Services.name(svc),
                 "uploaderUrl", i.getUploaderUrl(), "uploaderAvatar", Items.image(i.getUploaderAvatars(), 88),
                 "thumbnail", Items.image(i.getThumbnails(), 360), "streamCount", i.getStreamCount(),
                 "description", Items.description(i.getDescription()),
@@ -1161,6 +1581,15 @@ final class Server {
 
     private void kiosks(final Req r) throws Exception {
         final JsonArray a = new JsonArray();
+        final StreamingService svc = Services.byName(r.p("service"));
+        if (svc != YT) {
+            final List<String> ids = svc == Services.HOME_MEDIA ? home.kiosks() : MacArchive.categories();
+            for (final String id : ids) {
+                a.add(obj("id", id, "default", id.equals(ids.get(0))));
+            }
+            ok(r, a);
+            return;
+        }
         final var list = YT.getKioskList();
         for (final String id : list.getAvailableKiosks()) {
             a.add(obj("id", id, "default", id.equals(list.getDefaultKioskId())));
@@ -1169,11 +1598,18 @@ final class Server {
     }
 
     private void kiosk(final Req r) throws Exception {
-        final var list = YT.getKioskList();
+        final StreamingService svc = Services.byName(r.p("service"));
+        if (svc == Services.HOME_MEDIA) {
+            home.address();
+            home.kiosks();
+        }
+        final var list = svc.getKioskList();
         final String id = r.p("id") == null || r.p("id").isEmpty() ? list.getDefaultKioskId() : r.p("id");
         final String url = list.getListLinkHandlerFactoryByType(id).fromId(id).getUrl();
-        final KioskInfo i = KioskInfo.getInfo(YT, url);
+        final KioskInfo i = KioskInfo.getInfo(svc, url);
+        failIfEmpty(i.getRelatedItems(), i.getErrors());
         ok(r, obj("id", id, "name", i.getName(), "items", Items.items(i.getRelatedItems()),
+                "service", Services.name(svc),
                 "next", hasPage(i.getNextPage()) ? pageToken(new UrlPage("kiosk", url, i.getNextPage())) : null));
     }
 
@@ -1390,6 +1826,8 @@ final class Server {
     }
 
     void stop() {
+        saves.shutdown();
+        home.shutdown();
         upstream.stop();
         phoneSync.shutdown();
         downloads.shutdown();

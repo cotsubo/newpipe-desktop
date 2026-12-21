@@ -30,6 +30,15 @@ U=$(curl -fsS "$B$M" | grep -o '<BaseURL>[^<]*' | head -1 | sed 's/<BaseURL>//; 
 ORIGIN=$(echo "$B" | cut -d/ -f1-3)
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-1000' "$ORIGIN$U")
 if [ "$code" = 206 ]; then echo "ok    video bytes"; else echo "FAIL  video bytes (HTTP $code)"; fail=1; fi
+# the Internet Archive (as in NewPipe Sync), and Home Media answering while not signed in
+IA=https%3A%2F%2Farchive.org%2Fdetails%2FTheGoat
+check "archive films"  "api/kiosk?service=archive&id=Feature%20films" "len(d['items']) > 5"
+check "archive film"   "api/stream?url=$IA"                   "d['title'] and d['player']['sources']"
+check "archive search" "api/search?service=archive&q=chaplin" "len(d['items']) > 3 and d['filters']"
+check "home media"     "api/home"                             "d['signedIn'] in (True, False) and d['kiosks']"
+F=$(curl -fsS "${B}api/stream?url=$IA" | python3 -c "import json,sys; print(json.load(sys.stdin)['player']['sources'][0]['url'])")
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-1000' "$B$F")
+if [ "$code" = 206 ]; then echo "ok    archive film bytes"; else echo "FAIL  archive film bytes (HTTP $code)"; fail=1; fi
 # YouTube lets some sessions play only the first minute of a video (NewPipe issue 13824): every
 # fresh lookup of a long video must still be served two minutes in.
 LONG=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DPg3o2jN8bnw

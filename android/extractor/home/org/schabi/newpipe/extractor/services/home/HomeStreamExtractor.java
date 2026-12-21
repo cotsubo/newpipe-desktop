@@ -59,6 +59,11 @@ public class HomeStreamExtractor extends StreamExtractor {
     private static final Set<String> PHONE_VIDEO = Set.of("h264", "hevc", "av1", "vp9", "vp8");
     private static final Set<String> PHONE_AUDIO = Set.of(
             "aac", "mp3", "opus", "flac", "vorbis", "alac", "mp2");
+    /**
+     * Matroska (.mkv): NewPipe Sync adds it to NewPipe Extractor's formats (apply.py); null in
+     * NewPipe Desktop's engine, whose extractor has none (its player can't open .mkv files).
+     */
+    static final MediaFormat MATROSKA = formatWithSuffix("mkv");
 
     private JsonObject item;
     @Nullable
@@ -493,9 +498,20 @@ public class HomeStreamExtractor extends StreamExtractor {
                     return MediaFormat.WEBM;
                 case "mkv":
                 case "matroska":
-                    return MediaFormat.MATROSKA;
+                    return MATROSKA;
                 default:
                     break;
+            }
+        }
+        return null;
+    }
+
+    /** The extractor's format for files ending in {@code suffix}, or null when it has none. */
+    @Nullable
+    static MediaFormat formatWithSuffix(final String suffix) {
+        for (final MediaFormat f : MediaFormat.values()) {
+            if (suffix.equals(f.getSuffix())) {
+                return f;
             }
         }
         return null;

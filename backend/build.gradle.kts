@@ -3,10 +3,22 @@ plugins {
     application
 }
 
-// Phone sync code shared with NewPipe Sync on Android (see android/README.md).
+// NewPipe Sync's Save to Home Media progress rows (plain Java, no Android), shared as it is.
+val phoneCode = tasks.register<Sync>("phoneCode") {
+    from(rootProject.file("android/app/src/main/java")) {
+        include("org/schabi/newpipe/homemedia/SaveProgress.java")
+    }
+    into(layout.buildDirectory.dir("generated/phone"))
+}
+
+// Code shared with NewPipe Sync on Android (see android/README.md): phone sync, and the Home
+// Media and Internet Archive services (NewPipe Extractor services, the same on both).
 sourceSets {
     main {
         java.srcDir(rootProject.file("sync/java"))
+        java.srcDir(rootProject.file("android/extractor/home"))
+        java.srcDir(rootProject.file("android/extractor/archive"))
+        java.srcDir(phoneCode)
     }
 }
 
@@ -20,11 +32,16 @@ dependencies {
     implementation("org.xerial:sqlite-jdbc:3.55.0.0")
     // the JSON library NewPipe Extractor itself uses, at the same version
     implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
+    // @Nonnull / @Nullable, as NewPipe Extractor's own code (and the shared Home Media and
+    // Internet Archive services) use them
+    compileOnly("com.google.code.findbugs:jsr305:3.0.2")
 }
 
 // The window's pages, served by the backend from inside the jar.
 tasks.processResources {
     from(rootProject.file("web")) { into("web") }
+    // the home media server's addresses and id, as NewPipe Sync has them
+    from(rootProject.file("android/upstream.properties")) { into("npd") }
 }
 
 application {

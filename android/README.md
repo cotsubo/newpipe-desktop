@@ -276,8 +276,14 @@ is the settings screen (`HomeMediaSettingsFragment`), sign-in storage (`HomeMedi
 format, kiosks kept in order), the service icon and colour, category icons, `PlaybackResolver`,
 `VideoPlaybackResolver` (quality) and `LoadController` (the gate).
 
-NewPipe Desktop doesn't show Home Media yet: a Home Media item saved in a synced playlist shows
-there but won't play.
+NewPipe Desktop (1.2.0 on) shows Home Media and the Internet Archive too, with this very code:
+its engine compiles `extractor/home`, `extractor/archive` and `homemedia/SaveProgress.java` as
+they are (backend/build.gradle.kts), with service ids 5 and 6 as here, so a Home Media or
+Internet Archive video in a synced playlist plays on both. A change to these services reaches the
+Mac with its next release; keep them plain Java that builds against NewPipe Extractor as
+published (the `.mkv` format apply.py adds is looked up by its suffix, and is missing on the
+Mac, whose player doesn't open .mkv files). The Mac's own part (sign-in, finding the server,
+what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 
 ## Files
 

@@ -7,6 +7,9 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
   a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
+- **Music** (☰ → Music): a music player in the style of Spotify, with mixes made for you
+  for right now and for the season, your songs sorted into genres, and Now Playing (below).
+- Long-press menus that fit what you hold (no "Show channel details" on a movie; below).
 
 It installs beside the official NewPipe (app id `org.schabi.newpipe.sync`, name "NewPipe Sync").
 
@@ -298,6 +301,9 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, Smart Play, saving (and its bars) and the move/add menus |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
+| `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |
+| `music-test/run.sh` | checks the music player's sorting and mixes on a computer (CI runs it too) |
+| `app/src/main/…/menus/` | long-press menus that fit what is held |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
 | `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |
@@ -319,7 +325,10 @@ manifest; adds Smart shuffle (below) to `playlist_control.xml` (a second row of 
 `PlayButtonHelper`, `PlayQueue` (`shuffle()`, `append()`, `startShuffled()`), `Player` and
 `video_audio_settings.xml`, and has `PlaylistFragment` and `ChannelTabFragment` hand the player
 the page after the ones on screen (NewPipe hands it the first page's next page, so Play all after
-scrolling played those pages twice). It also clones the NewPipe
+scrolling played those pages twice); adds Music to the menu and its three screens to the
+manifest, has `Player.updateMetadataWith` tell the music player what started (`PlayLog`),
+and fits the long-press menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
+mini player's long-press in `VideoDetailFragment`). It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`; or `extractor_tag` in
 `upstream.properties`, a newer one NewPipe hasn't shipped yet) next to the checkout, applies
 `extractor/*.patch` to it, adds Home Media and the Internet Archive to its list of services
@@ -414,6 +423,100 @@ ends), with "getting the whole playlist…" while it does. History is read on Ro
 the player's button waits for it on the main thread it gives up after 0.8 s (and shuffles
 without it). `shuffle-test/run.sh` checks the order, including against every possible order of
 small lists that no artist comes twice in a row more often than it must.
+
+## Music
+
+☰ → **Music** (from 0.29.3-sync.20, `app/src/main/…/music/`) is a music player for your songs:
+the music in your playlists and history on this phone, and Home Media's music libraries when
+signed in, sorted into genres the way Movies sorts films.
+
+- **The page**: a greeting and *Play your evening mix* (sound only; *With video* beside it), then
+  *Made for you* (your mix for now, each holiday's mix in its season, a mix for each genre you
+  play most, *Rediscover*: songs you played often and not for six weeks, *Recently added*),
+  *Played lately* (tap: that song, then its genre's mix), *Genres* (a tile per genre with its
+  songs; holidays in season first, out of season last and dimmed), *Your playlists* (the ones
+  that are mostly music) and *Your artists*. A bar at the bottom shows what plays (play/pause,
+  next; tap it for Now Playing). The toolbar: *Find a song*, *All songs*, *Read the library
+  again*, *How the mixes are made*.
+- **A list** (a mix, genre, artist, playlist, all songs or a search): *Play* plays it in its
+  order, *Shuffle* in genre runs (below); *Sort* (A–Z, Artist, Recently added, Most played, Not
+  played lately, or its own order; kept per kind of list). Tap a song to play the list from it;
+  ⋮ or long-press: Play from here, Play next, Add to queue, Song radio, Go to the artist, **Change
+  genre** (or *Not music*, or *Let NewPipe Sync decide*), Add to playlist, its page, Share.
+- **Now Playing**: the song's picture, name, artist and genre, the time bar, shuffle, previous,
+  play/pause, next, repeat, *Up next* (tap one to play it), the queue, *Play with video*. It
+  follows NewPipe's own player (polling it, so NewPipe's play-queue screen keeps its listener).
+
+**Genres** (`MusicGenres.java`): Christmas, Easter, Thanksgiving, Halloween, New Year's,
+Patriotic, Worship, Hymns, Gospel, Country, Folk & bluegrass, Oldies, Rock, Pop, Hip-hop, R&B &
+soul, Jazz & blues, Classical, Instrumental & piano, Soundtracks, Kids, Latin, Electronic, Other
+music. A song's genre comes from, strongest first: your choice; a holiday title (*O Holy Night*,
+*Jingle Bell Rock*: Christmas, whoever sings it; a Christmas song also keeps its other genre, so
+carols sit next to hymns and worship and Christmas classics next to oldies, pop and jazz); the
+genres in a Home Media file's tags; who sings it (a list of about 2,000 artists, matched against
+the channel and the title's sides: *Artist - Song*, *Song | Artist*, *Song by Artist*, *Artist
+"Song"*); hymn and gospel titles (a hymn sung by Johnny Cash or Alan Jackson is gospel); genre
+words in the title, album, channel or YouTube's tags (learned when a song plays); the names of
+your playlists ("country", "hymns", "oldies mix"). Songs with little to go on take after the
+artist's other songs and after a playlist that is mostly one genre. **What is music**: a Home
+Media song, SoundCloud/Bandcamp, an "- Topic" or VEVO channel, "(Official Video)", "Lyrics", a
+known artist, YouTube's category Music; against it: over 20 minutes, sermon, lecture, debate,
+podcast, episode, review…, and playlists that are mostly talks. The same song uploaded several
+times (Topic, official video, a lyrics channel) is one song; the version in your playlists, or
+played most, stands for all, with their plays added up.
+
+**Holidays** (`MusicSeasons.java`, US dates): Christmas from the day after Thanksgiving, growing
+to Christmas Eve and Day (a mix is then about 80% Christmas, about 60% a week before), half on
+the 26th, a little until New Year's Day; New Year's (Dec 30 – Jan 1); Thanksgiving (the four
+days to the fourth Thursday of November); Easter (Palm Sunday to Easter Monday); Halloween (Oct
+24–31); patriotic days (Memorial Day weekend, July 1–4, Veterans Day). Outside its season a
+holiday's songs stay out of every mix (they can still be played from their genre).
+
+**Mixes** (`MusicMix.java`): a mix plays runs of one genre (at most three runs of a genre, each
+in Smart shuffle's order: no artist twice in a row, not played lately first), each followed by a
+genre that sounds like it (worship → hymns → gospel → country → oldies…; a table of how alike
+genres are), never a jump such as classical → rock → Christmas; the order of the runs is
+improved as a whole until the jumps are fewest and smallest. *Your mix for now* keeps to one mood:
+the holidays in season, a genre you play at this hour (or what is playing these minutes), and up
+to three genres like it. Which genres and how many songs follow your **listening patterns**
+(`MusicPatterns.java`): what you played at this time of day, and on Sundays, Saturdays or
+weekdays, recent plays counting more (half after three weeks), skips (left in the first half,
+within two minutes) counting against a genre, and which genre you usually play after which; with
+little known it follows what your library holds (a big genre less than in proportion) and gives
+worship and hymns a little more on Sunday mornings. Songs played in the last hours or days are
+picked less, songs you play often more. Mixes stay the same through a day (*now* through an
+hour). Smart shuffle (above) uses the same runs for a list of songs of several genres
+(`MusicShuffle.java`); a list that is mostly one genre is shuffled as before.
+
+**What it keeps** (`PlayLog.java`, the app's own storage, nothing is sent): every stream that
+starts in the player and is at most 20 minutes long (time, title, channel, length; skips),
+`music/plays.jsonl`, the newest 4,000; what YouTube says about a song when it plays (tags,
+category), `music/learned.json`; your genre choices. Before the log has much, NewPipe's history
+(each song's last play) stands in for it. Home Media's songs come from
+`extractor/home/…/HomeMusic.java` (with the server's play counts).
+
+Tests: `android/music-test/run.sh` (also in CI) checks the sorting (artists, titles, holidays,
+what isn't music, playlists, your choices, one entry per song), the holiday dates, and that mixes
+have no song twice, no jump between unlike genres, no lone song of a genre, no Christmas out of
+season, the season's share, and follow Sunday-morning and weekday-night listening.
+
+## Long-press menus
+
+From 0.29.3-sync.20 every stream's long-press menu (lists, playlists, history, the feed, related
+videos; `InfoItemDialog.Builder.create()`) and the play queue's item menu show only what fits
+the item held (`app/src/main/…/menus/MenuFit.java`):
+
+- **Show channel details** only where there are channels: not on Home Media's movies, episodes,
+  lessons and songs or the Internet Archive's films (it opened an empty, broken channel page).
+  A Home Media song has **Go to album** instead, an episode **Go to show**
+  (`HomeMusic.parentOf`). Where a channel can't be found it says so instead of opening an empty
+  page. Holding the mini player opened the channel too; now only where there is one.
+- **Open in browser** on Home Media reads **Open in Jellyfin** (it opens the server's web page).
+- A live stream has no **Download** or **Save to Home Media** (neither works on something still
+  going).
+- A song (sound only) is **Mark as played**, not watched.
+- Home Media's own entries stay: Move to Movies, Shows or Saved videos (not for songs), Add to a
+  Home Media playlist or series, Remove from this playlist or series (inside one).
 
 ## Fixes to NewPipe Extractor
 

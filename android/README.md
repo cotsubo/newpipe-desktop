@@ -487,7 +487,8 @@ starts in the player and is at most 20 minutes long (time, title, channel, lengt
 `music/plays.jsonl`, the newest 4,000; what YouTube says about a song when it plays (tags,
 category), `music/learned.json`; your genre choices. Before the log has much, NewPipe's history
 (each song's last play) stands in for it. Home Media's songs come from
-`extractor/home/…/HomeMusic.java` (with the server's play counts).
+`extractor/home/…/HomeMusic.java` (with the server's play counts); while the server can't be
+reached they are left out (they couldn't play), and the page says why.
 
 Tests: `android/music-test/run.sh` (also in CI) checks the sorting (artists, titles, holidays,
 what isn't music, playlists, your choices, one entry per song), the holiday dates, and that mixes

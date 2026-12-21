@@ -229,6 +229,12 @@ public final class MusicLibrary {
         }
 
         final long t2 = System.currentTimeMillis();
+        // Home Media's songs from this phone's history and playlists can't play while the
+        // server can't be reached (or you aren't signed in): left out until it can
+        if (!home) {
+            all.removeIf(s -> s.serviceId == HOME_MEDIA);
+        }
+
         // 3. what was learned, your choices, the log's plays and skips
         final Map<String, PlayLog.Learned> learned = PlayLog.learned(app);
         final Map<String, String> choices = PlayLog.choices(app);

@@ -81,7 +81,7 @@ public final class MusicMix {
         final Map<String, Double> holidays = MusicSeasons.weights(t.toLocalDate());
         final Map<String, List<MusicSong>> byGroup = groups(library, holidays);
         final Map<String, Double> weights = focus(weights(byGroup, patterns, now, t, holidays),
-                patterns.currentGroup(now), random);
+                patterns.currentGroup(now), random, byGroup);
         int available = 0;
         for (final String g : weights.keySet()) {
             available += byGroup.get(g).size();
@@ -407,7 +407,8 @@ public final class MusicMix {
      * genre you have. The other genres have mixes of their own.
      */
     static Map<String, Double> focus(final Map<String, Double> weights, final String current,
-                                     final Random random) {
+                                     final Random random,
+                                     final Map<String, List<MusicSong>> byGroup) {
         final List<String> chosen = new ArrayList<>();
         final List<String> candidates = new ArrayList<>();
         for (final Map.Entry<String, Double> e : weights.entrySet()) {
@@ -446,10 +447,11 @@ public final class MusicMix {
             String best = null;
             double bestScore = 0;
             for (final String g : candidates) {
-                // like the first genre (the mood), or a little less like one chosen since
+                // like the first genre (the mood), or a little less like one chosen since; a
+                // holiday's songs never bring in a genre of their own
                 double near = MusicGenres.similarity(g, first);
                 for (final String c : chosen) {
-                    if (!c.equals(first)) {
+                    if (!c.equals(first) && !MusicGenres.isHoliday(c)) {
                         near = Math.max(near, .8 * MusicGenres.similarity(g, c));
                     }
                 }
@@ -465,6 +467,65 @@ public final class MusicMix {
             chosen.add(best);
             candidates.remove(best);
             genres++;
+        }
+        // a holiday's kinds that fit the mood (carols with worship, classics with pop); its share
+        // goes to them, and to the closest kind when none fits
+        final Map<String, List<String>> kinds = new LinkedHashMap<>();
+        for (final String g : chosen) {
+            if (MusicGenres.isHoliday(g)) {
+                kinds.computeIfAbsent(MusicGenres.holidayOf(g), k -> new ArrayList<>()).add(g);
+            }
+        }
+        for (final List<String> ofHoliday : kinds.values()) {
+            double share = 0;
+            String closest = null;
+            double closestSim = -1;
+            final List<String> fit = new ArrayList<>();
+            for (final String h : ofHoliday) {
+                share += weights.get(h);
+                double sim = 0;
+                for (final String c : chosen) {
+                    if (!MusicGenres.isHoliday(c)) {
+                        sim = Math.max(sim, MusicGenres.similarity(h, c));
+                    }
+                }
+                if (sim >= .35) {
+                    fit.add(h);
+                }
+                if (sim > closestSim) {
+                    closestSim = sim;
+                    closest = h;
+                }
+            }
+            if (fit.isEmpty()) {
+                fit.add(closest);
+            }
+            // too few songs of the kinds that fit for the holiday's share: the others come too
+            // (placed next to the kind that fits)
+            int fitSongs = 0;
+            for (final String h : fit) {
+                fitSongs += byGroup.containsKey(h) ? byGroup.get(h).size() : 0;
+            }
+            if (fitSongs < share * LENGTH) {
+                for (final String h : ofHoliday) {
+                    if (!fit.contains(h)) {
+                        fit.add(h);
+                    }
+                }
+            }
+            double fitWeight = 0;
+            for (final String h : fit) {
+                fitWeight += weights.get(h);
+            }
+            for (final String h : ofHoliday) {
+                if (!fit.contains(h)) {
+                    chosen.remove(h);
+                }
+            }
+            for (final String h : fit) {
+                weights.put(h, fitWeight > 0 ? share * weights.get(h) / fitWeight
+                        : share / fit.size());
+            }
         }
         final Map<String, Double> out = new LinkedHashMap<>();
         double nonHoliday = 0;

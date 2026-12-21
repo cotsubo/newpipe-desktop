@@ -2,9 +2,10 @@
 <!-- NewPipe Sync: the music player (org.schabi.newpipe.music) and menus that fit their item
      (org.schabi.newpipe.menus.MenuFit) -->
 <resources>
-    <string name="npsync_music" translatable="false">Music</string>
+    <string name="npsync_music" translatable="false">Music player</string>
     <string name="npsync_mark_as_played" translatable="false">Mark as played</string>
     <string name="npsync_open_in_jellyfin" translatable="false">Open in Jellyfin</string>
     <string name="npsync_go_to_album" translatable="false">Go to album</string>
     <string name="npsync_go_to_show" translatable="false">Go to show</string>
+    <string name="npsync_home_add_to_playlist" translatable="false">Add to a Home Media playlist</string>
 </resources>

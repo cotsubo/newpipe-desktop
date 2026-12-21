@@ -7,7 +7,7 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
   a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
-- **Music** (☰ → Music): a music player in the style of Spotify, with mixes made for you
+- **Music player** (☰ → Music player): a music player in the style of Spotify, with mixes made for you
   for right now and for the season, your songs sorted into genres, and Now Playing (below).
 - Long-press menus that fit what you hold (no "Show channel details" on a movie; below).
 
@@ -420,7 +420,7 @@ small lists that no artist comes twice in a row more often than it must.
 
 ## Music
 
-☰ → **Music** (from 0.29.3-sync.20, `app/src/main/…/music/`) is a music player for your songs:
+☰ → **Music player** (from 0.29.3-sync.20, `app/src/main/…/music/`) is a music player for your songs:
 the music in your playlists and history on this phone, and Home Media's music libraries when
 signed in, sorted into genres the way Movies sorts films.
 
@@ -506,6 +506,10 @@ the item held (`app/src/main/…/menus/MenuFit.java`):
   (`HomeMusic.parentOf`). Where a channel can't be found it says so instead of opening an empty
   page. Holding the mini player opened the channel too; now only where there is one.
 - **Open in browser** on Home Media reads **Open in Jellyfin** (it opens the server's web page).
+- A Home Media song or episode: **Add to a Home Media playlist** (only movies go in a movie
+  series, so "or series" is left out).
+- A premiere or live stream still to come ("2 days from now"): nothing that plays, downloads or
+  marks it; Add to playlist, Share, Open in browser and the channel stay.
 - A live stream has no **Download** or **Save to Home Media** (neither works on something still
   going).
 - A song (sound only) is **Mark as played**, not watched.

@@ -213,6 +213,12 @@ final class MusicUi {
         }
     }
 
+    /** Black or white, whichever reads on {@code background} (the accent is white in some themes). */
+    static int onColor(final int background) {
+        return androidx.core.graphics.ColorUtils.calculateLuminance(background) > .5
+                ? Color.BLACK : Color.WHITE;
+    }
+
     static GradientDrawable gradient(final int color, final float radiusPx) {
         final GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{color, darker(color)});
@@ -457,9 +463,10 @@ final class MusicUi {
         final GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(c, 24));
         final int accent = accent(c);
+        final int onAccent = onColor(accent);
         if (main) {
             bg.setColor(accent);
-            b.setTextColor(Color.WHITE);
+            b.setTextColor(onAccent);
         } else {
             bg.setColor(Color.TRANSPARENT);
             bg.setStroke(dp(c, 1), color(c, android.R.attr.textColorSecondary));
@@ -468,7 +475,7 @@ final class MusicUi {
         if (icon != 0) {
             b.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
             b.setCompoundDrawablePadding(dp(c, 6));
-            b.setCompoundDrawableTintList(ColorStateList.valueOf(main ? Color.WHITE
+            b.setCompoundDrawableTintList(ColorStateList.valueOf(main ? onAccent
                     : color(c, android.R.attr.textColorPrimary)));
         }
         clickable(b);

@@ -185,6 +185,7 @@ public final class MusicActivity extends AppCompatActivity {
             wait.setPadding(0, MusicUi.dp(this, 80), 0, 0);
             wait.addView(new ProgressBar(this));
             final TextView t = MusicUi.text(this, "Sorting your music…", 15, false, true);
+            t.setGravity(Gravity.CENTER);
             t.setPadding(0, MusicUi.dp(this, 12), 0, 0);
             wait.addView(t);
             content.addView(wait, MusicUi.wide());
@@ -198,14 +199,27 @@ public final class MusicActivity extends AppCompatActivity {
         });
     }
 
+    /** Makes the mixes on a thread of their own (a fraction of a second), then shows the page. */
     private void show(final MusicLibrary.Snapshot lib) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        final ZoneId zone = ZoneId.systemDefault();
+        new Thread(() -> {
+            final List<MusicMix.Mix> mixes = lib.songs.isEmpty() ? new ArrayList<>()
+                    : MusicMix.madeForYou(lib.songs, lib.patterns, now, zone);
+            runOnUiThread(() -> show(lib, mixes, now, zone));
+        }, "music-mixes").start();
+    }
+
+    private void show(final MusicLibrary.Snapshot lib, final List<MusicMix.Mix> mixes,
+                      final long now, final ZoneId zone) {
         if (isFinishing() || isDestroyed()) {
             return;
         }
         content.removeAllViews();
         final Context c = this;
-        final long now = System.currentTimeMillis();
-        final ZoneId zone = ZoneId.systemDefault();
         final ZonedDateTime t = Instant.ofEpochMilli(now).atZone(zone);
         if (lib.songs.isEmpty()) {
             final TextView empty = MusicUi.text(c, "No music yet. Songs in your playlists and "
@@ -215,7 +229,6 @@ public final class MusicActivity extends AppCompatActivity {
             content.addView(empty, MusicUi.wide());
             return;
         }
-        final List<MusicMix.Mix> mixes = MusicMix.madeForYou(lib.songs, lib.patterns, now, zone);
         MIXES.clear();
         for (final MusicMix.Mix m : mixes) {
             MIXES.put(m.key, m);
@@ -355,6 +368,32 @@ public final class MusicActivity extends AppCompatActivity {
             content.addView(MusicUi.shelf(c, people));
         }
 
+        // Home Media's albums, the ones played lately first
+        final Map<String, List<MusicSong>> albums = new LinkedHashMap<>();
+        for (final MusicSong s : lib.songs) {
+            final String key = MusicListActivity.albumKey(s);
+            if (!key.isEmpty()) {
+                albums.computeIfAbsent(key, k -> new ArrayList<>()).add(s);
+            }
+        }
+        if (!albums.isEmpty()) {
+            final List<String> keys = new ArrayList<>(albums.keySet());
+            keys.sort((x, y) -> Long.compare(latest(albums.get(y)), latest(albums.get(x))));
+            final List<View> covers = new ArrayList<>();
+            for (final String key : keys.subList(0, Math.min(20, keys.size()))) {
+                final List<MusicSong> tracks = albums.get(key);
+                final MusicSong first = tracks.get(0);
+                final MusicMix.Mix asMix = new MusicMix.Mix("album:" + key, first.album,
+                        first.albumArtist, tracks, List.of(first.flowGroup()));
+                covers.add(MusicUi.mixCard(c, asMix,
+                        () -> MusicListActivity.open(this, MusicListActivity.ALBUM, key,
+                                first.album),
+                        () -> MusicPlay.play(this, tracks, 0, false, first.album)));
+            }
+            content.addView(MusicUi.heading(c, "Albums", null, null));
+            content.addView(MusicUi.shelf(c, covers));
+        }
+
         if (!lib.homeMediaProblem.isEmpty()) {
             final TextView note = MusicUi.text(c, "Home Media's music isn't in this time: "
                     + lib.homeMediaProblem, 13, false, true);
@@ -365,6 +404,16 @@ public final class MusicActivity extends AppCompatActivity {
                 + (lib.homeMedia ? ", Home Media's music included" : ""), 13, false, true);
         footer.setPadding(MusicUi.dp(c, 16), MusicUi.dp(c, 20), MusicUi.dp(c, 16), 0);
         content.addView(footer, MusicUi.wide());
+    }
+
+    /** When a song of these was last played or added, whichever is later. */
+    private static long latest(final List<MusicSong> songs) {
+        long best = 0;
+        for (final MusicSong s : songs) {
+            best = Math.max(best, Math.max(s.lastPlayed, s.order > (1L << 40)
+                    ? (s.order - (1L << 40)) * 1000 : 0));
+        }
+        return best;
     }
 
     /** A playlist shown like a mix (its cover from its songs). */

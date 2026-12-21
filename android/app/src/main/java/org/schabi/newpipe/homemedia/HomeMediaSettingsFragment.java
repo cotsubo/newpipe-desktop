@@ -101,7 +101,9 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                         + "later adds only what is new.");
         add(youtube, "Torrents",
                 "Tap a magnet link in the browser (or share it, or a link to a .torrent file) → "
-                        + "Save to Home Media, then choose what it is. The laptop downloads it, "
+                        + "Save to Home Media, then choose what it is: a Movie goes to Home Media "
+                        + "→ Movies (a series of them together), a TV show to Shows. The laptop "
+                        + "downloads it, "
                         + "puts it in the right place, and shares it back only until it has sent "
                         + "as much as it got (or for 30 minutes).");
         saves = add(youtube, "Saving to Home Media", "What you saved, with a bar for each "

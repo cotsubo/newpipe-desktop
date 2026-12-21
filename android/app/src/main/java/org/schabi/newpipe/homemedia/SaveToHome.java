@@ -70,6 +70,8 @@ public final class SaveToHome {
 
     /** What a request can be: the laptop's word for it, and how the choice reads on the phone. */
     private static final String[][] KINDS = {
+            {"movie", "Movie — Home Media › Movies"},
+            {"show", "TV show — Home Media › Shows"},
             {"video", "Video — Home Media › Saved videos"},
             {"song", "Song or music — Home Media › Music"},
             {"audiobook", "Audiobook — Audiobookshelf"},
@@ -270,10 +272,15 @@ public final class SaveToHome {
             return;
         }
         final boolean torrent = isTorrent(url);
+        final boolean archive = ARCHIVE.matcher(url.trim()).matches();
         final List<String[]> choices = new ArrayList<>();
         for (final String[] kind : KINDS) {
             final boolean torrentOnly = "ebook".equals(kind[0]) || "files".equals(kind[0]);
-            if (torrentOnly && !torrent || soundOnly && "video".equals(kind[0])) {
+            // a movie or a show: torrents and archive.org's films (YouTube: Saved videos)
+            final boolean film = "movie".equals(kind[0]) || "show".equals(kind[0]);
+            final boolean picture = film || "video".equals(kind[0]);
+            if (torrentOnly && !torrent || film && !torrent && !archive
+                    || soundOnly && picture) {
                 continue;
             }
             choices.add(kind);
@@ -339,6 +346,12 @@ public final class SaveToHome {
             final int left = flush(app);
             final String where;
             switch (kind) {
+                case "movie":
+                    where = "Home Media → Movies";
+                    break;
+                case "show":
+                    where = "Home Media → Shows";
+                    break;
                 case "song":
                     where = "Home Media → Music";
                     break;

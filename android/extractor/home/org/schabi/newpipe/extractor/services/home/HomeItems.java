@@ -115,8 +115,8 @@ final class HomeItems {
                     item.getString("AlbumPrimaryImageTag")});
         }
         if (choices.isEmpty() && item.has("_PictureItemId")) {     // a course: its first lesson's
-            choices.add(new String[]{item.getString("_PictureItemId"), "Primary",
-                    item.getString("_PictureTag", "")});
+            choices.add(new String[]{item.getString("_PictureItemId"),
+                    item.getString("_PictureType", "Primary"), item.getString("_PictureTag", "")});
         }
         if (choices.isEmpty()) {
             return List.of();
@@ -314,7 +314,9 @@ final class HomeItems {
                     final int year = item.getInt("ProductionYear", 0);
                     return year > 0 ? "Show · " + year : "Show";
                 case "BoxSet":
-                    return "Collection";
+                    return "Movie series";
+                case "RecentMovies":
+                    return "Newest first";
                 case "Playlist":
                     return "Playlist";
                 case "CollectionFolder":

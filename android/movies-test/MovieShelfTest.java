@@ -1,0 +1,169 @@
+package org.schabi.newpipe.extractor.services.home;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Checks MovieShelf (the Movies category's layout) without a server: movies-test/run.sh. */
+public final class MovieShelfTest {
+    private static int failures;
+    private static int checks;
+
+    private MovieShelfTest() {
+    }
+
+    public static void main(final String[] args) {
+        final List<MovieShelf.Movie> movies = library();
+        final List<MovieShelf.Collection> collections = collections();
+        grouped(movies, collections);
+        categories(movies, collections);
+        orders(movies, collections);
+        kids();
+        System.out.println(checks + " checks, " + failures + " failed");
+        if (failures > 0) {
+            System.exit(1);
+        }
+    }
+
+    private static List<MovieShelf.Movie> library() {
+        final List<MovieShelf.Movie> m = new ArrayList<>();
+        m.add(movie("sw4", "Star Wars: Episode IV - A New Hope", 1977, 8.2, "PG", 400,
+                "Adventure", "Action", "Science Fiction"));
+        m.add(movie("sw5", "The Empire Strikes Back", 1980, 8.4, "PG", 500,
+                "Adventure", "Action", "Science Fiction"));
+        m.add(movie("sw6", "Return of the Jedi", 1983, 7.9, "PG", 600,
+                "Adventure", "Action", "Science Fiction"));
+        m.add(movie("bb", "Batman Begins", 2005, 7.7, "PG-13", 300, "Action", "Crime", "Drama"));
+        m.add(movie("ts1", "Toy Story", 1995, 8.0, "G", 700, "Animation", "Family", "Comedy"));
+        m.add(movie("ts2", "Toy Story 2", 1999, 7.6, "G", 800, "Animation", "Family", "Comedy"));
+        m.add(movie("hgf", "His Girl Friday", 1940, 7.8, "Not Rated", 100, "Comedy", "Romance"));
+        m.add(movie("up", "Up", 2009, 7.9, "PG", 900, "Animation", "Family", "Adventure"));
+        m.add(movie("adult", "Adult Animation", 2020, 6.0, "R", 950, "Animation", "Comedy"));
+        m.add(movie("nodata", "A Home Movie", 0, 0, "", 50));
+        return m;
+    }
+
+    private static List<MovieShelf.Collection> collections() {
+        final List<MovieShelf.Collection> c = new ArrayList<>();
+        c.add(new MovieShelf.Collection("cSW", "Star Wars Collection", "Star Wars Collection",
+                List.of("sw5", "sw4", "sw6")));
+        c.add(new MovieShelf.Collection("cTS", "Toy Story Collection", "Toy Story Collection",
+                List.of("ts1", "ts2")));
+        // only one of its movies is here: Batman Begins stays a movie of its own
+        c.add(new MovieShelf.Collection("cDK", "The Dark Knight Collection",
+                "Dark Knight Collection", List.of("bb")));
+        return c;
+    }
+
+    private static void grouped(final List<MovieShelf.Movie> movies,
+                                final List<MovieShelf.Collection> collections) {
+        final List<MovieShelf.Entry> rows = MovieShelf.arrange(movies, collections,
+                MovieShelf.ALL, MovieShelf.SORT_AZ);
+        same("A–Z rows", "Adult Animation | Batman Begins | His Girl Friday | A Home Movie | "
+                + "Star Wars Collection(3) | Toy Story Collection(2) | Up", names(rows));
+        final MovieShelf.Entry sw = find(rows, "Star Wars Collection");
+        same("a series in release order", "sw4 sw5 sw6", ids(sw.members));
+        same("a lone movie of a collection stays itself", false,
+                find(rows, "Batman Begins").isCollection());
+    }
+
+    private static void categories(final List<MovieShelf.Movie> movies,
+                                   final List<MovieShelf.Collection> collections) {
+        final List<String[]> cats = MovieShelf.categories(movies);
+        final StringBuilder sb = new StringBuilder();
+        for (final String[] c : cats) {
+            sb.append(c[0].isEmpty() ? "All" : c[0]).append('(').append(c[1]).append(") ");
+        }
+        same("categories, biggest first", "All(10) Kids & family(3) Action(4) Adventure(4) "
+                + "Animation(4) Comedy(4) Family(3) Science Fiction(3) Crime(1) Drama(1) "
+                + "Romance(1)", sb.toString().trim());
+        same("Action, series grouped", "Batman Begins | Star Wars Collection(3)",
+                names(MovieShelf.arrange(movies, collections, "Action", MovieShelf.SORT_AZ)));
+        same("genre names ignore case", "Batman Begins | Star Wars Collection(3)",
+                names(MovieShelf.arrange(movies, collections, "action", MovieShelf.SORT_AZ)));
+        same("Kids & family", "Toy Story Collection(2) | Up",
+                names(MovieShelf.arrange(movies, collections, MovieShelf.KIDS,
+                        MovieShelf.SORT_AZ)));
+        same("a category nothing is in", "", names(MovieShelf.arrange(movies, collections,
+                "Western", MovieShelf.SORT_AZ)));
+    }
+
+    private static void orders(final List<MovieShelf.Movie> movies,
+                               final List<MovieShelf.Collection> collections) {
+        same("recently added: the movies, newest first", "Adult Animation | Up | Toy Story 2 | "
+                + "Toy Story | Return of the Jedi | The Empire Strikes Back | Star Wars: Episode "
+                + "IV - A New Hope | Batman Begins | His Girl Friday | A Home Movie",
+                names(MovieShelf.arrange(movies, collections, MovieShelf.ALL,
+                        MovieShelf.SORT_RECENT)));
+        same("year, newest first, no year last", "Adult Animation | Up | Batman Begins | "
+                + "Toy Story 2 | Toy Story | Return of the Jedi | The Empire Strikes Back | "
+                + "Star Wars: Episode IV - A New Hope | His Girl Friday | A Home Movie",
+                names(MovieShelf.arrange(movies, collections, MovieShelf.ALL,
+                        MovieShelf.SORT_YEAR)));
+        same("rating, best first, unrated last", "The Empire Strikes Back | Star Wars: "
+                + "Episode IV - A New Hope | Toy Story | Return of the Jedi | Up | His Girl "
+                + "Friday | Batman Begins | Toy Story 2 | Adult Animation | A Home Movie",
+                names(MovieShelf.arrange(movies, collections, MovieShelf.ALL,
+                        MovieShelf.SORT_RATING)));
+        same("Kids by year", "Up | Toy Story 2 | Toy Story",
+                names(MovieShelf.arrange(movies, collections, MovieShelf.KIDS,
+                        MovieShelf.SORT_YEAR)));
+        same("the newest three", "adult up ts2", ids(MovieShelf.recent(movies, 3)));
+        same("sort label", "Rating (best first)", MovieShelf.sortLabel(MovieShelf.SORT_RATING));
+        same("unknown sort: A–Z", "A–Z (series together)", MovieShelf.sortLabel("?"));
+        same("articles don't count", "empire strikes back", MovieShelf.key("The Empire Strikes "
+                + "Back"));
+    }
+
+    private static void kids() {
+        same("G is for kids", true, MovieShelf.isKids(movie("g", "G", 2000, 0, "G", 0)));
+        same("Family genre is for kids", true, MovieShelf.isKids(movie("f", "F", 2000, 0,
+                "PG", 0, "Family")));
+        same("R animation isn't", false, MovieShelf.isKids(movie("r", "R", 2000, 0, "R", 0,
+                "Animation")));
+        same("TV-MA isn't", false, MovieShelf.isKids(movie("m", "M", 2000, 0, "TV-MA", 0,
+                "Family")));
+        same("PG action isn't", false, MovieShelf.isKids(movie("a", "A", 2000, 0, "PG", 0,
+                "Action")));
+    }
+
+    private static MovieShelf.Movie movie(final String id, final String name, final int year,
+                                          final double rating, final String officialRating,
+                                          final long added, final String... genres) {
+        return new MovieShelf.Movie(id, name, null, year, rating, officialRating, added,
+                List.of(genres));
+    }
+
+    private static String names(final List<MovieShelf.Entry> rows) {
+        final List<String> out = new ArrayList<>();
+        for (final MovieShelf.Entry e : rows) {
+            out.add(e.isCollection() ? e.collection.name + "(" + e.members.size() + ")"
+                    : e.movie.name);
+        }
+        return String.join(" | ", out);
+    }
+
+    private static String ids(final List<MovieShelf.Movie> movies) {
+        final List<String> out = new ArrayList<>();
+        for (final MovieShelf.Movie m : movies) {
+            out.add(m.id);
+        }
+        return String.join(" ", out);
+    }
+
+    private static MovieShelf.Entry find(final List<MovieShelf.Entry> rows, final String name) {
+        for (final MovieShelf.Entry e : rows) {
+            if ((e.isCollection() ? e.collection.name : e.movie.name).equals(name)) {
+                return e;
+            }
+        }
+        throw new AssertionError("no row " + name);
+    }
+
+    private static void same(final String what, final Object want, final Object got) {
+        checks++;
+        if (want == null ? got != null : !want.equals(got)) {
+            failures++;
+            System.out.println("FAIL " + what + "\n  want: " + want + "\n  got:  " + got);
+        }
+    }
+}

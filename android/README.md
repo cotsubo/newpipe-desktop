@@ -92,7 +92,7 @@ the NewPipe way:
 
 | Category | What is in it |
 |---|---|
-| Movies | every movie, A–Z, with year and rating |
+| Movies | "Recently added" first, then A–Z: each series as one entry (two or more movies of one collection), one-off movies alone; Category and Sort buttons, see below |
 | Continue watching | what you stopped part-way, on any device (the TV too) |
 | Courses | each home-video library (or folder in one) is a course: a playlist of its lessons in order |
 | Shows | each show is a playlist of its episodes (season, episode) |
@@ -100,6 +100,18 @@ the NewPipe way:
 | Playlists | the server's playlists (A–Z), such as YouTube playlists saved whole, in their own order |
 | Saved videos | YouTube videos you saved (newest first), see below |
 | Recently added | newest first |
+
+**Movies** (from 0.29.3-sync.17, `HomeMovies.java`, `MovieShelf.java`): the default category.
+At the top, *Recently added* (the newest 50 movies, its own list); then A–Z, where a series is
+one entry: two or more movies of one of the server's collections (Jellyfin BoxSets, made from
+TMDB's "belongs to collection" with the Movies library's automatic collections on) open as a
+playlist in release order, and a movie that is the only one of its collection here stays a movie
+of its own. The toolbar has **Category** (All movies, *Kids & family*, then each genre the movies
+have, the biggest first, with counts) and **Sort** (A–Z with series together, Recently added, Year,
+Rating; the last three list the movies themselves). *Kids & family*: Family, Animation or
+Children's genres, or a G / TV-Y / TV-G rating, but never R, NC-17 or TV-MA. The choice is kept on
+the phone, and the title says the category ("Movies · Action"). The layout is tested on a
+computer: `android/movies-test/run.sh` (also in CI).
 
 Only categories with something in them are shown. NewPipe Sync tells the server where you are
 (start, every 15 s, stop), so the TV's Jellyfin app and "Continue watching" pick up where you
@@ -126,7 +138,9 @@ Home* (beside Share; shown when signed in to Home Media), or Share → *Save to 
 share button in the player and on the video page, or any other app's share), or long-press the video
 in a list → *Save to Home Media*; then Video, Song or Audiobook. Torrents too: tap a magnet link in
 the browser (NewPipe Sync handles `magnet:` links), or share one or a link to a `.torrent` file, then
-Video, Music, Audiobook, Ebook or Just the files. The request goes into your Jellyfin preferences
+Movie (Home Media → Movies, one folder per movie, so the server finds its title, genres and series),
+TV show (Shows), Video (Saved videos), Music, Audiobook, Ebook or Just the files. An Internet Archive
+film can be saved as a Movie or TV show too (from 0.29.3-sync.17). The request goes into your Jellyfin preferences
 (`npsync-inbox`, client `newpipe-sync`), so it works wherever the phone reaches the server; one made
 while it can't is kept on the phone and sent later. The laptop (`~/HomeMedia/youtube_inbox.py`, user
 service `home-media-inbox`) fetches it (YouTube: NewPipe Desktop's engine run headless; archive.org:

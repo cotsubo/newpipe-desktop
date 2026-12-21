@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 
 /**
- * One Home Media category: Movies, Continue watching (where you stopped, on any device), Courses
+ * One Home Media category: Movies (laid out by {@link HomeMovies}), Continue watching (where you stopped, on any device), Courses
  * (each course a playlist, lessons in order), Shows, Music (albums), Playlists (the server's
  * playlists, such as YouTube playlists saved whole) or Recently added.
  */
@@ -50,6 +50,11 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
     @Nonnull
     @Override
     public InfoItemsPage<InfoItem> getInitialPage() throws IOException, ExtractionException {
+        if (HomeMediaConfig.KIOSK_MOVIES.equals(getId())) {
+            // Recently added, then each series as one row and the one-off movies, in the
+            // category and order chosen on the phone (HomeMovies, MovieShelf)
+            return HomeMovies.page(getServiceId());
+        }
         if (HomeMediaConfig.KIOSK_COURSES.equals(getId())) {
             final MultiInfoItemsCollector collector = new MultiInfoItemsCollector(getServiceId());
             for (final JsonObject course : courseFolders()) {

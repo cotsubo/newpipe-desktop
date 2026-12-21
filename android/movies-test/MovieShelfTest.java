@@ -200,6 +200,37 @@ public final class MovieShelfTest {
                 ids(find(rows, "VeggieTales: The Movies").members));
         same("they are all Kids & family", 7,
                 MovieShelf.arrange(m, c, MovieShelf.KIDS, MovieShelf.SORT_YEAR).size());
+        // The server made a set of its own out of two LarryBoy films (2026-12-20: the movie
+        // database's "LarryBoy: The Cartoon Adventures"), and it sorts first: the series made by
+        // hand keeps its films all the same.
+        final List<MovieShelf.Collection> withAuto = new ArrayList<>();
+        withAuto.add(new MovieShelf.Collection("cA", "LarryBoy: The Cartoon Adventures",
+                "LarryBoy: The Cartoon Adventures", List.of("l97", "l99"), true));
+        withAuto.addAll(c);
+        final List<MovieShelf.Entry> kept = MovieShelf.arrange(m, withAuto, MovieShelf.ALL,
+                MovieShelf.SORT_AZ);
+        same("a hand-made series wins over the server's own set",
+                "Up | VeggieTales(2) | VeggieTales: LarryBoy(2) | VeggieTales: The Movies(2)",
+                names(kept));
+        // …and without knowing who made them, the bigger series keeps the films
+        final List<MovieShelf.Collection> sized = new ArrayList<>();
+        sized.add(new MovieShelf.Collection("cA", "A Small Set", "A Small Set",
+                List.of("l97", "l99")));
+        sized.add(new MovieShelf.Collection("cB", "Everything Veggie", "Everything Veggie",
+                List.of("v96", "v93", "l99", "l97", "gone")));
+        same("the bigger series wins", "Everything Veggie(4) | Jonah: A VeggieTales Movie | "
+                + "The Pirates Who Don't Do Anything: A VeggieTales Movie | Up",
+                names(MovieShelf.arrange(m, sized, MovieShelf.ALL, MovieShelf.SORT_AZ)));
+        // …but an automatic set still shows the films no hand-made series has
+        final List<MovieShelf.Collection> mixed = new ArrayList<>();
+        mixed.add(new MovieShelf.Collection("cA", "Auto Veggie", "Auto Veggie",
+                List.of("v96", "v93", "l99", "l97"), true));
+        mixed.add(new MovieShelf.Collection("cL", "VeggieTales: LarryBoy",
+                "VeggieTales: LarryBoy", List.of("l99", "l97")));
+        same("an automatic set keeps what is left", "Auto Veggie(2) | Jonah: A VeggieTales Movie"
+                + " | The Pirates Who Don't Do Anything: A VeggieTales Movie | Up | "
+                + "VeggieTales: LarryBoy(2)",
+                names(MovieShelf.arrange(m, mixed, MovieShelf.ALL, MovieShelf.SORT_AZ)));
         final List<MovieShelf.Entry> byYear = MovieShelf.arrange(m, c, MovieShelf.ALL,
                 MovieShelf.SORT_YEAR);
         same("by year lists the films themselves, newest first", "up", byYear.get(0).movie.id);

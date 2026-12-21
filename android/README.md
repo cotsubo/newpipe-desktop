@@ -114,7 +114,10 @@ the phone, and the title says the category ("Movies · Action"). Every list is a
 `CollapseBoxSetItems=false` (from 0.29.3-sync.18): with the server's "Group movies into
 collections" on, for Jellyfin's own apps, a list that doesn't say so comes back with collections
 in place of their movies. The layout is tested on a
-computer: `android/movies-test/run.sh` (also in CI).
+computer: `android/movies-test/run.sh` (also in CI). A family of films can be split by kind, each
+kind a series of its own (VeggieTales, VeggieTales: LarryBoy, VeggieTales: Silly Songs,
+VeggieTales: The Movies): a film belongs to one series only, since it is shown under the first
+series that has it.
 
 Only categories with something in them are shown. NewPipe Sync tells the server where you are
 (start, every 15 s, stop), so the TV's Jellyfin app and "Continue watching" pick up where you
@@ -181,6 +184,39 @@ the screen, and is read back from the server after it is written (written again 
 there; still missing, it waits on the phone and is tried again). If the laptop answers `ok: true` but the entry is still queued or downloading (or still
 saved, for a delete), the row says so ("The laptop said it stopped this, but it is still going")
 and can be stopped again.
+
+**Putting something where it belongs by hand** (from 0.29.3-sync.19, `LibraryMenu.java`,
+`HomeLibrary.java`), for when it didn't get there by itself. A film saved as a plain *Video*
+sits in Saved videos, which the server treats as home videos: no year, poster or genres, and not
+in Movies. Three ways to put that right:
+
+- **One video:** long-press it in any Home Media list (or *Move or add* on its page, beside
+  Share) → *Move to Movies, Shows or Saved videos*. For Movies you see the name it will be filed
+  under, "Name (Year)", and can put it right (the server looks the film up by it); for Shows you
+  give the show's name and, if you know them, season and episode. The laptop renames the file
+  into that library, and the server lists it there under a new id (so its watched mark and resume
+  point start over). Songs stay in Music.
+- **A whole save** (a torrent of many films saved as Video): ☰ → Saving to Home Media → tap the
+  save → *Move it to Movies, Shows or Saved videos…*. Every video of that save goes; as movies,
+  each file becomes a film of its own, whatever its length.
+- **Into a playlist or a movie series:** long-press → *Add to a Home Media playlist or series*:
+  one of the server's playlists, for a movie also a movie series (the row that holds a series'
+  films in Movies, in release order; it shows from two films), or a new one of either. Inside a
+  playlist or series, long-press → *Remove from this playlist or series* (the video stays in
+  Home Media). These go straight to the server (`POST /Playlists/{id}/Items`, `POST
+  /Collections/{id}/Items`, `POST /Playlists`, `POST /Collections`, and `DELETE` for removing);
+  a playlist can only be changed by its owner.
+
+A move is a command like stop and delete, in `commands` of `npsync-inbox`. One video: `{id,
+action: "move", item: <the server's item id>, to: "movie"|"show"|"video", title?, year?, season?,
+episode?, at}`; the laptop answers in `moves` of `npsync-inbox-status` (`[{id, item, ok, message,
+to, new_item, at}]`, its newest 50, kept a day), and the move has a row of its own in Saving to
+Home Media ("The laptop is moving it to Home Media → Movies…", then the laptop's sentence). A
+whole save: `{id, action: "move", target: <request id>, to, at}`, answered on that save's status
+entry like a stop (`command: {id, ok, message}`, and its `kind` becomes the new one). The laptop
+only moves what it saved itself, between Saved Videos, Movies and Shows, and says why when it
+won't (films that came from Proton Drive would be downloaded again; the course libraries stay as
+they are).
 
 **Whole YouTube playlists**: on a YouTube playlist's page, *Save to Home Media* (under Play all;
 shown when signed in), or long-press a playlist in a list (search, a channel's playlists, or a
@@ -252,7 +288,7 @@ there but won't play.
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
-| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in and Smart Play |
+| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, Smart Play, saving (and its bars) and the move/add menus |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
@@ -268,7 +304,10 @@ and the pairing activity to the manifest; names the app "NewPipe Sync"; points N
 update check (`NewVersionWorker`) at our `android-update/data.json` and trusts our certificate
 (`ReleaseVersionUtil`), and has it hand what it finds to `sync/SelfUpdate.java` (below) instead
 of the browser, with the two install permissions and `SelfUpdateReceiver` in the manifest; keeps
-our classes in `proguard-rules.pro`; adds Find torrents to the menu and its four screens to the
+our classes in `proguard-rules.pro`; adds "Move to Movies, Shows or Saved videos", "Add to a Home Media playlist or series"
+and "Remove from this playlist or series" to the long-press menu of a Home Media video
+(`StreamDialogDefaultEntry`, `InfoItemDialog`, `PlaylistFragment`) and "Move or add" to its page;
+adds Find torrents to the menu and its four screens to the
 manifest; adds Smart shuffle (below) to `playlist_control.xml` (a second row of buttons),
 `PlayButtonHelper`, `PlayQueue` (`shuffle()`, `append()`, `startShuffled()`), `Player` and
 `video_audio_settings.xml`, and has `PlaylistFragment` and `ChannelTabFragment` hand the player

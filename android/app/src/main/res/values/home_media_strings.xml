@@ -5,4 +5,10 @@
     <string name="save_to_home_media" translatable="false">Save to Home Media</string>
     <!-- the button on a YouTube video's page, beside Share (short: it sits under an icon) -->
     <string name="save_to_home_short" translatable="false">Save to Home</string>
+    <!-- the long-press menu of a Home Media video: put it where it belongs by hand (LibraryMenu) -->
+    <string name="home_media_move" translatable="false">Move to Movies, Shows or Saved videos</string>
+    <string name="home_media_add_to" translatable="false">Add to a Home Media playlist or series</string>
+    <string name="home_media_take_out" translatable="false">Remove from this playlist or series</string>
+    <!-- the same two on a Home Media video's page, beside Share (short: it sits under an icon) -->
+    <string name="home_media_move_short" translatable="false">Move or add</string>
 </resources>

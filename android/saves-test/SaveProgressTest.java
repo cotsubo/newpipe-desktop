@@ -22,6 +22,7 @@ public final class SaveProgressTest {
         realEntriesWithFields();
         stopAndDelete();
         didNotTake();
+        moves();
         checking();
         formats();
         System.out.println(checks + " checks, " + failures + " failed");
@@ -472,6 +473,167 @@ public final class SaveProgressTest {
         a.put("id", id);
         a.put("ok", ok);
         return a;
+    }
+
+    /**
+     * Moves: one video already in the library (a row of its own, answered in "moves"), and a
+     * whole save (answered on its entry, like a stop).
+     */
+    private static void moves() {
+        final long now = 2_000_000_000L;
+        final Map<String, Object> status = new LinkedHashMap<>();
+        status.put("veg", entry("done", "VeggieTales [1993-2016] Collection", "video",
+                "In Home Media → Saved videos.", (double) now - 9000));
+        final Map<String, Object> moved = entry("done", "Star Wars I-VI", "movie",
+                "In Home Media → Movies.", (double) now - 8000);
+        final Map<String, Object> ok = new LinkedHashMap<>();
+        ok.put("id", "m-save-ok");
+        ok.put("ok", true);
+        ok.put("message", "Moved 6 videos to Home Media → Movies.");
+        moved.put("command", ok);
+        status.put("sw", moved);
+        final Map<String, Object> cant = entry("done", "Greek course", "video",
+                "In Home Media → Saved videos.", (double) now - 7000);
+        final Map<String, Object> no = new LinkedHashMap<>();
+        no.put("id", "m-save-no");
+        no.put("ok", false);
+        no.put("message", "It came from Proton Drive, which would bring it back.");
+        cant.put("command", no);
+        status.put("greek", cant);
+        status.put("busy", entry("downloading", "Still.Coming", "video", "5% of 1 GB",
+                (double) now - 60));
+        status.put("slow", entry("done", "Slow.Save", "video", "", (double) now - 6000));
+
+        final List<SaveProgress.Command> commands = new ArrayList<>();
+        // whole saves
+        commands.add(new SaveProgress.Command("m-save", "move", "veg", now - 5, false, "",
+                "movie", ""));
+        commands.add(new SaveProgress.Command("m-save-ok", "move", "sw", now - 400, false, "",
+                "movie", ""));
+        commands.add(new SaveProgress.Command("m-save-no", "move", "greek", now - 300, false,
+                "", "movie", ""));
+        commands.add(new SaveProgress.Command("m-busy", "move", "busy", now - 5, false, "",
+                "movie", ""));
+        commands.add(new SaveProgress.Command("m-slow", "move", "slow", now - 600, false, "",
+                "show", ""));
+        // single videos
+        commands.add(new SaveProgress.Command("m1", "move", "", now - 10, false, "item1",
+                "movie", "Jonah A VeggieTales Movie"));
+        commands.add(new SaveProgress.Command("m2", "move", "", now - 90, false, "item2",
+                "movie", "1999 - Larry-Boy and the Rumor Weed"));
+        commands.add(new SaveProgress.Command("m3", "move", "", now - 80, false, "item3",
+                "show", "Lecture 4"));
+        commands.add(new SaveProgress.Command("m4", "move", "", now - 3, true, "item4",
+                "video", "Home film"));
+        commands.add(new SaveProgress.Command("m5", "move", "", now - 500, false, "item5",
+                "movie", "No Answer"));
+        commands.add(new SaveProgress.Command("m6", "move", "", now - 100, false, "item6",
+                "movie", "Hidden Done"));
+        commands.add(new SaveProgress.Command("m7", "move", "", now - 3 * 24 * 3600, false,
+                "item7", "movie", "Long Ago"));
+        commands.add(new SaveProgress.Command("m8", "move", "", now - 21 * 3600, false,
+                "item8", "movie", "Yesterday"));
+        // asked twice (Ask again): the earlier one gives way
+        commands.add(new SaveProgress.Command("m9a", "move", "", now - 400, false, "item9",
+                "movie", "Asked Twice"));
+        commands.add(new SaveProgress.Command("m9b", "move", "", now - 4, false, "item9",
+                "movie", "Asked Twice"));
+        final Map<String, Object> answers = new LinkedHashMap<>();
+        final Map<String, Object> a2 = new LinkedHashMap<>();
+        a2.put("id", "m2");
+        a2.put("item", "item2");
+        a2.put("ok", true);
+        a2.put("to", "movie");
+        a2.put("message", "Moved to Home Media → Movies as Larry-Boy and the Rumor Weed (1999).");
+        answers.put("m2", a2);
+        final Map<String, Object> a3 = new LinkedHashMap<>();
+        a3.put("id", "m3");
+        a3.put("ok", false);
+        a3.put("message", "The Greek course's videos stay in their course.");
+        answers.put("m3", a3);
+        final Map<String, Object> a6 = new LinkedHashMap<>();
+        a6.put("id", "m6");
+        a6.put("ok", true);
+        answers.put("m6", a6);
+        final java.util.Set<String> hidden = new java.util.HashSet<>();
+        hidden.add("m6");
+        hidden.add("m1");                    // a move still on its way can't be hidden
+
+        final List<SaveProgress.Entry> rows = SaveProgress.build(new ArrayList<>(), status, now,
+                20, false, commands, hidden, answers);
+
+        final SaveProgress.Entry whole = find(rows, "veg");
+        same("a save being moved", "The laptop is moving it to Home Media → Movies…",
+                whole.line);
+        same("…is pending", "move", whole.pending);
+        same("…shows a bar", true, whole.busy());
+        same("…is no move row (it is the save)", false, whole.move);
+        final SaveProgress.Entry wholeDone = find(rows, "sw");
+        same("a save moved: the laptop's sentence", "✓ Moved 6 videos to Home Media → Movies.",
+                wholeDone.line);
+        same("…and where it is now", "Home Media › Movies", wholeDone.where);
+        same("…nothing pending", "", wholeDone.pending);
+        same("a save the laptop won't move",
+                "Couldn't move it: It came from Proton Drive, which would bring it back.",
+                find(rows, "greek").line);
+        same("what is still downloading isn't moved",
+                "Downloading on the laptop: 5% of 1 GB", find(rows, "busy").line);
+        final SaveProgress.Entry slow = find(rows, "slow");
+        same("a save's move without an answer", true, slow.late);
+        same("…says so", "Asked the laptop 10 min ago to move it; no answer yet. Is it on? "
+                + "(Its Home Media software may need an update.) Tap to ask again.", slow.line);
+
+        final SaveProgress.Entry asked = find(rows, "m1");
+        same("one video: asked", "The laptop is moving it to Home Media → Movies…", asked.line);
+        same("…its own row", true, asked.move);
+        same("…named as the video", "Jonah A VeggieTales Movie", asked.title);
+        same("…where it goes", "Home Media › Movies", asked.where);
+        same("…sent", SaveProgress.Phase.SENT, asked.phase);
+        same("…pending", "move", asked.pending);
+        final SaveProgress.Entry done = find(rows, "m2");
+        same("one video: moved", "✓ Moved to Home Media → Movies as Larry-Boy and the Rumor "
+                + "Weed (1999).", done.line);
+        same("…done", SaveProgress.Phase.DONE, done.phase);
+        same("…nothing pending", "", done.pending);
+        same("…no bar", false, done.busy());
+        final SaveProgress.Entry refused = find(rows, "m3");
+        same("one video: refused", "✗ The Greek course's videos stay in their course.",
+                refused.line);
+        same("…failed", SaveProgress.Phase.FAILED, refused.phase);
+        same("…to Shows", "Home Media › Shows", refused.where);
+        final SaveProgress.Entry here = find(rows, "m4");
+        same("one video: still on the phone", SaveProgress.Phase.ON_PHONE, here.phase);
+        same("…to Saved videos", "Home Media › Saved videos", here.where);
+        final SaveProgress.Entry late = find(rows, "m5");
+        same("one video: no answer", true, late.late);
+        same("…says so", "Asked the laptop 8 min ago to move it; no answer yet. Is it on? (Its "
+                + "Home Media software may need an update.) Tap to ask again.", late.line);
+        same("a finished move taken off the list stays off", null, findOrNull(rows, "m6"));
+        same("an old unanswered move is dropped", null, findOrNull(rows, "m7"));
+        same("…also once the laptop would have forgotten its answer", null,
+                findOrNull(rows, "m8"));
+        same("asked again: the earlier one gives way", null, findOrNull(rows, "m9a"));
+        same("…to the new one", "The laptop is moving it to Home Media → Movies…",
+                find(rows, "m9b").line);
+
+        // answers unread (server out of reach): asked ones say so, answered ones aren't lost
+        final List<SaveProgress.Entry> blind = SaveProgress.build(new ArrayList<>(), null, now,
+                20, false, commands, hidden, null);
+        same("out of reach: says so", "Asked. Can't reach your home media server right now to "
+                + "see how it went.", find(blind, "m1").line);
+        same("out of reach: yesterday's stays until the laptop can be asked",
+                SaveProgress.Phase.SENT, find(blind, "m8").phase);
+        same("out of reach: a very old one is dropped all the same", null,
+                findOrNull(blind, "m7"));
+        // the first look, before anything was read
+        final List<SaveProgress.Entry> first = SaveProgress.build(new ArrayList<>(), null, now,
+                20, true, commands, hidden, null);
+        same("first look", "Asked. Looking for the laptop's answer…", find(first, "m1").line);
+        same("first look, on the phone", "Asking the laptop to move it…", find(first, "m4").line);
+        // without the moves list (an older call) a save's move still shows
+        same("older call", "The laptop is moving it to Home Media → Movies…",
+                find(SaveProgress.build(new ArrayList<>(), status, now, 20, false, commands,
+                        hidden), "veg").line);
     }
 
     private static void checking() {

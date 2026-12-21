@@ -422,11 +422,31 @@ def add_home_media_to_app(np, edit, p):
          "                            == org.schabi.newpipe.extractor.stream.StreamType.AUDIO_STREAM,\n"
          "                    null)\n"
          "    ),\n\n"
+         "    // NewPipe Sync: a Home Media video, put where it belongs by hand (LibraryMenu)\n"
+         "    HOME_MOVE(R.string.home_media_move, (fragment, item) ->\n"
+         "            org.schabi.newpipe.homemedia.LibraryMenu.move(fragment.requireActivity(),\n"
+         "                    item.getUrl(), item.getName())\n"
+         "    ),\n\n"
+         "    HOME_ADD_TO(R.string.home_media_add_to, (fragment, item) ->\n"
+         "            org.schabi.newpipe.homemedia.LibraryMenu.addTo(fragment.requireActivity(),\n"
+         "                    item.getUrl(), item.getName())\n"
+         "    ),\n\n"
+         "    HOME_TAKE_OUT(R.string.home_media_take_out, (fragment, item) -> {\n"
+         "        throw new UnsupportedOperationException(\"This needs to be implemented manually \"\n"
+         "                + \"by using InfoItemDialog.Builder.setAction()\");\n"
+         "    }),\n\n"
          "    DOWNLOAD(R.string.download, (fragment, item) ->\n")
     edit(java + "info_list/dialog/InfoItemDialog.java",
          "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n",
          "            if (org.schabi.newpipe.homemedia.SaveToHome.offered(infoItem.getServiceId())) {\n"
          "                addEntry(StreamDialogDefaultEntry.SAVE_TO_HOME_MEDIA);   // NewPipe Sync\n"
+         "            }\n"
+         "            // NewPipe Sync: a Home Media video: move it (songs stay in Music), add it\n"
+         "            if (org.schabi.newpipe.homemedia.LibraryMenu.offered(infoItem.getServiceId())) {\n"
+         "                if (!StreamTypeUtil.isAudio(infoItem.getStreamType())) {\n"
+         "                    addEntry(StreamDialogDefaultEntry.HOME_MOVE);\n"
+         "                }\n"
+         "                addEntry(StreamDialogDefaultEntry.HOME_ADD_TO);\n"
          "            }\n"
          "            addPlayWithKodiEntryIfNeeded();\n            addMarkAsWatchedEntryIfNeeded();\n")
     # … and a "Save to Home" button on a YouTube or Internet Archive video's page, beside Share
@@ -457,16 +477,31 @@ def add_home_media_to_app(np, edit, p):
     edit(detail,
          "                ShareUtils.openUrlInBrowser(requireContext(), info.getUrl())));\n",
          "                ShareUtils.openUrlInBrowser(requireContext(), info.getUrl())));\n"
-         "        binding.detailControlsSaveToHome.setOnClickListener(makeOnClickListener(info ->\n"
-         "                org.schabi.newpipe.homemedia.SaveToHome.ask(requireActivity(),\n"
+         "        // NewPipe Sync: Save to Home (YouTube, archive.org), or for a Home Media video\n"
+         "        // Move or add (to Movies, Shows or Saved videos; to a playlist or series)\n"
+         "        binding.detailControlsSaveToHome.setOnClickListener(makeOnClickListener(info -> {\n"
+         "            if (org.schabi.newpipe.homemedia.LibraryMenu.offered(info.getServiceId())) {\n"
+         "                org.schabi.newpipe.homemedia.LibraryMenu.menu(requireActivity(),\n"
          "                        info.getUrl(), info.getName(), info.getStreamType()\n"
-         "                                == StreamType.AUDIO_STREAM, null)));   // NewPipe Sync\n")
+         "                                == StreamType.AUDIO_STREAM);\n"
+         "                return;\n"
+         "            }\n"
+         "            org.schabi.newpipe.homemedia.SaveToHome.ask(requireActivity(),\n"
+         "                    info.getUrl(), info.getName(), info.getStreamType()\n"
+         "                            == StreamType.AUDIO_STREAM, null);\n"
+         "        }));\n")
     edit(detail,
          "        updateTabs(info);\n",
          "        updateTabs(info);\n"
-         "        binding.detailControlsSaveToHome.setVisibility(            // NewPipe Sync\n"
-         "                org.schabi.newpipe.homemedia.SaveToHome.offered(info.getServiceId())\n"
-         "                        ? View.VISIBLE : View.GONE);\n")
+         "        final boolean ownVideo =                                    // NewPipe Sync\n"
+         "                org.schabi.newpipe.homemedia.LibraryMenu.offered(info.getServiceId());\n"
+         "        binding.detailControlsSaveToHome.setVisibility(ownVideo\n"
+         "                || org.schabi.newpipe.homemedia.SaveToHome.offered(info.getServiceId())\n"
+         "                        ? View.VISIBLE : View.GONE);\n"
+         "        binding.detailControlsSaveToHome.setText(ownVideo\n"
+         "                ? R.string.home_media_move_short : R.string.save_to_home_short);\n"
+         "        binding.detailControlsSaveToHome.setContentDescription(getString(ownVideo\n"
+         "                ? R.string.home_media_move_short : R.string.save_to_home_media));\n")
     edit(detail,
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n",
          "            binding.detailControlsPlayWithKodi.setBackgroundColor(transparent);\n"
@@ -571,6 +606,20 @@ def add_home_media_to_app(np, edit, p):
          "            return;\n"
          "        }\n"
          "        showDeleteDialog(item.getOrderingName(), item);\n")
+    # … and inside one of the server's playlists or movie series, a video's long-press menu has
+    # "Remove from this playlist or series" (homemedia/LibraryMenu)
+    edit(java + "fragments/list/playlist/PlaylistFragment.java",
+         "            final InfoItemDialog.Builder dialogBuilder =\n"
+         "                    new InfoItemDialog.Builder(getActivity(), context, this, item);\n",
+         "            final InfoItemDialog.Builder dialogBuilder =\n"
+         "                    new InfoItemDialog.Builder(getActivity(), context, this, item);\n"
+         "            if (org.schabi.newpipe.homemedia.LibraryMenu.takeOutOffered(serviceId, url)) {\n"
+         "                dialogBuilder.addEntry(StreamDialogDefaultEntry.HOME_TAKE_OUT);\n"
+         "                dialogBuilder.setAction(StreamDialogDefaultEntry.HOME_TAKE_OUT,\n"
+         "                        (f, infoItem) -> org.schabi.newpipe.homemedia.LibraryMenu.takeOut(\n"
+         "                                requireActivity(), url, infoItem.getUrl(),\n"
+         "                                infoItem.getName(), this::reloadContent));\n"
+         "            }\n")
     # NewPipe bug (also in TeamNewPipe's dev branch on 2026-12-19): the player keeps calling a
     # video page whose views are gone (left with Back while it played, then background play from
     # a playlist) and the app crashes (NullPointerException, overlayPlayPauseButton). Skip those

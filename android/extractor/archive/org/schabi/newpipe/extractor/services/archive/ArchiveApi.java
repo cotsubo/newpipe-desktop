@@ -453,6 +453,21 @@ final class ArchiveApi {
     // Streams
     //////////////////////////////////////////////////////////////////////////*/
 
+    /**
+     * Matroska (.mkv): NewPipe Sync adds it to NewPipe Extractor's formats (apply.py); null in
+     * NewPipe Desktop's engine, whose extractor has none.
+     */
+    private static final MediaFormat MATROSKA = formatWithSuffix("mkv");
+
+    private static MediaFormat formatWithSuffix(final String suffix) {
+        for (final MediaFormat f : MediaFormat.values()) {
+            if (suffix.equals(f.getSuffix())) {
+                return f;
+            }
+        }
+        return null;
+    }
+
     static List<VideoStream> videoStreams(final String id, final Part part) {
         final List<JsonObject> files = new ArrayList<>(part.videos);
         // archive.org's own H.264 copies play everywhere: offer them first
@@ -470,13 +485,16 @@ final class ArchiveApi {
             final MediaFormat format;
             switch (ext(name)) {
                 case "mkv":
-                    format = MediaFormat.MATROSKA;
+                    format = MATROSKA;
                     break;
                 case "webm":
                     format = MediaFormat.WEBM;
                     break;
                 default:
                     format = MediaFormat.MPEG_4;
+            }
+            if (format == null) {
+                continue;       // .mkv where the extractor has no such format (NewPipe Desktop)
             }
             byLabel.put(label, new VideoStream.Builder()
                     .setId("ia-" + label + "-" + ext(name))

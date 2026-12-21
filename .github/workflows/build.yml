@@ -19,6 +19,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: sh packaging/linux/build-deb.sh
+      # what the Mac's player is offered of a Home Media film or song (no server needed)
+      - run: bash backend/test/run.sh
       - uses: actions/upload-artifact@v7
         with:
           name: newpipe-desktop-debian

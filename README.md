@@ -28,7 +28,34 @@ What it does:
   you haven't heard lately first and those you just heard last (your watch history), and never
   one artist twice in a row when the playlist allows it. The same order as NewPipe Sync's on the
   phone. Settings → Smart shuffle off makes it plain random.
+- **Home Media** (sidebar): the family's own movies, shows, courses and music on the Jellyfin
+  server, as NewPipe Sync shows them on the phone (the same code): Movies (Recently added first,
+  each series as one entry, Category and Sort), Continue watching, Saved videos, Courses, Shows,
+  Music (albums), Playlists and Recently added, and search. Films play as they are when the Mac
+  can (MP4/MOV with H.264 or HEVC), else repackaged for the Mac without losing quality (an MKV,
+  or sound the Mac doesn't play, such as DTS), with smaller copies the server makes on the fly
+  (1080p to 360p) in the video page's **Quality** button. It starts with the best quality that
+  keeps ahead of your connection (measured, as Smart Play does on the phone). Captions, chapters,
+  "Next" (the next lesson, episode or song), background play and the queue work as for any video.
+  The server is told where you are, so Continue watching, the TV and the phone pick up where you
+  stopped, and a film you stopped part-way elsewhere picks up there. Download saves the original
+  file. Sign in once in Settings → **Home Media** (a code you approve in a Jellyfin app, or user
+  name and password); the Mac finds the server on the home Wi-Fi by itself (it has no
+  Tailscale): the address that worked last, then Jellyfin's discovery, then a look round the
+  home network for the family server's id.
+- **Internet Archive** (sidebar): archive.org's public-domain films, TV, cartoons, LibriVox
+  audiobooks and old-time radio, as in NewPipe Sync: the same categories and search filters; an
+  audiobook or radio series opens as a playlist of its chapters.
+- **Save to Home Media**, as on the phone: on a YouTube or Internet Archive video's page (or its
+  ⋮ menu), *Save to Home*: the laptop downloads it into Home Media as a video, song or audiobook
+  (archive.org films and torrents also as a movie or TV show). A YouTube playlist's page has
+  *Save to Home Media* for the whole playlist (songs or videos), kept as a playlist. A magnet
+  link or `.torrent` address pasted into the search box is saved the same way. **Saving to Home
+  Media** (under Home Media in the sidebar) shows each save with a bar, saves made on the phone
+  too, with Stop, Delete, Don't send and Ask again as on the phone.
 - **Search, channels, playlists, comments, Trending** (the topic lists YouTube still has).
+  The search page has YouTube, Home Media and Internet Archive at the top; on Home Media's and
+  the Archive's pages the search box searches there.
 - **Library**: subscriptions, feed groups, local playlists, saved playlists, watch and
   search history, all in NewPipe's layout.
 - **Import and export of NewPipe backups**: replace everything, or merge into what's here.
@@ -91,7 +118,10 @@ linux/     the Linux window: GTK 3 + WebKitGTK (Python)
 mac/       the macOS window: AppKit + WKWebView (Swift)
 sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
            (sync/test/run.sh)
-android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release
+android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release.
+           The engine also compiles NewPipe Sync's Home Media and Internet Archive services
+           (android/extractor/home, android/extractor/archive) and its Saving to Home Media
+           rows (SaveProgress.java): one copy of that code for both apps
 docs/      the page the phone pairing code opens (GitHub Pages)
 packaging/ Debian package and macOS app/dmg build scripts, icons
 ```

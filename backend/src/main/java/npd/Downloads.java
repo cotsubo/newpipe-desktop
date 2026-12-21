@@ -60,6 +60,15 @@ final class Downloads {
         StreamInfo get(String url, boolean fresh) throws Exception;
     }
 
+    /** Home Media and Internet Archive items: files downloaded as they are. */
+    interface FileSource {
+        /** What can be downloaded: [{id, label, size, ext}]. */
+        JsonArray choices(String url) throws Exception;
+
+        /** Where one of those is now: {url, ext, size}. */
+        JsonObject resolve(String url, String id) throws Exception;
+    }
+
     /** Per request; YouTube serves ranges of a few MB at full speed and slows down longer ones. */
     private static final long CHUNK = 8L << 20;
     private static final int PARALLEL = 2;
@@ -70,6 +79,7 @@ final class Downloads {
     private final Settings settings;
     private final HttpDownloader downloader;
     private final InfoSource infos;
+    private final FileSource files;
     private final Map<String, Job> jobs = new LinkedHashMap<>();   // guarded by this
     private final ExecutorService pool = Executors.newFixedThreadPool(PARALLEL, r -> {
         final Thread t = new Thread(r, "download");
@@ -83,7 +93,7 @@ final class Downloads {
         String title;
         String uploader;
         String thumbnail;
-        String kind;          // video | audio | captions
+        String kind;          // video | audio | captions | file (Home Media, Internet Archive: as it is)
         String choice;        // video: "v:<itag>" (picture + sound) or "p:<itag>" (one file); audio: m4a | opus; captions: srt | vtt
         String track;         // audio track id (language), null = the preferred one
         int caption = -1;     // index in the video's subtitles
@@ -120,18 +130,25 @@ final class Downloads {
     }
 
     Downloads(final Path dataDir, final Settings settings, final HttpDownloader downloader,
-              final InfoSource infos) {
+              final InfoSource infos, final FileSource files) {
         this.listFile = dataDir.resolve("downloads.json");
         this.workDir = dataDir.resolve("downloads");
         this.settings = settings;
         this.downloader = downloader;
         this.infos = infos;
+        this.files = files;
         load();
     }
 
     // ------------------------------------------------------------------ choices for the dialog
 
     JsonObject options(final String url) throws Exception {
+        if (!Services.isYouTube(url)) {
+            final StreamInfo info = infos.get(url, false);
+            return obj("url", info.getUrl(), "title", info.getName(), "live", false, "files", files.choices(info.getUrl()),
+                    "videos", new JsonArray(), "audios", new JsonArray(), "tracks", new JsonArray(), "track", null,
+                    "captions", new JsonArray(), "folder", folder().toString());
+        }
         final StreamInfo info = infos.get(url, false);
         final String track = defaultTrack(info);
         final JsonArray videos = new JsonArray();
@@ -223,10 +240,12 @@ final class Downloads {
         j.status = "queued";
         j.created = System.currentTimeMillis();
         final String name = spec.getString("name", "").isBlank() ? j.title : spec.getString("name");
-        if (!List.of("video", "audio", "captions").contains(j.kind)) {
+        if (!List.of("video", "audio", "captions", "file").contains(j.kind)) {
             throw new IllegalArgumentException("unknown kind of download");
         }
-        j.file = folder().resolve(safeName(name) + "." + extension(j, info)).toString();
+        final String ext = "file".equals(j.kind) ? safeExt(files.resolve(j.url, j.choice).getString("ext", "bin"))
+                : extension(j, info);
+        j.file = folder().resolve(safeName(name) + "." + ext).toString();
         synchronized (this) {
             jobs.put(j.id, j);
             save();
@@ -347,6 +366,8 @@ final class Downloads {
         try {
             if ("captions".equals(j.kind)) {
                 captions(j);
+            } else if ("file".equals(j.kind)) {
+                file(j);
             } else {
                 media(j);
             }
@@ -444,6 +465,79 @@ final class Downloads {
         }
         j.total = Math.max(j.total, before);
         finish(j, info, dir);
+    }
+
+    /**
+     * A Home Media or Internet Archive file, as it is: one connection, carrying on from what is
+     * already downloaded (the address is asked for again each time: the server's may change).
+     */
+    private void file(final Job j) throws Exception {
+        final JsonObject f = files.resolve(j.url, j.choice);
+        final Path dir = workDir.resolve(j.id);
+        Files.createDirectories(dir);
+        final Path part = dir.resolve("file");
+        long have = Files.exists(part) ? Files.size(part) : 0;
+        final long size = f.getLong("size", -1);
+        if (size > 0) {
+            j.total = size;
+        }
+        if (size > 0 && have == size) {
+            place(j, part);
+            return;
+        }
+        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(f.getString("url")))
+                .timeout(Duration.ofSeconds(60)).header("User-Agent", HttpDownloader.USER_AGENT);
+        if (have > 0) {
+            b.header("Range", "bytes=" + have + "-");
+        }
+        final HttpResponse<InputStream> r = downloader.client().send(b.GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        try (InputStream in = r.body()) {
+            if (r.statusCode() == 416 && size > 0 && have >= size) {
+                place(j, part);
+                return;
+            }
+            if (r.statusCode() >= 400) {
+                throw new IOException("The server answered " + r.statusCode() + ".");
+            }
+            final boolean append = have > 0 && r.statusCode() == 206;
+            if (!append) {
+                have = 0;   // the server sent it from the start
+            }
+            final var m = CONTENT_RANGE.matcher(r.headers().firstValue("content-range").orElse(""));
+            if (m.matches()) {
+                j.total = Long.parseLong(m.group(1));
+            } else if (!append) {
+                final long len = r.headers().firstValueAsLong("content-length").orElse(-1);
+                if (len > 0) {
+                    j.total = len;
+                }
+            }
+            try (OutputStream out = Files.newOutputStream(part, append
+                    ? new java.nio.file.OpenOption[]{StandardOpenOption.CREATE, StandardOpenOption.APPEND}
+                    : new java.nio.file.OpenOption[]{StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                    StandardOpenOption.WRITE})) {
+                final byte[] buf = new byte[256 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    if (j.stop) {
+                        throw new Stopped();
+                    }
+                    out.write(buf, 0, n);
+                    have += n;
+                    progress(j, have);
+                }
+            }
+        }
+        if (j.total > 0 && have < j.total) {
+            throw new IOException("The download broke off; resume it to carry on.");
+        }
+        j.total = Math.max(j.total, have);
+        place(j, part);
+    }
+
+    private static String safeExt(final String ext) {
+        final String e = ext == null ? "" : ext.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        return e.isEmpty() || e.length() > 5 ? "bin" : e;
     }
 
     private static final String GONE = "YouTube no longer offers the chosen stream; start the download again.";
@@ -1124,6 +1218,15 @@ final class Downloads {
         return n;
     }
 
+    private long fileBytes(final Job j) {
+        try {
+            final Path part = workDir.resolve(j.id).resolve("file");
+            return Files.exists(part) ? Files.size(part) : 0;
+        } catch (final IOException e) {
+            return 0;
+        }
+    }
+
     private void deleteParts(final Job j) {
         final Path dir = workDir.resolve(j.id);
         try (var files = Files.exists(dir) ? Files.list(dir) : java.util.stream.Stream.<Path>empty()) {
@@ -1200,7 +1303,7 @@ final class Downloads {
                     j.status = "paused";   // NewPipe closed while it ran: carry on when asked
                 }
                 if (!"done".equals(j.status)) {
-                    j.done = partBytes(j);   // what is on disk, not the last saved figure
+                    j.done = "file".equals(j.kind) ? fileBytes(j) : partBytes(j);   // what is on disk
                 }
                 jobs.put(j.id, j);
             }

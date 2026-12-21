@@ -232,9 +232,10 @@ public final class Db implements AutoCloseable {
     /** Insert or update a video, following NewPipe's StreamDAO.upsert rules. */
     public synchronized long upsertStream(final StreamRow s) throws Exception {
         return tx(() -> {
+            final int service = Services.idOf(s.url());
             final Map<String, Object> old = one("SELECT uid, upload_date, textual_upload_date,"
                     + " is_upload_date_approximation, duration FROM streams"
-                    + " WHERE service_id = ? AND url = ?", YOUTUBE, s.url());
+                    + " WHERE service_id = ? AND url = ?", service, s.url());
             Long uploadDate = s.uploadDate();
             String textual = s.textualUploadDate();
             Object approx = s.uploadDateApprox();
@@ -244,7 +245,7 @@ public final class Db implements AutoCloseable {
                                 + " uploader, uploader_url, thumbnail_url, view_count,"
                                 + " textual_upload_date, upload_date, is_upload_date_approximation)"
                                 + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        YOUTUBE, s.url(), nz(s.title()), nz(s.streamType(), "VIDEO_STREAM"),
+                        service, s.url(), nz(s.title()), nz(s.streamType(), "VIDEO_STREAM"),
                         duration, nz(s.uploader()), s.uploaderUrl(), s.thumbnailUrl(),
                         s.viewCount(), textual, uploadDate, approx);
             }
@@ -280,7 +281,7 @@ public final class Db implements AutoCloseable {
 
     public synchronized Long streamId(final String url) throws SQLException {
         final Map<String, Object> r = one("SELECT uid FROM streams WHERE service_id = ? AND url = ?",
-                YOUTUBE, url);
+                Services.idOf(url), url);
         return r == null ? null : asLong(r.get("uid"));
     }
 
@@ -326,7 +327,7 @@ public final class Db implements AutoCloseable {
 
     public synchronized long progressOf(final String url) throws SQLException {
         return scalar("SELECT st.progress_time FROM stream_state st JOIN streams s"
-                + " ON s.uid = st.stream_id WHERE s.service_id = ? AND s.url = ?", YOUTUBE, url);
+                + " ON s.uid = st.stream_id WHERE s.service_id = ? AND s.url = ?", Services.idOf(url), url);
     }
 
     public synchronized List<Map<String, Object>> history(final int limit, final int offset,
@@ -657,14 +658,14 @@ public final class Db implements AutoCloseable {
     // ------------------------------------------------------------------ remote playlists
 
     public synchronized List<Map<String, Object>> remotePlaylists() throws SQLException {
-        return query("SELECT uid, name, url, thumbnail_url, uploader, stream_count, display_index"
-                + " FROM remote_playlists WHERE service_id = ? ORDER BY display_index,"
-                + " name COLLATE NOCASE", YOUTUBE);
+        // every service's (Home Media and Internet Archive ones come from the phone, or from here)
+        return query("SELECT uid, service_id, name, url, thumbnail_url, uploader, stream_count, display_index"
+                + " FROM remote_playlists ORDER BY display_index, name COLLATE NOCASE");
     }
 
     public synchronized boolean isBookmarked(final String url) throws SQLException {
         return scalar("SELECT COUNT(*) FROM remote_playlists WHERE service_id = ? AND url = ?",
-                YOUTUBE, url) > 0;
+                Services.idOf(url), url) > 0;
     }
 
     public synchronized void bookmark(final String url, final String name, final String thumb,
@@ -673,11 +674,11 @@ public final class Db implements AutoCloseable {
                 + " display_index, stream_count) VALUES (?,?,?,?,?,-1,?)"
                 + " ON CONFLICT(service_id, url) DO UPDATE SET name = excluded.name,"
                 + " thumbnail_url = excluded.thumbnail_url, uploader = excluded.uploader,"
-                + " stream_count = excluded.stream_count", YOUTUBE, name, url, thumb, uploader, count);
+                + " stream_count = excluded.stream_count", Services.idOf(url), name, url, thumb, uploader, count);
     }
 
     public synchronized void unbookmark(final String url) throws SQLException {
-        exec("DELETE FROM remote_playlists WHERE service_id = ? AND url = ?", YOUTUBE, url);
+        exec("DELETE FROM remote_playlists WHERE service_id = ? AND url = ?", Services.idOf(url), url);
     }
 
     // ------------------------------------------------------------------ stats

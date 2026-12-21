@@ -14,6 +14,7 @@ import org.schabi.newpipe.R;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.StreamingService;
+import org.schabi.newpipe.extractor.localization.DateWrapper;
 import org.schabi.newpipe.extractor.services.home.HomeMusic;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamType;
@@ -23,6 +24,7 @@ import org.schabi.newpipe.player.playqueue.PlayQueueItem;
 import org.schabi.newpipe.util.NavigationHelper;
 import org.schabi.newpipe.util.SparseItemUtil;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -39,9 +41,13 @@ import io.reactivex.rxjava3.schedulers.Schedulers;
  * <li>"Show channel details" is gone (it opened a broken page: no channel there). A Home Media
  * song has "Go to album" instead, an episode "Go to show".</li>
  * <li>"Open in browser" on Home Media says where it opens: "Open in Jellyfin".</li>
+ * <li>A Home Media song or episode is added to "a Home Media playlist" (only movies go in a
+ * movie series).</li>
  * </ul>
  * For everyone: a live stream has no Download or Save to Home Media (neither works on something
- * still going), and a song (sound only) is "Mark as played", not watched. Applied in
+ * still going); a premiere or stream still to come has nothing that plays, downloads or marks it
+ * (only Add to playlist, Share, Open in browser, the channel); a song (sound only) is "Mark as
+ * played", not watched. Applied in
  * {@code InfoItemDialog.Builder.create()} (every stream's long-press menu: lists, playlists,
  * history, the feed) and in the play queue's item menu (android/apply.py).
  */
@@ -67,6 +73,13 @@ public final class MenuFit {
         return type == StreamType.LIVE_STREAM || type == StreamType.AUDIO_LIVE_STREAM;
     }
 
+    /** A premiere or live stream still to come ("2 days from now" in the feed). */
+    private static boolean isUpcoming(@NonNull final StreamInfoItem item) {
+        final DateWrapper date = item.getUploadDate();
+        return date != null && !date.isApproximation()
+                && date.getInstant().isAfter(Instant.now().plusSeconds(60));
+    }
+
     private static boolean isHomeMedia(final int serviceId) {
         return serviceId == ServiceList.HomeMedia.getServiceId();
     }
@@ -80,9 +93,18 @@ public final class MenuFit {
             final boolean live = isLive(item.getStreamType());
             final boolean audio = item.getStreamType() == StreamType.AUDIO_STREAM;
             final boolean home = isHomeMedia(service);
+            final boolean upcoming = isUpcoming(item);
             for (int i = entries.size() - 1; i >= 0; i--) {
                 final int what = entries.get(i).resource;
-                if (what == R.string.show_channel_details && !channels) {
+                if (upcoming && (what == R.string.start_here_on_background
+                        || what == R.string.start_here_on_popup
+                        || what == R.string.enqueue_stream
+                        || what == R.string.enqueue_next_stream
+                        || what == R.string.download
+                        || what == R.string.save_to_home_media
+                        || what == R.string.mark_as_watched)) {
+                    entries.remove(i);       // a premiere or stream that hasn't started yet
+                } else if (what == R.string.show_channel_details && !channels) {
                     final StreamDialogEntry instead = home ? goTo(item) : null;
                     if (instead != null) {
                         entries.set(i, instead);
@@ -99,6 +121,10 @@ public final class MenuFit {
                 } else if (what == R.string.mark_as_watched && audio) {
                     entries.set(i, new StreamDialogEntry(R.string.npsync_mark_as_played,
                             StreamDialogDefaultEntry.MARK_AS_WATCHED.action));
+                } else if (what == R.string.home_media_add_to && !mayBeMovie(item)) {
+                    // only a movie can go in a movie series: a song or episode, a playlist
+                    entries.set(i, new StreamDialogEntry(R.string.npsync_home_add_to_playlist,
+                            StreamDialogDefaultEntry.HOME_ADD_TO.action));
                 } else if (what == R.string.open_in_browser && home) {
                     entries.set(i, new StreamDialogEntry(R.string.npsync_open_in_jellyfin,
                             StreamDialogDefaultEntry.OPEN_IN_BROWSER.action));
@@ -133,6 +159,12 @@ public final class MenuFit {
                         NavigationHelper.openChannelFragment(fragment, item, url);
                     }
                 });
+    }
+
+    /** A Home Media item that may be a movie: not a song, not an episode. */
+    private static boolean mayBeMovie(final StreamInfoItem item) {
+        final String line = item.getUploaderName() == null ? "" : item.getUploaderName();
+        return item.getStreamType() != StreamType.AUDIO_STREAM && !EPISODE.matcher(line).matches();
     }
 
     /** "Go to album" for a Home Media song, "Go to show" for an episode; else nothing. */

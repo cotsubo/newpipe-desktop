@@ -151,6 +151,7 @@ public final class MusicLibrary {
     //////////////////////////////////////////////////////////////////////////*/
 
     private static Snapshot build(final Context app) throws Exception {
+        final long t0 = System.currentTimeMillis();
         final List<MusicSong> all = new ArrayList<>();
         final Map<Long, MusicSong> byUid = new HashMap<>();
         // 1. this phone: what is in your playlists, and what you played
@@ -198,6 +199,7 @@ public final class MusicLibrary {
             }
         }
 
+        final long t1 = System.currentTimeMillis();
         // 2. Home Media's music
         boolean home = false;
         String homeProblem = "";
@@ -226,6 +228,7 @@ public final class MusicLibrary {
             }
         }
 
+        final long t2 = System.currentTimeMillis();
         // 3. what was learned, your choices, the log's plays and skips
         final Map<String, PlayLog.Learned> learned = PlayLog.learned(app);
         final Map<String, String> choices = PlayLog.choices(app);
@@ -272,8 +275,11 @@ public final class MusicLibrary {
         }
 
         // 4. sort into genres, each song once
+        final long t3 = System.currentTimeMillis();
         MusicGenres.classify(all);
         final List<MusicSong> distinct = MusicGenres.distinct(all);
+        Log.i(TAG, "Library: " + all.size() + " items; this phone " + (t1 - t0) + " ms, Home Media "
+                + (t2 - t1) + " ms, sorting " + (System.currentTimeMillis() - t3) + " ms");
         final Map<String, MusicSong> keyToSong = new HashMap<>();
         final List<MusicSong> music = new ArrayList<>();
         for (final MusicSong s : distinct) {

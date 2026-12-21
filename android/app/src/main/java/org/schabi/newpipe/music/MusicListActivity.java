@@ -48,6 +48,7 @@ public final class MusicListActivity extends AppCompatActivity {
     static final String PLAYLIST = "playlist";
     static final String ALL = "all";
     static final String SEARCH = "search";
+    static final String ALBUM = "album";
 
     private static final String EXTRA_KIND = "kind";
     private static final String EXTRA_KEY = "key";
@@ -235,6 +236,13 @@ public final class MusicListActivity extends AppCompatActivity {
                 }
                 break;
             }
+            case ALBUM:
+                for (final MusicSong s : lib.songs) {
+                    if (key.equals(albumKey(s))) {
+                        out.add(s);
+                    }
+                }
+                break;
             case SEARCH: {
                 final String q = MusicGenres.norm(key);
                 for (final MusicSong s : lib.songs) {
@@ -251,6 +259,11 @@ public final class MusicListActivity extends AppCompatActivity {
                 break;
         }
         return out;
+    }
+
+    /** An album's key: its name and artist (Home Media's songs). */
+    static String albumKey(final MusicSong s) {
+        return s.album.isEmpty() ? "" : s.album + "\u001f" + s.albumArtist;
     }
 
     private void playMix() {
@@ -281,7 +294,8 @@ public final class MusicListActivity extends AppCompatActivity {
         if (!sortable()) {
             return "own";
         }
-        final String fallback = PLAYLIST.equals(kind) || SEARCH.equals(kind) ? "own"
+        final String fallback = PLAYLIST.equals(kind) || SEARCH.equals(kind)
+                || ALBUM.equals(kind) ? "own"
                 : GENRE.equals(kind) ? "artist" : "az";
         return prefs().getString("sort_" + kind, fallback);
     }
@@ -432,7 +446,8 @@ public final class MusicListActivity extends AppCompatActivity {
             }
             final int index = position - 1;
             final MusicSong s = songs.get(index);
-            final String extra = GENRE.equals(kind) ? null : MusicGenres.label(s.genre);
+            final String extra = GENRE.equals(kind) ? null
+                    : MusicGenres.label(MIX.equals(kind) ? s.flowGroup() : s.genre);
             box.addView(MusicUi.songRow(MusicListActivity.this, s, false, extra,
                     () -> MusicPlay.play(MusicListActivity.this, songs, index, false, title),
                     () -> MusicUi.songMenu(MusicListActivity.this, s,

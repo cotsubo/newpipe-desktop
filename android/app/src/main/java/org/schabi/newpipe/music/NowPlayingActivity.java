@@ -189,7 +189,8 @@ public final class NowPlayingActivity extends AppCompatActivity {
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(MusicUi.accent(c));
         playPause.setBackground(circle);
-        playPause.setImageTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        playPause.setImageTintList(android.content.res.ColorStateList.valueOf(
+                MusicUi.onColor(MusicUi.accent(c))));
         final ImageButton next = MusicUi.iconButton(c, R.drawable.ic_next, "Next", 56);
         repeat = MusicUi.iconButton(c, com.google.android.exoplayer2.ui.R.drawable
                 .exo_controls_repeat_off, "Repeat", 48);

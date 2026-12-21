@@ -15,8 +15,9 @@ import java.util.Set;
  * Kids &amp; family, or one genre), sorted A–Z, by when it was added, by year or by rating. A–Z
  * groups a series: two or more of its movies become one collection (the server's "BoxSet", from
  * TMDB's "belongs to collection"), opening as a playlist in release order; a movie that is the
- * only one of its collection here stays a movie of its own. The other orders list the movies
- * themselves.
+ * only one of its collection here stays a movie of its own. A movie in two collections shows
+ * under one: a series made by hand before one the server made by itself, a bigger one before a
+ * smaller one. The other orders list the movies themselves.
  *
  * <p>Plain Java (no server, no JSON), so android/movies-test checks it on a computer.</p>
  */
@@ -81,13 +82,21 @@ final class MovieShelf {
         final String name;
         final String sortName;
         final List<String> movieIds;
+        /** The server made it by itself (the movie database's own set), not a person. */
+        final boolean automatic;
 
         Collection(final String id, final String name, final String sortName,
                    final List<String> movieIds) {
+            this(id, name, sortName, movieIds, false);
+        }
+
+        Collection(final String id, final String name, final String sortName,
+                   final List<String> movieIds, final boolean automatic) {
             this.id = id;
             this.name = name == null ? "" : name;
             this.sortName = sortName == null || sortName.isEmpty() ? this.name : sortName;
             this.movieIds = movieIds == null ? List.of() : movieIds;
+            this.automatic = automatic;
         }
     }
 
@@ -206,8 +215,24 @@ final class MovieShelf {
         for (final Movie m : shown) {
             byId.put(m.id, m);
         }
-        final Set<String> grouped = new HashSet<>();
+        // A movie in two series shows under one: a series made by hand (VeggieTales: LarryBoy)
+        // before one the server made by itself (the movie database's "LarryBoy: The Cartoon
+        // Adventures", three of the same films), a bigger one before a smaller one.
+        final Map<Collection, Integer> here = new HashMap<>();
         for (final Collection c : collections) {
+            int n = 0;
+            for (final String id : new HashSet<>(c.movieIds)) {
+                if (byId.containsKey(id)) {
+                    n++;
+                }
+            }
+            here.put(c, n);
+        }
+        final List<Collection> inTurn = new ArrayList<>(collections);
+        inTurn.sort(Comparator.<Collection, Boolean>comparing(c -> c.automatic)
+                .thenComparing(c -> -here.get(c)));
+        final Set<String> grouped = new HashSet<>();
+        for (final Collection c : inTurn) {
             final List<Movie> members = new ArrayList<>();
             for (final String id : c.movieIds) {
                 final Movie m = byId.get(id);

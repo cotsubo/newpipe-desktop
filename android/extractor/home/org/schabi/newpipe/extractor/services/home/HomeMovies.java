@@ -149,7 +149,7 @@ final class HomeMovies {
         final Map<String, JsonObject> items = new HashMap<>();
         for (final Object o : HomeMediaConfig.items(HomeMediaConfig.getJson("/Items?userId="
                 + uid + "&Recursive=true&IncludeItemTypes=BoxSet&SortBy=SortName&"
-                + HomeItems.FIELDS.replace("Fields=", "Fields=SortName,")))) {
+                + HomeItems.FIELDS.replace("Fields=", "Fields=SortName,ProviderIds,")))) {
             final JsonObject box = (JsonObject) o;
             final String id = box.getString("Id", "");
             if (id.isEmpty()) {
@@ -165,7 +165,7 @@ final class HomeMovies {
                 }
             }
             found.add(new MovieShelf.Collection(id, box.getString("Name", ""),
-                    box.getString("SortName", ""), members));
+                    box.getString("SortName", ""), members, automatic(box)));
             items.put(id, box);
         }
         collections = found;
@@ -173,6 +173,25 @@ final class HomeMovies {
         collectionsAt = now;
         collectionsUser = uid;
         return found;
+    }
+
+    /**
+     * Whether the server made this collection by itself: it then carries the movie database's
+     * id for the set (collections made by hand, on the phone or the laptop, carry none).
+     */
+    static boolean automatic(final JsonObject box) {
+        final JsonObject ids = box.getObject("ProviderIds");
+        if (ids == null) {
+            return false;
+        }
+        for (final Map.Entry<String, Object> e : ids.entrySet()) {
+            final String key = e.getKey().toLowerCase(java.util.Locale.ROOT);
+            if ((key.equals("tmdb") || key.equals("tmdbcollection"))
+                    && e.getValue() != null && !e.getValue().toString().trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A series' row: the server's collection, counting the movies of it shown. */

@@ -116,8 +116,9 @@ collections" on, for Jellyfin's own apps, a list that doesn't say so comes back 
 in place of their movies. The layout is tested on a
 computer: `android/movies-test/run.sh` (also in CI). A family of films can be split by kind, each
 kind a series of its own (VeggieTales, VeggieTales: LarryBoy, VeggieTales: Silly Songs,
-VeggieTales: The Movies): a film belongs to one series only, since it is shown under the first
-series that has it.
+VeggieTales: The Movies). A film is shown under one series only: when it is in two, a series
+made by hand wins over one the server made by itself (a collection that carries the movie
+database's id, like its "LarryBoy: The Cartoon Adventures"), and a bigger one over a smaller.
 
 Only categories with something in them are shown. NewPipe Sync tells the server where you are
 (start, every 15 s, stop), so the TV's Jellyfin app and "Continue watching" pick up where you

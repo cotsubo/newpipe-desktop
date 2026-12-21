@@ -491,6 +491,36 @@ public final class HomeMediaConfig {
      */
     public static void sendCommand(final String id, final String action, final String target,
                                    final long atSeconds) throws IOException, ExtractionException {
+        // written, then read back: twice at most, so a write lost on the way isn't taken as sent
+        for (int attempt = 0; attempt < 2; attempt++) {
+            writeCommand(id, action, target, atSeconds);
+            if (hasCommand(id)) {
+                return;
+            }
+        }
+        throw new ExtractionException("The server didn't keep the request; it is tried again");
+    }
+
+    private static boolean hasCommand(final String id) throws IOException, ExtractionException {
+        final JsonObject custom = getJson(INBOX + "?userId=" + userId + "&client=newpipe-sync")
+                .getObject("CustomPrefs");
+        if (custom == null) {
+            return false;
+        }
+        try {
+            for (final Object o : JsonParser.array().from(custom.getString("commands", "[]"))) {
+                if (o instanceof JsonObject && id.equals(((JsonObject) o).getString("id"))) {
+                    return true;
+                }
+            }
+        } catch (final JsonParserException e) {
+            return false;
+        }
+        return false;
+    }
+
+    private static void writeCommand(final String id, final String action, final String target,
+                                     final long atSeconds) throws IOException, ExtractionException {
         final String path = INBOX + "?userId=" + userId + "&client=newpipe-sync";
         final JsonObject prefs = getJson(path);
         JsonObject custom = prefs.getObject("CustomPrefs");

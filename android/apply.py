@@ -626,12 +626,14 @@ def add_home_media_to_app(np, edit, p):
 
 def add_find_torrents(np, edit):
     """Find torrents (Torrent Finder's search: your sites, Jackett/Prowlarr/Torznab feeds and
-    the Internet Archive; what it finds is saved to Home Media) in the menu, after History."""
+    the Internet Archive; what it finds is saved to Home Media) in the menu, after History, and
+    under it Saving to Home Media (each save's bar, stop and delete: homemedia/SavesActivity)."""
     main = "app/src/main/java/org/schabi/newpipe/MainActivity.java"
     edit(main,
          "    private static final int ITEM_ID_HISTORY = -5;\n",
          "    private static final int ITEM_ID_HISTORY = -5;\n"
-         "    private static final int ITEM_ID_TORRENTS = -6;  // NewPipe Sync: Find torrents\n")
+         "    private static final int ITEM_ID_TORRENTS = -6;  // NewPipe Sync: Find torrents\n"
+         "    private static final int ITEM_ID_HOME_SAVES = -7;  // NewPipe Sync: Saving to Home…\n")
     edit(main,
          "                .add(R.id.menu_tabs_group, ITEM_ID_HISTORY, ORDER, R.string.action_history)\n"
          "                .setIcon(R.drawable.ic_history);\n",
@@ -639,7 +641,11 @@ def add_find_torrents(np, edit):
          "                .setIcon(R.drawable.ic_history);\n"
          "        drawerLayoutBinding.navigation.getMenu()\n"
          "                .add(R.id.menu_tabs_group, ITEM_ID_TORRENTS, ORDER, \"Find torrents\")\n"
-         "                .setIcon(R.drawable.ic_search);\n")
+         "                .setIcon(R.drawable.ic_search);\n"
+         "        drawerLayoutBinding.navigation.getMenu()\n"
+         "                .add(R.id.menu_tabs_group, ITEM_ID_HOME_SAVES, ORDER,\n"
+         "                        \"Saving to Home Media\")\n"
+         "                .setIcon(R.drawable.ic_cloud_download);\n")
     edit(main,
          "            case ITEM_ID_HISTORY:\n"
          "                NavigationHelper.openStatisticFragment(getSupportFragmentManager());\n"
@@ -650,6 +656,9 @@ def add_find_torrents(np, edit):
          "            case ITEM_ID_TORRENTS:\n"
          "                startActivity(new android.content.Intent(this,\n"
          "                        org.schabi.newpipe.torrents.TorrentsActivity.class));\n"
+         "                break;\n"
+         "            case ITEM_ID_HOME_SAVES:\n"
+         "                org.schabi.newpipe.homemedia.SavesActivity.open(this, 0);\n"
          "                break;\n")
     activities = "".join(
         "        <activity\n"

@@ -138,16 +138,19 @@ Music, audiobooks in Audiobookshelf, ebooks in Audiobookshelf's Ebooks.
 can see it is on its way: still on this phone (sent when the server can be reached), sent but not
 picked up by the laptop yet, in the laptop's queue (its place in line), downloading (the bar fills:
 percent, size, speed, time left, seeders), then saved or failed with the laptop's reason. It opens
-by itself after you save a torrent (Find torrents, a magnet link, a shared link), and from Find
-torrents' menu, the "… saved to Home Media" line of an automatic search, and Settings → Home media →
-Saving to Home Media. While open it looks again every 4 s and sends what waits on the phone. The
+by itself after you save a torrent (Find torrents, a magnet link, a shared link), and from the
+main menu (☰ → Saving to Home Media, under Find torrents, from 0.29.3-sync.16), Find torrents'
+menu, the "… saved to Home Media" line of an automatic search, and Settings → Home media →
+Saving to Home Media. (NewPipe's own Downloads is what this phone downloaded, not the laptop.) While open it looks again every 4 s and sends what waits on the phone. The
 laptop writes how each request is doing into `npsync-inbox-status` (`{id: {state, title, kind,
 message, at}}`, its newest 30); newer laptops add state `queued` with `position`, and `progress`,
 `done`, `size`, `speed`, `eta`, `peers`, `seeders` and `updated` (a 10 s heartbeat; quiet for 2 min
 is said). Without those the bar reads the message ("33% of 16.9 GB", "3 of 12"). The logic
 (`SaveProgress.java`) is tested on a computer: `android/saves-test/run.sh` (also in CI).
 
-Tap a save there (from 0.29.3-sync.15) to **stop** it (on its way: the laptop stops downloading
+Each row has a button (from 0.29.3-sync.16): **Stop** while it is on its way, **Delete** once it
+is saved or failed, **Don't send** while it is still on the phone, **Ask again** when the laptop
+hasn't answered for 2 min. Tap a save (from 0.29.3-sync.15) to **stop** it (on its way: the laptop stops downloading
 it and deletes what it got; a whole playlist keeps the videos already saved), **delete** it (saved:
 the laptop deletes its files, or the playlist and its folder, from Home Media on every device;
 failed: what it had downloaded), **not send** it (still on the phone), or **take it off the list**
@@ -156,7 +159,11 @@ requests, under `commands` in `npsync-inbox` (`[{id, action: "stop"|"delete", ta
 id>, at}]`, its last 50, kept on the phone until sent); the laptop answers on the target's status
 entry: state `stopped` or `deleted`, and `command: {id, ok, message}` (`ok: false` says why it
 couldn't). Until then the row says "Stopping it on the laptop…" (after 2 min without an answer it
-says so).
+says so, and a tap asks again). A stop or delete goes at once, on its own thread, even if you leave
+the screen, and is read back from the server after it is written (written again if it isn't
+there; still missing, it waits on the phone and is tried again). If the laptop answers `ok: true` but the entry is still queued or downloading (or still
+saved, for a delete), the row says so ("The laptop said it stopped this, but it is still going")
+and can be stopped again.
 
 **Whole YouTube playlists**: on a YouTube playlist's page, *Save to Home Media* (under Play all;
 shown when signed in), or long-press a playlist in a list (search, a channel's playlists, or a

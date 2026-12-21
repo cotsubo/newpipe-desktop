@@ -89,6 +89,8 @@ public final class SaveProgress {
         public final boolean playlist;
         /** "stop" or "delete" while the laptop hasn't done it yet, else "". */
         public final String pending;
+        /** That stop or delete has waited long for an answer: it may be asked again. */
+        public final boolean late;
 
         Entry(final String id, final String title, final String where, final Phase phase,
               final double fraction, final String line, final long at) {
@@ -98,6 +100,12 @@ public final class SaveProgress {
         Entry(final String id, final String title, final String where, final Phase phase,
               final double fraction, final String line, final long at, final boolean playlist,
               final String pending) {
+            this(id, title, where, phase, fraction, line, at, playlist, pending, false);
+        }
+
+        Entry(final String id, final String title, final String where, final Phase phase,
+              final double fraction, final String line, final long at, final boolean playlist,
+              final String pending, final boolean late) {
             this.id = id;
             this.title = title;
             this.where = where;
@@ -107,15 +115,21 @@ public final class SaveProgress {
             this.at = at;
             this.playlist = playlist;
             this.pending = pending;
+            this.late = late;
         }
 
         Entry with(final double newFraction, final String newLine, final String newPending) {
             return new Entry(id, title, where, phase, newFraction, newLine, at, playlist,
-                    newPending);
+                    newPending, false);
+        }
+
+        Entry late(final String newLine) {
+            return new Entry(id, title, where, phase, -1, newLine, at, playlist, pending, true);
         }
 
         Entry asPlaylist(final boolean isPlaylist) {
-            return new Entry(id, title, where, phase, fraction, line, at, isPlaylist, pending);
+            return new Entry(id, title, where, phase, fraction, line, at, isPlaylist, pending,
+                    late);
         }
 
         /** Still on its way (on the phone, sent, queued or downloading). */
@@ -412,6 +426,18 @@ public final class SaveProgress {
                 return entry.with(entry.fraction, (stop ? "Couldn't stop it" : "Couldn't delete it")
                         + (why.isEmpty() ? "." : ": " + why), "");
             }
+            // the laptop says it did it, but the entry says otherwise (it went on, or came
+            // back): say so, and let it be asked again
+            if (stop && entry.active()) {
+                return entry.with(entry.fraction, "The laptop said it stopped this, but it is "
+                        + (entry.phase == Phase.QUEUED ? "still in its queue" : "still going")
+                        + ". Tap to stop it again.", "");
+            }
+            if (!stop && entry.phase != Phase.DELETED && entry.phase != Phase.STOPPED) {
+                return entry.with(entry.fraction, "The laptop said it deleted this, but it still "
+                        + "lists it as " + (entry.active() ? "on its way" : "saved")
+                        + ". Tap to try again.", "");
+            }
             return entry;                     // done: the state says stopped or deleted
         }
         if (stop && entry.phase == Phase.STOPPED || !stop && entry.phase == Phase.DELETED
@@ -425,9 +451,9 @@ public final class SaveProgress {
         }
         final long age = now - c.at;
         if (age >= SLOW_COMMAND) {
-            return entry.with(-1, "Asked the laptop " + ago(age) + " to " + (stop ? "stop it"
-                    : "delete it") + "; no answer yet. Is it on? (Its Home Media software may "
-                    + "need an update.)", c.action);
+            return entry.with(-1, "", c.action).late("Asked the laptop " + ago(age) + " to "
+                    + (stop ? "stop it" : "delete it") + "; no answer yet. Is it on? (Its Home "
+                    + "Media software may need an update.) Tap to ask again.");
         }
         return entry.with(-1, stop ? "Stopping it on the laptop…" : "Deleting it from Home "
                 + "Media…", c.action);

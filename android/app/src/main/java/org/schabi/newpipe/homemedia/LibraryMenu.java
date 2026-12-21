@@ -113,7 +113,8 @@ public final class LibraryMenu {
                     + "Shows and Saved videos.");
             return;
         }
-        final String now = item.isMovie() ? "movie" : item.isEpisode() ? "show" : "";
+        final String now = item.isMovie() ? "movie" : item.isEpisode() ? "show"
+                : item.saved ? "video" : "";
         final List<String[]> choices = new ArrayList<>();
         for (final String[] place : PLACES) {
             if (!place[0].equals(now)) {

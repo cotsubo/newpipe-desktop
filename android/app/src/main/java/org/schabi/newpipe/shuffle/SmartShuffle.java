@@ -50,6 +50,10 @@ import io.reactivex.rxjava3.schedulers.Schedulers;
  * <li>The player's own shuffle button ({@code PlayQueue.shuffle()}) is Smart shuffle too, keeping
  * the song that is playing; Settings → Video and audio → Smart shuffle off makes it plain random
  * again.</li>
+ * <li>A list of songs of several genres plays in runs of one genre that move to genres that
+ * sound alike (worship → hymns → gospel → country), not classical → rock → Christmas
+ * ({@link org.schabi.newpipe.music.MusicShuffle}); a list that is mostly one genre is ordered
+ * as above.</li>
  * </ul>
  */
 public final class SmartShuffle {
@@ -110,6 +114,13 @@ public final class SmartShuffle {
             final Context context = App.getInstance();
             if (always || isOn(context)) {
                 final Map<String, Long> played = lastPlayed(context, items);
+                // songs of several genres: in runs that move between genres that sound alike
+                // (the music player's sorting); else as before
+                final List<PlayQueueItem> runs =
+                        org.schabi.newpipe.music.MusicShuffle.flow(items, before, played);
+                if (runs != null) {
+                    return runs;
+                }
                 return SmartOrder.order(items, before, facts(played),
                         System.currentTimeMillis(), new Random());
             }

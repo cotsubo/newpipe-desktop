@@ -226,6 +226,11 @@ def main():
     #     (android/app/.../shuffle)
     add_smart_shuffle(np, edit)
 
+    # 13. the music player (android/app/.../music), and long-press menus that fit what is held
+    #     (android/app/.../menus)
+    add_music(np, edit)
+    fit_menus(np, edit)
+
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
     m = re.search(r"NEWPIPE_VERSION_CODE = (\d+)", config)
@@ -990,6 +995,87 @@ def add_smart_shuffle(np, edit):
          '            android:title="@string/smart_shuffle"\n'
          '            app:singleLineTitle="false"\n'
          '            app:iconSpaceReserved="false" />\n')
+
+
+def add_music(np, edit):
+    """The music player (android/app/.../music): ☰ → Music (mixes for now and the season,
+    genres, playlists, artists), its lists and Now Playing; the player tells it what played
+    (PlayLog), which its mixes learn from."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    main = java + "MainActivity.java"
+    edit(main,
+         "    private static final int ITEM_ID_HOME_SAVES = -7;  // NewPipe Sync: Saving to Home…\n",
+         "    private static final int ITEM_ID_HOME_SAVES = -7;  // NewPipe Sync: Saving to Home…\n"
+         "    private static final int ITEM_ID_MUSIC = -8;  // NewPipe Sync: the music player\n")
+    edit(main,
+         "        drawerLayoutBinding.navigation.getMenu()\n"
+         "                .add(R.id.menu_tabs_group, ITEM_ID_TORRENTS, ORDER, \"Find torrents\")\n",
+         "        drawerLayoutBinding.navigation.getMenu()\n"
+         "                .add(R.id.menu_tabs_group, ITEM_ID_MUSIC, ORDER, R.string.npsync_music)\n"
+         "                .setIcon(R.drawable.ic_music_note);\n"
+         "        drawerLayoutBinding.navigation.getMenu()\n"
+         "                .add(R.id.menu_tabs_group, ITEM_ID_TORRENTS, ORDER, \"Find torrents\")\n")
+    edit(main,
+         "            case ITEM_ID_TORRENTS:\n",
+         "            case ITEM_ID_MUSIC:\n"
+         "                startActivity(new android.content.Intent(this,\n"
+         "                        org.schabi.newpipe.music.MusicActivity.class));\n"
+         "                break;\n"
+         "            case ITEM_ID_TORRENTS:\n")
+    activities = "".join(
+        "        <activity\n"
+        f'            android:name=".music.{name}"\n'
+        '            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"\n'
+        '            android:exported="false"\n'
+        + ('            android:launchMode="singleTop"\n' if name == "NowPlayingActivity" else "")
+        + f'            android:label="{label}" />\n'
+        for name, label in (("MusicActivity", "Music"), ("MusicListActivity", "Music"),
+                            ("NowPlayingActivity", "Now playing")))
+    edit("app/src/main/AndroidManifest.xml",
+         "    </application>",
+         "        <!-- NewPipe Sync: the music player (org.schabi.newpipe.music) -->\n"
+         + activities + "    </application>")
+    # what played, and when (the mixes follow your listening; skips count against a genre)
+    edit(java + "player/Player.java",
+         "        loadCurrentThumbnail(info.getThumbnails());\n"
+         "        registerStreamViewed();\n",
+         "        loadCurrentThumbnail(info.getThumbnails());\n"
+         "        registerStreamViewed();\n"
+         "        org.schabi.newpipe.music.PlayLog.started(context, info);   // NewPipe Sync\n")
+    with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
+        f.write("-keep class org.schabi.newpipe.music.** { *; }\n"
+                "-keep class org.schabi.newpipe.menus.** { *; }\n")
+
+
+def fit_menus(np, edit):
+    """Long-press menus that fit what is held (android/app/.../menus/MenuFit): no "Show channel
+    details" where there are no channels (Home Media, the Internet Archive: it opened a broken
+    page), "Go to album" or "Go to show" for Home Media's songs and episodes instead, no Download
+    or Save to Home Media on a live stream, "Mark as played" for a song."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    # every stream's long-press menu (lists, playlists, history, feed, related)
+    edit(java + "info_list/dialog/InfoItemDialog.java",
+         "            return new InfoItemDialog(this.activity, this.fragment, this.infoItem, this.entries);\n",
+         "            // NewPipe Sync: only what fits this item (MenuFit)\n"
+         "            org.schabi.newpipe.menus.MenuFit.fit(context, infoItem, entries);\n"
+         "            return new InfoItemDialog(this.activity, this.fragment, this.infoItem, this.entries);\n")
+    # the play queue's item menu
+    edit(java + "QueueItemMenuUtil.java",
+         "        popupMenu.inflate(R.menu.menu_play_queue_item);\n",
+         "        popupMenu.inflate(R.menu.menu_play_queue_item);\n"
+         "        // NewPipe Sync: only what fits this item (MenuFit)\n"
+         "        org.schabi.newpipe.menus.MenuFit.fitQueueItem(popupMenu.getMenu(), item);\n")
+    # holding the mini player opened the uploader's channel even where there is none (a Home
+    # Media movie): an empty channel page
+    edit(java + "fragments/detail/VideoDetailFragment.java",
+         "        final View.OnLongClickListener overlayListener = makeOnLongClickListener(info ->\n"
+         "                openChannel(info.getUploaderUrl(), info.getUploaderName()));\n",
+         "        final View.OnLongClickListener overlayListener = makeOnLongClickListener(info -> {\n"
+         "            // NewPipe Sync: only where there is a channel (not Home Media's movies)\n"
+         "            if (!isEmpty(info.getUploaderUrl())) {\n"
+         "                openChannel(info.getUploaderUrl(), info.getUploaderName());\n"
+         "            }\n"
+         "        });\n")
 
 
 def xml(s):

@@ -42,6 +42,11 @@ jobs:
       - name: Test the Movies layout
         run: bash android/movies-test/run.sh
 
+      # The music player: genres, what is music, holidays in their season, mixes that keep to one
+      # mood and move between genres that sound alike (android/music-test)
+      - name: Test the music player's sorting and mixes
+        run: bash android/music-test/run.sh
+
       - name: Get NewPipe
         run: |
           TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)

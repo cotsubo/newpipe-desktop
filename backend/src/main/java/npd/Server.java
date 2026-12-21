@@ -79,7 +79,7 @@ import java.util.concurrent.Executors;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
-    static final String VERSION = "1.1.4";
+    static final String VERSION = "1.2.0";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
     // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"

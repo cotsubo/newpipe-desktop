@@ -406,7 +406,21 @@ public final class HomeMediaConfig {
     }
 
     static JsonObject getJson(final String pathAndQuery) throws IOException, ExtractionException {
-        return parse(get(pathAndQuery));
+        return parse(get(ungrouped(pathAndQuery)));
+    }
+
+    /**
+     * A list of items is asked for as it is, a series' movies one by one: with the server's
+     * "Group movies into collections" on (for Jellyfin's own apps), a list that doesn't say so
+     * comes back with collections in place of their movies, and Movies does its own grouping
+     * (HomeMovies), as do the other lists (courses, Saved videos, search).
+     */
+    static String ungrouped(final String pathAndQuery) {
+        if (pathAndQuery == null || !pathAndQuery.startsWith("/Items?")
+                || pathAndQuery.contains("CollapseBoxSetItems=")) {
+            return pathAndQuery;
+        }
+        return pathAndQuery + "&CollapseBoxSetItems=false";
     }
 
     static String get(final String pathAndQuery) throws IOException, ExtractionException {

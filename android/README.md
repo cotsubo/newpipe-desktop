@@ -110,7 +110,10 @@ of its own. The toolbar has **Category** (All movies, *Kids & family*, then each
 have, the biggest first, with counts) and **Sort** (A–Z with series together, Recently added, Year,
 Rating; the last three list the movies themselves). *Kids & family*: Family, Animation or
 Children's genres, or a G / TV-Y / TV-G rating, but never R, NC-17 or TV-MA. The choice is kept on
-the phone, and the title says the category ("Movies · Action"). The layout is tested on a
+the phone, and the title says the category ("Movies · Action"). Every list is asked for with
+`CollapseBoxSetItems=false` (from 0.29.3-sync.18): with the server's "Group movies into
+collections" on, for Jellyfin's own apps, a list that doesn't say so comes back with collections
+in place of their movies. The layout is tested on a
 computer: `android/movies-test/run.sh` (also in CI).
 
 Only categories with something in them are shown. NewPipe Sync tells the server where you are

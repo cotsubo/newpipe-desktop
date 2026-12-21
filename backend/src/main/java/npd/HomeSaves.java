@@ -231,8 +231,14 @@ final class HomeSaves {
         final Set<String> sent = new HashSet<>();
         for (final JsonObject c : list) {
             try {
-                HomeMediaConfig.sendCommand(c.getString("id"), c.getString("action"), c.getString("target"),
-                        c.getLong("at", 0));
+                if ("move".equals(c.getString("action"))) {
+                    HomeMediaConfig.sendMove(c.getString("id"), c.getString("item", ""), c.getString("target", ""),
+                            c.getString("to"), c.getString("title", ""), c.getInt("year", 0),
+                            c.getInt("season", 0), c.getInt("episode", 0), c.getLong("at", 0));
+                } else {
+                    HomeMediaConfig.sendCommand(c.getString("id"), c.getString("action"), c.getString("target"),
+                            c.getLong("at", 0));
+                }
                 sent.add(c.getString("id"));
             } catch (final Exception e) {
                 System.err.println("stop/delete not sent yet: " + e.getMessage());
@@ -277,6 +283,75 @@ final class HomeSaves {
         }
         timer.execute(this::flush);
         return c;
+    }
+
+    /**
+     * Asks the laptop to move one video already in Home Media ({@code itemId}) to Movies, Shows or
+     * Saved videos ({@code to}: "movie", "show", "video"), filed as {@code title} ({@code year};
+     * for a show: its name, {@code season}, {@code episode}), as on the phone (LibraryMenu).
+     * {@code name}: what the row calls it.
+     */
+    JsonObject moveItem(final String itemId, final String to, final String name, final String title,
+                        final int year, final int season, final int episode) {
+        final JsonObject c = new JsonObject();
+        c.put("action", "move");
+        c.put("item", itemId);
+        c.put("to", to);
+        c.put("name", name == null ? "" : name);
+        c.put("title", title == null ? "" : title);
+        c.put("year", year);
+        c.put("season", season);
+        c.put("episode", episode);
+        return keep(c);
+    }
+
+    /** Moves everything one save put in the library ({@code requestId}): a torrent of films saved as Video. */
+    JsonObject moveSave(final String requestId, final String to) {
+        final JsonObject c = new JsonObject();
+        c.put("action", "move");
+        c.put("target", requestId);
+        c.put("to", to);
+        return keep(c);
+    }
+
+    /** Asks again for the newest move with this command id (one video) or of this save. */
+    JsonObject moveAgain(final String idOrSave) {
+        JsonObject found = null;
+        synchronized (this) {
+            for (final JsonObject c : objects(array("commands"))) {
+                if ("move".equals(c.getString("action")) && (idOrSave.equals(c.getString("id"))
+                        || idOrSave.equals(c.getString("target")))) {
+                    found = c;
+                }
+            }
+        }
+        if (found == null) {
+            throw new IllegalArgumentException("That move isn't on this Mac's list.");
+        }
+        final JsonObject again = new JsonObject(found);
+        again.remove("id");
+        again.remove("at");
+        return keep(again);
+    }
+
+    private JsonObject keep(final JsonObject c) {
+        c.put("id", UUID.randomUUID().toString());
+        c.put("at", System.currentTimeMillis() / 1000);
+        synchronized (this) {
+            array("commandsPending").add(c);
+            final JsonArray all = array("commands");
+            all.add(new JsonObject(c));
+            while (all.size() > COMMANDS_KEPT) {
+                all.remove(0);
+            }
+            write();
+        }
+        timer.execute(this::flush);
+        return c;
+    }
+
+    boolean homeSignedIn() {
+        return home.signedIn();
     }
 
     /** "Don't send it": drops a request still waiting here. False when it had gone already. */
@@ -324,11 +399,14 @@ final class HomeSaves {
             flush();
         }
         JsonObject status = null;
+        JsonObject moves = null;
         String error = null;
         if (home.signedIn()) {
             try {
                 home.address();
-                status = HomeMediaConfig.saveStatus();
+                final JsonObject[] both = HomeMediaConfig.saveStatusAndMoves();
+                status = both[0];
+                moves = both[1];
             } catch (final Exception e) {
                 error = e.getMessage();
             }
@@ -352,15 +430,16 @@ final class HomeSaves {
                 waitingCommands.add(c.getString("id"));
             }
             for (final JsonObject c : objects(array("commands"))) {
-                commands.add(new SaveProgress.Command(c.getString("id"), c.getString("action"), c.getString("target"),
-                        c.getLong("at", 0), waitingCommands.contains(c.getString("id"))));
+                commands.add(new SaveProgress.Command(c.getString("id"), c.getString("action"),
+                        c.getString("target", ""), c.getLong("at", 0), waitingCommands.contains(c.getString("id")),
+                        c.getString("item", ""), c.getString("to", ""), c.getString("name", "")));
             }
             for (final Object o : array("hidden")) {
                 hidden.add(String.valueOf(o));
             }
         }
         final List<SaveProgress.Entry> entries = SaveProgress.build(sent, status,
-                System.currentTimeMillis() / 1000, 30, false, commands, hidden);
+                System.currentTimeMillis() / 1000, 30, false, commands, hidden, moves);
         final JsonArray rows = new JsonArray();
         for (final SaveProgress.Entry e : entries) {
             final JsonObject o = new JsonObject();
@@ -376,6 +455,7 @@ final class HomeSaves {
             o.put("playlist", e.playlist);
             o.put("pending", e.pending);
             o.put("late", e.late);
+            o.put("move", e.move);
             o.put("active", e.active());
             o.put("busy", e.busy());
             rows.add(o);

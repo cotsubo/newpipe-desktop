@@ -35,6 +35,7 @@ import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
 import org.schabi.newpipe.extractor.services.archive.MacArchive;
+import org.schabi.newpipe.extractor.services.home.HomeLibrary;
 import org.schabi.newpipe.extractor.services.home.MacHome;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -96,6 +97,7 @@ final class Server {
     private final Upstream upstream;
     private final HomeMedia home;
     private final HomeSaves saves;
+    private final Torrents torrents;
     private final Path dataDir;
     private final Path devWebDir;
     private final String token = HexFormat.of().formatHex(new SecureRandom().generateSeed(16));
@@ -138,6 +140,7 @@ final class Server {
         this.backups = new BackupIO(db, dataDir);
         this.home = new HomeMedia(dataDir, downloader);
         this.saves = new HomeSaves(dataDir, home);
+        this.torrents = new Torrents(dataDir, saves);
         this.downloads = new Downloads(dataDir, settings, downloader, this::info, new Downloads.FileSource() {
             @Override
             public JsonArray choices(final String url) throws Exception {
@@ -600,6 +603,89 @@ final class Server {
                 ok(r, obj("ok", true));
             }
             case "/api/home/saves/dontsend" -> ok(r, obj("ok", saves.dontSend(r.json().getString("id"))));
+            case "/api/home/item" -> ok(r, homeItem(r.need("url")));
+            case "/api/home/move" -> {
+                final JsonObject j = r.json();
+                final String id = HomeLibrary.itemId(j.getString("url", ""));
+                if (id == null) {
+                    throw new IllegalArgumentException("Only a video in Home Media can be moved.");
+                }
+                // a movie: "Jonah (2002)" as typed, read the phone's way
+                final String typed = j.getString("nameWithYear", "");
+                saves.moveItem(id, j.getString("to"), j.getString("name", ""),
+                        typed.isBlank() ? j.getString("title", "") : HomeLibrary.titleIn(typed.trim()),
+                        typed.isBlank() ? j.getInt("year", 0) : HomeLibrary.yearIn(typed.trim()),
+                        j.getInt("season", 0), j.getInt("episode", 0));
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/move/save" -> {
+                final JsonObject j = r.json();
+                saves.moveSave(j.getString("request"), j.getString("to"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/move/again" -> {
+                saves.moveAgain(r.json().getString("id"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/shelves" -> ok(r, shelves(r.need("url")));
+            case "/api/home/shelves/add" -> {
+                final JsonObject j = r.json();
+                ok(r, obj("added", addToShelf(j.getString("url"), j.getString("shelf"))));
+            }
+            case "/api/home/shelves/new" -> {
+                final JsonObject j = r.json();
+                ok(r, newShelf(j.getString("url"), j.getBoolean("series", false), j.getString("name", "")));
+            }
+            case "/api/home/shelves/remove" -> {
+                final JsonObject j = r.json();
+                home.address();
+                final String id = HomeLibrary.itemId(j.getString("url", ""));
+                if (id == null) {
+                    throw new IllegalArgumentException("Only something in Home Media can be taken out.");
+                }
+                ok(r, obj("removed", HomeLibrary.takeOut(j.getString("list", ""), id)));
+            }
+            case "/api/torrents/sources" -> ok(r, torrents.sourcesJson());
+            case "/api/torrents/sources/put" -> {
+                final JsonObject j = r.json();
+                ok(r, torrents.putSource(j.getInt("index", -1), j.getObject("source")));
+            }
+            case "/api/torrents/sources/delete" -> ok(r, torrents.deleteSource(r.json().getInt("index", -1)));
+            case "/api/torrents/sources/move" -> {
+                final JsonObject j = r.json();
+                ok(r, torrents.moveSource(j.getInt("index", -1), j.getInt("by", 0)));
+            }
+            case "/api/torrents/sources/enable" -> {
+                final JsonObject j = r.json();
+                ok(r, torrents.enableSource(j.getInt("index", -1), j.getBoolean("on", true)));
+            }
+            case "/api/torrents/sources/detect" -> ok(r, Torrents.detect(r.json().getString("address")));
+            case "/api/torrents/sources/test" -> {
+                final JsonObject j = r.json();
+                ok(r, torrents.test(j.getObject("source"), j.getString("words", "")));
+            }
+            case "/api/torrents/settings" -> ok(r, "POST".equals(r.ex.getRequestMethod())
+                    ? torrents.setSettings(r.json()) : torrents.settingsJson());
+            case "/api/torrents/history" -> ok(r, obj("items", torrents.history()));
+            case "/api/torrents/history/clear" -> {
+                torrents.clearHistory();
+                ok(r, obj("ok", true));
+            }
+            case "/api/torrents/kinds" -> ok(r, HomeSaves.choices("magnet:?", false, false));
+            case "/api/torrents/search" -> {
+                final JsonObject j = r.json();
+                final String kind = j.getString("auto", "");
+                ok(r, torrents.start(j.getString("text", ""), kind.isEmpty() ? null : kind));
+            }
+            case "/api/torrents/job" -> ok(r, torrents.job(r.need("id")));
+            case "/api/torrents/cancel" -> {
+                torrents.cancel(r.json().getString("id"));
+                ok(r, obj("ok", true));
+            }
+            case "/api/torrents/pick" -> {
+                final JsonObject j = r.json();
+                ok(r, torrents.pick(j.getString("job"), j.getArray("picks"), j.getString("kind")));
+            }
             case "/api/home/saves/hide" -> {
                 saves.hide(r.json().getString("id"));
                 ok(r, obj("ok", true));
@@ -1241,6 +1327,64 @@ final class Server {
         relay(downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream()), r);
     }
 
+    /** A Home Media video as Move to… needs it: what it is now, and the name to file a movie under. */
+    private JsonObject homeItem(final String url) throws Exception {
+        final String id = HomeLibrary.itemId(url);
+        if (id == null) {
+            throw new IllegalArgumentException("Only something in Home Media can be moved or added.");
+        }
+        home.address();
+        final HomeLibrary.Item it = HomeLibrary.item(id);
+        return obj("id", it.id, "name", it.name, "type", it.type, "year", it.year, "saved", it.saved,
+                "isMovie", it.isMovie(), "isEpisode", it.isEpisode(), "isSound", it.isSound(),
+                "movieName", HomeLibrary.movieName(it.name, it.year));
+    }
+
+    /** What a video can be added to: the playlists, then (for a movie) the movie series. */
+    private JsonObject shelves(final String url) throws Exception {
+        final JsonObject item = homeItem(url);
+        final JsonArray a = new JsonArray();
+        for (final HomeLibrary.Shelf sh : HomeLibrary.shelves(item.getBoolean("isMovie"))) {
+            a.add(obj("id", sh.id, "name", sh.name, "series", sh.series, "count", sh.count));
+        }
+        return obj("item", item, "shelves", a);
+    }
+
+    private boolean addToShelf(final String url, final String shelfId) throws Exception {
+        final String id = HomeLibrary.itemId(url);
+        if (id == null || shelfId == null) {
+            throw new IllegalArgumentException("Only something in Home Media can be added.");
+        }
+        home.address();
+        final HomeLibrary.Item it = HomeLibrary.item(id);
+        for (final HomeLibrary.Shelf sh : HomeLibrary.shelves(it.isMovie())) {
+            if (sh.id.equalsIgnoreCase(shelfId)) {
+                return HomeLibrary.add(sh, id);
+            }
+        }
+        throw new IllegalArgumentException("That playlist or series isn't there any more.");
+    }
+
+    /** A new playlist (or movie series) with this video in it; one of that name already there gets it instead. */
+    private JsonObject newShelf(final String url, final boolean series, final String name) throws Exception {
+        final String id = HomeLibrary.itemId(url);
+        if (id == null) {
+            throw new IllegalArgumentException("Only something in Home Media can be added.");
+        }
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("It needs a name.");
+        }
+        home.address();
+        final HomeLibrary.Item it = HomeLibrary.item(id);
+        for (final HomeLibrary.Shelf sh : HomeLibrary.shelves(it.isMovie())) {
+            if (sh.series == series && sh.name.equalsIgnoreCase(name.trim())) {
+                return obj("name", sh.name, "added", HomeLibrary.add(sh, id), "existing", true);
+            }
+        }
+        final HomeLibrary.Shelf made = HomeLibrary.create(series, name.trim(), it);
+        return obj("name", made.name, "added", true, "existing", false);
+    }
+
     /** What can be downloaded of a Home Media or Internet Archive item: [{id, label, size, ext}]. */
     private JsonArray fileChoices(final String url) throws Exception {
         final JsonArray a = new JsonArray();
@@ -1570,8 +1714,10 @@ final class Server {
         }
         final PlaylistInfo i = PlaylistInfo.getInfo(svc, r.need("url"));
         failIfEmpty(i.getRelatedItems(), i.getErrors());
+        final boolean takeOut = svc == Services.HOME_MEDIA && home.signedIn() && HomeLibrary.canTakeOutOf(i.getUrl());
         ok(r, obj("url", i.getUrl(), "name", i.getName(), "uploader", i.getUploaderName(),
-                "service", Services.name(svc),
+                "service", Services.name(svc), "canTakeOut", takeOut,
+                "listKind", takeOut ? HomeLibrary.kindOf(i.getUrl()) : null,
                 "uploaderUrl", i.getUploaderUrl(), "uploaderAvatar", Items.image(i.getUploaderAvatars(), 88),
                 "thumbnail", Items.image(i.getThumbnails(), 360), "streamCount", i.getStreamCount(),
                 "description", Items.description(i.getDescription()),

@@ -53,6 +53,21 @@ What it does:
   link or `.torrent` address pasted into the search box is saved the same way. **Saving to Home
   Media** (under Home Media in the sidebar) shows each save with a bar, saves made on the phone
   too, with Stop, Delete, Don't send and Ask again as on the phone.
+- **Find torrents** (sidebar), as in NewPipe Sync (the same search code): one name, or a list
+  (one per line, or a .txt / .csv file: its first column), searched across your sources and
+  ranked by how many of your words are in the name, preferred words and seeders. What you pick is
+  saved to Home Media and the laptop downloads it; on a list the best matches are ticked for
+  *Save ticked*, and *Save the best match by itself* works through the whole list. Its pages:
+  **Sources** (paste a site's address and its search is found; Jackett, Prowlarr, RSS/Torznab
+  feeds, the Internet Archive, typed search addresses; each can be tested, changed, moved and
+  turned off), **Picking the best match** and **Saved torrents**. The Mac keeps its own sources
+  and rules (the phone keeps its own); to begin with it searches the Internet Archive alone.
+- **Putting a Home Media video where it belongs**, as on the phone: a Home Media video's ⋮ menu
+  (and *Move or add* on its page) has *Move to Movies, Shows or Saved videos* (a movie by its
+  name and year, an episode by its show, season and episode; the laptop moves the file), *Add to
+  a Home Media playlist or series* (or a new playlist or movie series), and, inside a playlist
+  or series, *Remove from this playlist*. A finished save's ⋮ on Saving to Home Media moves all of
+  it (a torrent of films saved as Video, say).
 - **Search, channels, playlists, comments, Trending** (the topic lists YouTube still has).
   The search page has YouTube, Home Media and Internet Archive at the top; on Home Media's and
   the Archive's pages the search box searches there.
@@ -120,8 +135,9 @@ sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
            (sync/test/run.sh)
 android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release.
            The engine also compiles NewPipe Sync's Home Media and Internet Archive services
-           (android/extractor/home, android/extractor/archive) and its Saving to Home Media
-           rows (SaveProgress.java): one copy of that code for both apps
+           (android/extractor/home, android/extractor/archive), its Saving to Home Media
+           rows (SaveProgress.java) and Find torrents' search engine (android/app/…/torrents:
+           Finder, Sources, Matching, Web, PirateBay): one copy of that code for both apps
 docs/      the page the phone pairing code opens (GitHub Pages)
 packaging/ Debian package and macOS app/dmg build scripts, icons
 ```

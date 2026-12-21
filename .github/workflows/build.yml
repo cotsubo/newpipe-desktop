@@ -19,8 +19,11 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: sh packaging/linux/build-deb.sh
-      # what the Mac's player is offered of a Home Media film or song (no server needed)
+      # what the Mac's player is offered of a Home Media film or song, and Find torrents' sources
+      # and rules (no server needed)
       - run: bash backend/test/run.sh
+      # Find torrents' search engine (the phone's code, which the Mac compiles) on fake sites
+      - run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
       - uses: actions/upload-artifact@v7
         with:
           name: newpipe-desktop-debian

@@ -102,6 +102,8 @@ const ICONS = {
   saveHome: 'M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z',
   tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
   stop: 'M6 6h12v12H6z',
+  magnet: 'M3 7v6a9 9 0 0 0 18 0V7h-5v6a4 4 0 0 1-8 0V7H3zm13-4v3h5V3h-5zM3 3v3h5V3H3z',
+  folder: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
 };
 
 function icon(name, cls = 'i') {
@@ -593,6 +595,7 @@ function itemMenu(it, ctx = {}) {
     { icon: 'playlistAdd', label: 'Add to playlist…', run: () => addToPlaylistDialog(it) },
     { icon: 'download', label: 'Download…', run: () => downloadDialog(it) },
     HM.signedIn && serviceOf(it.url) !== 'home' && !isLive(it) ? { icon: 'saveHome', label: 'Save to Home Media…', run: () => saveToHomeDialog(it.url, it.title, false, it.streamType === 'AUDIO_STREAM') } : null,
+    ...homeLibraryMenu(it, ctx.homeList),
     'sep',
     it.uploaderUrl ? { icon: 'person', label: 'Go to channel', run: () => go(channelHref(it.uploaderUrl)) } : null,
     { icon: 'link', label: 'Copy link', run: () => copyText(it.url) },
@@ -687,6 +690,7 @@ async function refreshNav() {
     link('#/trending', 'trending', 'Trending'),
     link('#/home', 'movie', 'Home Media'),
     HM.signedIn ? link('#/saves', null, 'Saving to Home Media', 'sub') : null,
+    link('#/torrents', 'magnet', 'Find torrents'),
     link('#/archive', 'archive', 'Internet Archive'),
     link('#/subscriptions', 'subs', 'Subscriptions'),
     link('#/playlists', 'playlist', 'Playlists'),
@@ -1255,6 +1259,10 @@ const routes = [
   [/^#\/home(?:\/(.+))?$/, (c, m) => viewHome(c, m[1] ? decodeURIComponent(m[1]) : null)],
   [/^#\/archive(?:\/(.+))?$/, (c, m) => viewArchive(c, m[1] ? decodeURIComponent(m[1]) : null)],
   [/^#\/saves$/, (c) => viewSaves(c)],
+  [/^#\/torrents$/, (c) => viewTorrents(c)],
+  [/^#\/torrents\/sources$/, (c) => viewTorrentSources(c)],
+  [/^#\/torrents\/rules$/, (c) => viewTorrentRules(c)],
+  [/^#\/torrents\/history$/, (c) => viewTorrentHistory(c)],
   [/^#\/watch$/, (c, m, q) => viewWatch(c, q.get('url'), q.get('t'))],
   [/^#\/channel$/, (c, m, q) => viewChannel(c, q.get('url'), q.get('tab'))],
   [/^#\/playlist$/, (c, m, q) => viewRemotePlaylist(c, q.get('url'))],
@@ -1624,8 +1632,10 @@ async function viewSaves(ctx) {
   const act = async (fn) => { try { await fn(); } catch (e) { toast(e.message); } tick(true); };
   const button = (e) => {
     const b = (label, cls, run) => h('button', { class: 'btn ' + cls, onclick: () => act(run) }, label);
+    if (e.late && (e.pending === 'move' || e.move)) return b('Ask again', '', () => post('home/move/again', { id: e.id }));
     if (e.late && e.pending) return b('Ask again', '', () => post('home/saves/command', { action: e.pending, target: e.id }));
     if (e.pending) return null;
+    if (e.move) return e.active ? null : b('Take off the list', 'ghost', () => post('home/saves/hide', { id: e.id }));
     if (e.phase === 'ON_PHONE') return b('Don’t send', 'ghost', () => post('home/saves/dontsend', { id: e.id }));
     if (e.active) {
       return b('Stop', 'ghost', async () => {
@@ -1650,9 +1660,19 @@ async function viewSaves(ctx) {
         e.busy || e.phase === 'DONE' ? h('div', { class: 'save-bar' + (pct == null ? ' moving' : '') }, h('div', { style: { width: (pct == null ? 30 : pct) + '%' } })) : null,
         h('div', { class: 'meta line', text: e.line })),
       h('div', { class: 'save-act' }, button(e),
-        !e.busy && e.phase !== 'ON_PHONE' && (e.phase === 'DONE' || e.phase === 'FAILED')
+        !e.busy && !e.move && e.phase !== 'ON_PHONE' && (e.phase === 'DONE' || e.phase === 'FAILED')
           ? h('button', { class: 'icon-btn', title: 'More', onclick: (ev) => openMenu(ev.currentTarget, [
+            // a torrent of films saved as Video, say: all of it goes to the right place
+            e.phase === 'DONE' && !e.playlist && placeOfWhere(e.where) ? { icon: 'folder', label: 'Move it to Movies, Shows or Saved videos…', run: () => moveSaveDialog(e) } : null,
             { icon: 'close', label: 'Take off this list (here only)', run: () => act(() => post('home/saves/hide', { id: e.id })) }]) }, icon('more')) : null));
+  };
+  const moveSaveDialog = (e) => {
+    const now = placeOfWhere(e.where);
+    const m = modal({ title: `Move all of “${e.title}” to…`, body: h('div', {}, PLACES.filter((p) => p[0] !== now).map((p) => h('div', { class: 'pick', onclick: () => {
+      m.close();
+      act(() => post('home/move/save', { request: e.id, to: p[0] }));
+      toast(`Asked the laptop to move it to ${p[1]}.`);
+    } }, h('span', { class: 'n' }, h('b', { text: p[1] }), ' — ' + p[2])))), buttons: [{ label: 'Cancel', cls: 'ghost' }] });
   };
   let timer = null;
   async function tick(now) {
@@ -1670,6 +1690,405 @@ async function viewSaves(ctx) {
     if (ctx.alive()) timer = setTimeout(tick, 4000);
   }
   tick(true);
+}
+
+// ---------------------------------------------------------------- Putting a Home Media video where it belongs
+
+// As on the phone (LibraryMenu): move a video to Movies, Shows or Saved videos (the laptop moves
+// the file; Saving to Home Media shows how it went), add it to one of the server's playlists or
+// movie series (or a new one), or take it out of the one it is in.
+const PLACES = [['movie', 'Movies', 'a film: the server finds its poster, year and series'], ['show', 'Shows', 'an episode of a TV show'], ['video', 'Saved videos', 'anything else']];
+const placeOfWhere = (where) => (PLACES.find((p) => `Home Media › ${p[1]}` === where) || [])[0] || null;
+
+function homeLibraryMenu(it, listCtx) {
+  if (!HM.signedIn || serviceOf(it.url) !== 'home' || it.type === 'playlist') return [];
+  return [
+    it.streamType === 'AUDIO_STREAM' ? null : { icon: 'folder', label: 'Move to Movies, Shows or Saved videos…', run: () => homeMoveDialog(it) },
+    { icon: 'playlistAdd', label: 'Add to a Home Media playlist or series…', run: () => homeAddDialog(it) },
+    listCtx && listCtx.canTakeOut ? { icon: 'close', label: `Remove from this ${listCtx.listKind}`, run: () => homeTakeOut(it, listCtx) } : null,
+  ];
+}
+
+async function homeMoveDialog(it) {
+  let item;
+  try { item = await api('home/item', { url: it.url }); } catch (e) { toast(e.message); return; }
+  if (item.isSound) { modal({ title: 'Songs stay in Music', body: h('div', { text: 'Only videos can be moved between Movies, Shows and Saved videos.' }), buttons: [{ label: 'OK', cls: 'primary' }] }); return; }
+  const now = item.isMovie ? 'movie' : item.isEpisode ? 'show' : item.saved ? 'video' : '';
+  const choices = PLACES.filter((p) => p[0] !== now);
+  const m = modal({ title: `Move “${item.name}” to…`, body: h('div', {}, choices.map((p) => h('div', { class: 'pick', onclick: () => { m.close(); askPlace(p[0]); } },
+    h('span', { class: 'n' }, h('b', { text: p[1] }), ' — ' + p[2])))), buttons: [{ label: 'Cancel', cls: 'ghost' }] });
+  const send = async (to, title, year, season, episode, nameWithYear) => {
+    try {
+      await post('home/move', { url: it.url, to, name: item.name, title, year, season, episode, nameWithYear });
+      toast(`Asked the laptop to move it to ${PLACES.find((p) => p[0] === to)[1]}. It takes a minute or two; Saving to Home Media shows how it went.`, 7000, { label: 'Show', run: () => go('#/saves') });
+    } catch (e) { toast(e.message); }
+  };
+  function askPlace(to) {
+    if (to === 'video') { send('video', '', 0, 0, 0); return; }
+    const field = (label, control) => h('label', { class: 'dl-field' }, h('span', { text: label }), control);
+    if (to === 'movie') {
+      const name = h('input', { type: 'text', value: item.movieName });
+      modal({ title: 'Move to Movies', body: [h('div', { class: 'muted', style: { marginBottom: '8px' }, text: 'Its name as a movie database lists it, with the year in brackets if you know it. The server looks up its poster, genres and series by this.' }), field('Name (Year)', name)],
+        buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Move', cls: 'primary', onclick: (close) => {
+          const typed = name.value.trim();
+          close();
+          send('movie', '', 0, 0, 0, typed);
+        } }] });
+      return;
+    }
+    const show = h('input', { type: 'text', placeholder: 'The show’s name' });
+    const season = h('input', { type: 'number', min: 0, placeholder: 'Season' });
+    const episode = h('input', { type: 'number', min: 0, placeholder: 'Episode' });
+    modal({ title: 'Move to Shows', body: [h('div', { class: 'muted', style: { marginBottom: '8px' }, text: 'Which show is it an episode of? With the season and episode number the server puts it in order; leave them empty if you don’t know.' }),
+      field('The show’s name', show), field('Season (a number)', season), field('Episode (a number)', episode)],
+    buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Move', cls: 'primary', onclick: (close) => {
+      if (!show.value.trim()) { show.focus(); toast('The show’s name is needed'); return; }
+      close();
+      send('show', show.value.trim(), 0, +season.value || 0, +episode.value || 0);
+    } }] });
+  }
+}
+
+async function homeAddDialog(it) {
+  let data;
+  try { data = await api('home/shelves', { url: it.url }); } catch (e) { toast(e.message); return; }
+  const add = async (shelf) => {
+    try { const r = await post('home/shelves/add', { url: it.url, shelf: shelf.id }); toast(r.added ? `Added to ${shelf.name}.` : `It is already in ${shelf.name}.`); } catch (e) { toast(e.message); }
+  };
+  const askNew = async (series) => {
+    const name = await promptBox(series ? 'New movie series: its name' : 'New playlist: its name', '', 'Make it');
+    if (!name) return;
+    try {
+      const r = await post('home/shelves/new', { url: it.url, series, name });
+      toast(r.existing ? (r.added ? `Added to ${r.name}.` : `It is already in ${r.name}.`) : `Made the ${series ? 'movie series' : 'playlist'} ${r.name}, with this in it.`, 6000);
+    } catch (e) { toast(e.message); }
+  };
+  const m = modal({ title: `Add “${data.item.name}” to…`, body: h('div', {},
+    data.shelves.map((sh) => h('div', { class: 'pick', onclick: () => { m.close(); add(sh); } },
+      h('span', { class: 'n', text: (sh.series ? 'Series: ' : 'Playlist: ') + sh.name }), sh.count >= 0 ? h('span', { class: 'muted', text: String(sh.count) }) : null)),
+    h('div', { class: 'pick', onclick: () => { m.close(); askNew(false); } }, icon('add', 'i sm'), h('span', { class: 'n', text: 'New playlist…' })),
+    data.item.isMovie ? h('div', { class: 'pick', onclick: () => { m.close(); askNew(true); } }, icon('add', 'i sm'), h('span', { class: 'n', text: 'New movie series…' })) : null,
+    h('div', { class: 'muted', style: { marginTop: '8px', fontSize: '12px' }, text: data.item.isMovie ? 'A movie series is one row in Movies that opens its films in the order they came out; it shows once it has two films.' : 'A playlist plays in the order you add to it; it shows in Home Media → Playlists.' })),
+  buttons: [{ label: 'Cancel', cls: 'ghost' }] });
+}
+
+async function homeTakeOut(it, listCtx) {
+  if (!await confirmBox(`Remove “${it.title}” from this ${listCtx.listKind}?`, `It stays in Home Media; only this ${listCtx.listKind} loses it.`, 'Remove', true)) return;
+  try {
+    const r = await post('home/shelves/remove', { list: listCtx.listUrl, url: it.url });
+    toast(r.removed ? `Removed from this ${listCtx.listKind}.` : `It wasn’t in this ${listCtx.listKind} any more.`);
+    if (listCtx.after) listCtx.after();
+  } catch (e) { toast(e.message); }
+}
+
+// ---------------------------------------------------------------- Find torrents
+
+// Find torrents, as on the phone: Torrent Finder inside NewPipe, with Home Media in qBittorrent's
+// place. One name or a list (one per line, or a .txt/.csv file: its first column); every source
+// that is on is searched; results are ranked by how many of your words are in the name,
+// preferred words and seeders. Pick one to save it to Home Media (the laptop downloads it).
+const TF = { job: null, text: '', auto: false, ticked: new Set(), timer: null };
+
+function torrentLinks() {
+  return h('div', { class: 'tf-links' },
+    h('a', { class: 'btn ghost', href: '#/torrents/sources' }, 'Sources'),
+    h('a', { class: 'btn ghost', href: '#/torrents/rules' }, 'Picking the best match'),
+    h('a', { class: 'btn ghost', href: '#/torrents/history' }, 'Saved torrents'),
+    h('a', { class: 'btn ghost', href: '#/saves' }, icon('saveHome', 'i sm'), 'Saving to Home Media'));
+}
+
+async function pickTorrentKind(title) {
+  const k = await api('torrents/kinds');
+  return new Promise((resolve) => {
+    let kind = k.kinds[0].kind;
+    let done = false;
+    const body = h('div', {}, k.kinds.map((x, i) => h('label', { class: 'pick' },
+      h('input', { type: 'radio', name: 'tkind', checked: i === 0, onchange: () => { kind = x.kind; } }), h('span', { class: 'n', text: x.label }))));
+    modal({ title, body, onclose: () => { if (!done) resolve(null); },
+      buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Save', cls: 'primary', onclick: (close) => { done = true; close(); resolve(kind); } }] });
+  });
+}
+
+async function viewTorrents(ctx) {
+  HM = await api('home');
+  const src = await api('torrents/sources');
+  const on = src.sources.filter((x) => x.enabled);
+  document.title = 'Find torrents — NewPipe';
+  const text = h('textarea', { class: 'tf-input', rows: 4, placeholder: 'What to look for: one name, or a list (one per line)', spellcheck: 'false' });
+  text.value = TF.text;
+  const auto = h('input', { type: 'checkbox', checked: TF.auto });
+  const file = h('input', { type: 'file', accept: '.txt,.csv,text/plain,text/csv', style: { display: 'none' } });
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    if (!f) return;
+    const csv = /\.csv$/i.test(f.name) || f.type === 'text/csv';
+    const lines = (await f.text()).split(/\r?\n/).map((l) => (csv ? firstColumn(l) : l).trim()).filter(Boolean);
+    text.value = lines.join('\n');
+    toast(`${lines.length} item${lines.length === 1 ? '' : 's'} loaded. Press Search.`);
+    file.value = '';
+  });
+  const results = h('div', { class: 'tf-results' });
+  const search = async () => {
+    TF.text = text.value;
+    TF.auto = auto.checked;
+    if (!text.value.trim()) { toast('Type what to look for first'); return; }
+    let kind = null;
+    if (auto.checked) {
+      if (!HM.signedIn) { toast('Sign in to Home Media first: Settings → Home Media', 5000, { label: 'Settings', run: () => go('#/settings') }); return; }
+      kind = await pickTorrentKind('Save the best matches as');
+      if (!kind) return;
+    }
+    if (TF.job && TF.job.state === 'running') post('torrents/cancel', { id: TF.job.id }).catch(() => {});
+    try {
+      TF.job = await post('torrents/search', { text: text.value, auto: kind });
+      TF.ticked = new Set();
+      preTick(TF.job);
+      drawTorrentJob(results, ctx);
+      watchTorrentJob(results, ctx);
+    } catch (e) { toast(e.message); }
+  };
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); search(); } });
+  mount(ctx,
+    h('div', { class: 'page-head' }, h('h1', { text: 'Find torrents' })),
+    h('div', { class: 'muted', style: { margin: '-6px 0 12px', maxWidth: '820px' }, text: `What you pick is saved to Home Media, and the laptop downloads it. Searching ${on.length ? on.map((x) => x.displayName).join(', ') : 'nothing: turn on a source first (Sources)'}.` }),
+    torrentLinks(),
+    h('div', { class: 'tf-form' }, text,
+      h('div', { class: 'tf-bar' },
+        h('button', { class: 'btn ghost', onclick: () => file.click() }, icon('folder', 'i sm'), 'Open a list…'), file,
+        h('label', { class: 'switch', title: 'Works through the whole list and saves each one’s best match, skipping what was saved before' }, auto, 'Save the best match by itself'),
+        h('span', { style: { flex: 1 } }),
+        h('button', { class: 'btn red', onclick: search }, icon('search', 'i sm'), 'Search'))),
+    results);
+  if (TF.job) {
+    try { TF.job = await api('torrents/job', { id: TF.job.id }); } catch { TF.job = null; }
+    if (TF.job && ctx.alive()) { drawTorrentJob(results, ctx); watchTorrentJob(results, ctx); }
+  }
+}
+
+// A CSV line's first column, as the phone reads it ("a, b" in quotes stays one; "" is a quote).
+function firstColumn(line) {
+  const s = line.replace(/^\uFEFF/, '');
+  if (!s.startsWith('"')) { const comma = s.indexOf(','); return comma < 0 ? s : s.slice(0, comma); }
+  let out = '';
+  for (let i = 1; i < s.length; i++) {
+    if (s[i] === '"') { if (s[i + 1] === '"') { out += '"'; i++; } else break; } else out += s[i];
+  }
+  return out;
+}
+
+// On a list, the best match of each is ticked, ready for "Save ticked" (not what was saved before).
+function preTick(job) {
+  if (!job || job.auto || job.items.length < 2) return;
+  job.items.forEach((it, i) => {
+    if (it.state !== 'done' || TF.ticked.has(`${i}:pre`)) return;
+    const k = it.results.findIndex((r) => r.eligible && !r.seen);
+    if (k >= 0) TF.ticked.add(`${i}:${k}`);
+    TF.ticked.add(`${i}:pre`);
+  });
+}
+
+function watchTorrentJob(box, ctx) {
+  clearTimeout(TF.timer);
+  if (!TF.job || TF.job.state !== 'running') return;
+  TF.timer = setTimeout(async () => {
+    if (!ctx.alive() || !TF.job) return;
+    try { TF.job = await api('torrents/job', { id: TF.job.id }); } catch { return; }
+    if (!ctx.alive()) return;
+    preTick(TF.job);
+    drawTorrentJob(box, ctx);
+    watchTorrentJob(box, ctx);
+  }, 1000);
+}
+
+function torrentDetails(r) {
+  return [r.sizeText, r.seeders != null ? `${r.seeders} seeder${r.seeders === 1 ? '' : 's'}` : (r.webseed ? 'always seeded' : null),
+    r.leechers != null ? `${r.leechers} leeching` : null, r.source || null, `${Math.round((r.match || 0) * 100)}% of your words`].filter(Boolean).join(' · ');
+}
+
+async function saveTorrents(picks, kind) {
+  try {
+    const out = await post('torrents/pick', { job: TF.job.id, picks, kind });
+    TF.job = out.job;
+    if (out.problems.length) toast(out.problems[0], 7000);
+    if (out.saved) toast(out.saved === 1 ? 'Saving to Home Media' : `Saving ${out.saved} to Home Media`, 5000, { label: 'Show', run: () => go('#/saves') });
+    return out;
+  } catch (e) { toast(e.message); return null; }
+}
+
+function drawTorrentJob(box, ctx) {
+  const job = TF.job;
+  if (!job) { box.replaceChildren(); return; }
+  const y = $('#main').scrollTop;
+  const list = job.items.length > 1;
+  const head = h('div', { class: 'tf-status' },
+    job.state === 'running' ? h('div', { class: 'spinner', style: { width: '18px', height: '18px', borderWidth: '2px' } }) : null,
+    h('span', { text: job.notice || (job.state === 'running' ? `Searching… ${job.done} of ${job.total} done`
+      : job.state === 'cancelled' ? `Stopped: ${job.done} of ${job.total} done` : list ? `Done: ${job.total} names` : '') }),
+    job.state === 'running' ? h('button', { class: 'btn ghost', onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await post('torrents/cancel', { id: job.id }); TF.job = await api('torrents/job', { id: job.id }); drawTorrentJob(box, ctx); } catch (err) { toast(err.message); }
+    } }, 'Stop') : null);
+  const ticks = [...TF.ticked].filter((k) => !k.endsWith(':pre'));
+  const footer = list && !job.auto ? h('div', { class: 'tf-footer' },
+    h('button', { class: 'btn red', disabled: !ticks.length || !HM.signedIn, onclick: async () => {
+      const kind = await pickTorrentKind(`Save ${ticks.length} ticked as`);
+      if (!kind) return;
+      const picks = ticks.map((k) => { const [i, r] = k.split(':').map(Number); return { item: i, result: r }; });
+      if (await saveTorrents(picks, kind)) { TF.ticked = new Set([...TF.ticked].filter((k) => k.endsWith(':pre'))); drawTorrentJob(box, ctx); }
+    } }, `Save ticked (${ticks.length})`)) : null;
+  const items = job.items.map((it, i) => {
+    const summary = it.state === 'waiting' ? 'Waiting…' : it.state === 'searching' ? 'Searching…'
+      : it.outcome ? it.outcomeMessage
+        : `${it.results.length} result${it.results.length === 1 ? '' : 's'}, ${it.eligible} good match${it.eligible === 1 ? '' : 'es'}` + (it.hidden ? `, ${it.hidden} hidden by your filters` : '');
+    const rows = it.results.slice(0, list ? 8 : 60).map((r, k) => {
+      const key = `${i}:${k}`;
+      const tick = list && !job.auto ? h('input', { type: 'checkbox', checked: TF.ticked.has(key), onchange: (e) => { e.target.checked ? TF.ticked.add(key) : TF.ticked.delete(key); drawTorrentJob(box, ctx); } }) : null;
+      return h('div', { class: 'tf-row' + (r.eligible ? ' good' : '') + (r.picked ? ' picked' : '') },
+        tick,
+        h('div', { class: 'text' },
+          h('div', { class: 'title', text: r.title }),
+          h('div', { class: 'meta', text: torrentDetails(r) + (r.seen ? ' · saved before' : '') })),
+        r.picked ? h('span', { class: 'muted', text: '✓ Saved' })
+          : h('button', { class: 'btn', disabled: !r.hasLink, onclick: async () => {
+            if (!HM.signedIn) { toast('Sign in to Home Media first: Settings → Home Media', 5000, { label: 'Settings', run: () => go('#/settings') }); return; }
+            const kind = await pickTorrentKind(`Save “${r.title}” as`);
+            if (kind && await saveTorrents([{ item: i, result: k }], kind)) drawTorrentJob(box, ctx);
+          } }, icon('saveHome', 'i sm'), 'Save'),
+        h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
+          r.pageUrl ? { icon: 'openNew', label: 'Open its page', run: () => openExternal(r.pageUrl) } : null,
+          r.link ? { icon: 'link', label: 'Copy its link', run: () => copyText(r.link) } : null]) }, icon('more')));
+    });
+    return h('div', { class: 'tf-item' },
+      h('div', { class: 'tf-item-head' }, h('b', { text: it.query }), h('span', { class: 'muted', text: ' · ' + summary })),
+      it.errors.length ? h('div', { class: 'tf-errors' }, it.errors.map((e) => h('div', { text: `${e.source}: ${e.error}` }))) : null,
+      rows, list && it.results.length > 8 ? h('div', { class: 'muted small', text: `…and ${it.results.length - 8} more` }) : null);
+  });
+  box.replaceChildren(head, ...items, ...(footer ? [footer] : []));
+  if (ctx.alive()) $('#main').scrollTop = y;
+}
+
+// Sources, as on the phone: your sites (paste the address: its search address is found),
+// Jackett, Prowlarr, RSS/Torznab feeds, the Internet Archive and typed search addresses.
+async function viewTorrentSources(ctx) {
+  let data = await api('torrents/sources');
+  document.title = 'Torrent sources — NewPipe';
+  const list = h('div', { class: 'saves' });
+  const draw = () => {
+    list.replaceChildren(...data.sources.map((x, i) => h('div', { class: 'save-row' + (x.enabled ? '' : ' off') },
+      h('label', { class: 'switch', title: x.enabled ? 'On: searched' : 'Off' },
+        h('input', { type: 'checkbox', checked: x.enabled, onchange: async (e) => { try { data = await post('torrents/sources/enable', { index: i, on: e.target.checked }); draw(); } catch (err) { toast(err.message); } } })),
+      h('div', { class: 'text' }, h('div', { class: 'title', text: x.displayName }),
+        h('div', { class: 'meta', text: x.kind + (x.type === 'archive' ? (x.mediatype ? ' · ' + (data.mediatypes.find((m) => m.id === x.mediatype) || {}).label : '') : ' · ' + x.url) })),
+      h('div', { class: 'save-act' },
+        h('button', { class: 'btn ghost', onclick: () => editTorrentSource(i, x, null, (d) => { data = d; draw(); }, data) }, 'Change'),
+        h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
+          { icon: 'search', label: 'Test', run: () => editTorrentSource(i, x, null, (d) => { data = d; draw(); }, data, true) },
+          i > 0 ? { icon: 'up', label: 'Move up', run: async () => { data = await post('torrents/sources/move', { index: i, by: -1 }); draw(); } } : null,
+          i < data.sources.length - 1 ? { icon: 'down', label: 'Move down', run: async () => { data = await post('torrents/sources/move', { index: i, by: 1 }); draw(); } } : null,
+          { icon: 'delete', label: 'Delete', run: async () => { if (await confirmBox('Delete this source?', `Delete ${x.displayName}?`, 'Delete', true)) { data = await post('torrents/sources/delete', { index: i }); draw(); } } }]) }, icon('more'))))));
+  };
+  draw();
+  const SERVER_NOTE = '127.0.0.1 is this Mac: if it runs on the laptop, put the laptop’s address instead. ';
+  const add = (e) => openMenu(e.currentTarget, [
+    { icon: 'search', label: 'A website (find its search address)', run: () => detectTorrentSite((d) => { data = d; draw(); }, data) },
+    { icon: 'add', label: 'Jackett (all its indexers)', run: () => editTorrentSource(-1, { type: 'web', name: 'Jackett (all indexers)', url: 'http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api?apikey=PASTE_API_KEY&t=search&q={query}', pages: 1, enabled: true }, SERVER_NOTE + 'Replace PASTE_API_KEY with the API key shown at the top of Jackett’s dashboard.', (d) => { data = d; draw(); }, data) },
+    { icon: 'add', label: 'Prowlarr (one indexer)', run: () => editTorrentSource(-1, { type: 'web', name: 'Prowlarr', url: 'http://127.0.0.1:9696/1/api?apikey=PASTE_API_KEY&t=search&q={query}', pages: 1, enabled: true }, SERVER_NOTE + 'In Prowlarr, each indexer has a number (the 1 here); its API key is under Settings › General. Add one source per indexer.', (d) => { data = d; draw(); }, data) },
+    { icon: 'add', label: 'RSS or Torznab feed', run: () => editTorrentSource(-1, { type: 'web', name: 'RSS feed', url: '', pages: 1, enabled: true }, 'Paste the feed address. If the feed can search, put {query} where your words go; otherwise its latest items are filtered by your words.', (d) => { data = d; draw(); }, data) },
+    { icon: 'archive', label: 'Internet Archive', run: () => editTorrentSource(-1, { type: 'archive', name: 'Internet Archive', mediatype: '', enabled: true }, 'Free, legal films, music, books and software. Every item downloads by torrent.', (d) => { data = d; draw(); }, data) },
+    { icon: 'edit', label: 'Type a search address', run: () => editTorrentSource(-1, { type: 'web', name: '', url: 'https://', pages: 1, enabled: true }, 'Search for something on the site, copy the results page address, and replace your search words with {query}.', (d) => { data = d; draw(); }, data) }]);
+  mount(ctx,
+    h('div', { class: 'page-head' }, h('h1', { text: 'Torrent sources' }), h('button', { class: 'btn red', onclick: add }, icon('add', 'i sm'), 'Add a source')),
+    h('div', { class: 'muted', style: { margin: '-6px 0 14px', maxWidth: '820px' }, text: 'Find torrents searches the sources that are on. Sites built like The Pirate Bay are read through their search service by themselves. Other sites that draw their results with JavaScript, need a login or check for bots can’t be read directly: add them through Jackett or Prowlarr instead. These are this Mac’s own sources (the phone keeps its own).' }),
+    h('div', { style: { marginBottom: '12px' } }, h('a', { class: 'btn ghost', href: '#/torrents' }, icon('back', 'i sm'), 'Find torrents')),
+    list);
+}
+
+async function detectTorrentSite(done, data) {
+  const address = await promptBox('A website: paste the site’s address', '', 'Find its search');
+  if (!address) return;
+  toast('Looking at ' + address + '…', 2500);
+  try {
+    const d = await post('torrents/sources/detect', { address });
+    editTorrentSource(-1, { type: 'web', name: d.name, url: d.url, pages: 1, enabled: true, trackers: d.trackers, resultPage: d.resultPage }, d.note + ' Test it, then save.', done, data);
+  } catch (e) {
+    modal({ title: 'Couldn’t set it up', body: h('div', { text: e.message }), buttons: [{ label: 'OK', cls: 'primary' }] });
+  }
+}
+
+function editTorrentSource(index, x, note, done, data, testFirst) {
+  const web = x.type !== 'archive';
+  const field = (label, control, help) => h('label', { class: 'dl-field' }, h('span', { text: label }), control, help ? h('div', { class: 'muted', text: help }) : null);
+  const name = h('input', { type: 'text', value: x.name || '', placeholder: 'Its name (blank: the site’s)' });
+  const url = h('input', { type: 'text', value: x.url || '', placeholder: 'https://…{query}…' });
+  const pages = h('input', { type: 'number', min: 1, max: 10, value: x.pages || 1, style: { width: '90px', minWidth: '90px' } });
+  const follow = h('input', { type: 'text', value: x.follow || '' });
+  const maxFollow = h('input', { type: 'number', min: 1, max: 30, value: x.maxFollow ?? '', placeholder: 'the setting', style: { width: '120px', minWidth: '120px' } });
+  const mediatype = h('select', {}, data.mediatypes.map((m) => { const o = h('option', { value: m.id }, m.label); if ((x.mediatype || '') === m.id) o.selected = true; return o; }));
+  const words = h('input', { type: 'text', placeholder: 'Test search words' });
+  const out = h('div', { class: 'muted tf-test' });
+  const current = () => ({ ...x, name: name.value.trim(), url: web ? url.value.trim() : '', pages: +pages.value || 1, follow: follow.value.trim(),
+    maxFollow: maxFollow.value === '' ? null : +maxFollow.value, mediatype: web ? '' : mediatype.value });
+  const test = async () => {
+    out.textContent = 'Searching…';
+    try { const r = await post('torrents/sources/test', { source: current(), words: words.value }); out.replaceChildren(h('div', { text: r.text }), ...(r.results || []).map((t) => h('div', { text: '• ' + t.title + ' (' + torrentDetails(t) + ')' }))); } catch (e) { out.textContent = e.message; }
+  };
+  const body = h('div', {},
+    note ? h('div', { class: 'muted', style: { marginBottom: '10px' }, text: note }) : null,
+    field('Name', name),
+    web ? [field('Search address', url, 'Put {query} where the search words go and {page} for a page number. Leave {query} out for a feed of the latest items.'),
+      field('Pages of results to read', pages),
+      field('Open links whose address contains', follow, 'For sites that only show the magnet on each result’s own page. Blank = work it out.'),
+      field('Most result pages to open', maxFollow)]
+      : field('Kind of items', mediatype),
+    h('div', { class: 'tf-testbar' }, words, h('button', { class: 'btn', onclick: test }, 'Test')), out);
+  modal({ title: index < 0 ? 'New source' : 'Change source', wide: true, body, buttons: [
+    { label: 'Cancel', cls: 'ghost' },
+    { label: 'Save', cls: 'primary', onclick: async (close) => {
+      try { const d = await post('torrents/sources/put', { index, source: current() }); close(); done(d); toast('Source saved'); } catch (e) { toast(e.message); }
+    } }] });
+  if (testFirst) setTimeout(() => words.focus(), 50);
+}
+
+// Picking the best match, as on the phone (Torrent Finder's settings).
+async function viewTorrentRules(ctx) {
+  let st = await api('torrents/settings');
+  document.title = 'Picking the best match — NewPipe';
+  const row = (label, desc, control) => h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { text: label }), desc ? h('div', { class: 'd', text: desc }) : null), control);
+  const save = async (key, value) => { try { st = await post('torrents/settings', { [key]: value }); } catch (e) { toast(e.message); } };
+  const num = (key, w = '90px') => h('input', { type: 'number', step: 'any', min: 0, value: st[key], style: { width: w, minWidth: w }, onchange: (e) => save(key, e.target.value === '' ? 0 : +e.target.value) });
+  const words = (key) => h('textarea', { rows: 2, style: { minWidth: '280px' }, onchange: (e) => save(key, e.target.value) }, st[key] || '');
+  const match = h('select', { onchange: (e) => save('minMatch', +e.target.value) }, [[1, 'All of them'], [0.75, 'Most of them'], [0.5, 'Half of them']].map(([v, l]) => { const o = h('option', { value: v }, l); if (Math.abs(st.minMatch - v) < 0.01) o.selected = true; return o; }));
+  mount(ctx, h('div', { class: 'settings' },
+    h('div', { class: 'page-head' }, h('h1', { text: 'Picking the best match' })),
+    h('div', { style: { marginBottom: '12px' } }, h('a', { class: 'btn ghost', href: '#/torrents' }, icon('back', 'i sm'), 'Find torrents')),
+    h('section', {}, h('h2', { text: 'What counts as a good match' }),
+      row('How many of your words must be in the name', null, match),
+      row('Fewest seeders', 'Fewer and it isn’t picked (the Internet Archive’s are always seeded).', num('minSeeders')),
+      row('Largest size, in GB', '0 means any size.', num('maxSizeGb')),
+      row('Prefer names with these words', 'Comma, semicolon or one per line: these come first, such as 1080p.', words('preferWords')),
+      row('Leave out names with these words', 'Such as CAM or sample.', words('excludeWords')),
+      row('Skip what was saved before', 'When saving the best matches of a list by itself: don’t search an item again, or pick a torrent, that is in Saved torrents.',
+        h('input', { type: 'checkbox', checked: !!st.skipDownloaded, onchange: (e) => save('skipDownloaded', e.target.checked) }))),
+    h('section', {}, h('h2', { text: 'Reading sites politely' }),
+      row('Seconds between two requests to one site', null, num('requestDelay')),
+      row('Most result pages to open', 'For sites that only show the magnet on each result’s own page.', num('maxFollow')))));
+}
+
+async function viewTorrentHistory(ctx) {
+  const [data, kinds] = await Promise.all([api('torrents/history'), api('torrents/kinds').catch(() => ({ kinds: [] }))]);
+  const kindName = (k) => (kinds.kinds.find((x) => x.kind === k) || {}).label || k;
+  document.title = 'Saved torrents — NewPipe';
+  const items = data.items.slice().reverse();
+  const list = h('div', { class: 'saves' }, items.length ? items.map((x) => h('div', { class: 'save-row' },
+    h('div', { class: 'text' }, h('div', { class: 'title', text: x.title }),
+      h('div', { class: 'meta', text: [kindName(x.kind), x.source, x.item ? 'for “' + x.item + '”' : null, x.time ? fmtAgo(x.time * 1000) : null].filter(Boolean).join(' · ') })),
+    x.pageUrl ? h('button', { class: 'icon-btn', title: 'Open its page', onclick: () => openExternal(x.pageUrl) }, icon('openNew')) : null))
+    : [h('div', { class: 'empty', text: 'Nothing saved from Find torrents on this Mac yet.' })]);
+  mount(ctx,
+    h('div', { class: 'page-head' }, h('h1', { text: 'Saved torrents' }),
+      items.length ? h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Clear this list?', 'Torrents saved before can then be picked again. Nothing in Home Media changes.', 'Clear', true)) { await post('torrents/history/clear'); ctx.rerender(); } } }, 'Clear the list') : null),
+    h('div', { style: { marginBottom: '12px' } }, h('a', { class: 'btn ghost', href: '#/torrents' }, icon('back', 'i sm'), 'Find torrents')),
+    list);
 }
 
 function homeMediaSection(row) {
@@ -1886,7 +2305,8 @@ async function viewRemotePlaylist(ctx, url) {
     return all;
   };
   const rows = h('div', { class: 'rows' });
-  const rowCtx = { list, queueName: data.name };
+  const rowCtx = { list, queueName: data.name,
+    homeList: data.canTakeOut ? { canTakeOut: true, listKind: data.listKind, listUrl: data.url, after: () => ctx.rerender() } : null };
   for (const it of list) rows.append(streamRow(it, rowCtx));
   let saved = data.bookmarked;
   const bm = h('button', { class: 'btn ghost', onclick: async () => {
@@ -2144,6 +2564,8 @@ function drawWatchDetails(main, info) {
     qualityBtn,
     h('button', { class: 'btn', onclick: () => addToPlaylistDialog(info.item) }, icon('playlistAdd', 'i sm'), 'Save'),
     savable ? h('button', { class: 'btn', title: 'The laptop downloads it into Home Media', onclick: () => saveToHomeDialog(info.url, info.title, false, info.streamType === 'AUDIO_STREAM') }, icon('saveHome', 'i sm'), 'Save to Home') : null,
+    HM.signedIn && info.service === 'home' ? h('button', { class: 'btn', title: 'Move it to Movies, Shows or Saved videos, or add it to a playlist or series',
+      onclick: (e) => openMenu(e.currentTarget, homeLibraryMenu(info.item || { url: info.url, title: info.title, streamType: info.streamType })) }, icon('folder', 'i sm'), 'Move or add') : null,
     isLive(info) ? null : h('button', { class: 'btn', onclick: () => downloadDialog(info.item || info) }, icon('download', 'i sm'), 'Download'),
     h('button', { class: 'icon-btn', title: 'More', onclick: (e) => openMenu(e.currentTarget, [
       { icon: 'link', label: 'Copy link', run: () => copyText(info.url) },

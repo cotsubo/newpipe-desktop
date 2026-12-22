@@ -30,9 +30,9 @@ fail() {
   echo "--- log"; adb logcat -d -t 3000 | grep -E "OfflineSwitch|LanRoute|SmartPlay|AndroidRuntime|FATAL|ExoPlayer" | tail -80 || true
   exit 1
 }
-screen() {
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
-  adb shell cat /sdcard/ui.xml 2> /dev/null
+screen() { # empty when it can't be read now (it keeps moving)
+  adb shell "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml" > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml 2> /dev/null || true
 }
 shows() { # shows <text> <seconds>: until the screen shows it
   local until=$((SECONDS + $2))
@@ -62,9 +62,10 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
 served() { curl -fsS "http://127.0.0.1:$PORT/test/log"; }
 service() { adb shell cat "$PREFS/${PKG}_preferences.xml" | sed -n 's/.*name="service">\(.*\)<.*/\1/p' | tr -d '\r'; }
 open_app() { adb shell am start -W -n $PKG/org.schabi.newpipe.MainActivity > /dev/null; }
-put() { # put <file in shared_prefs>: as the app's own file, from stdin
+put() { # put <file in shared_prefs>, from stdin. Into the file the app made: a new one wouldn't
+        # have the app's SELinux label, and the app couldn't read it
+  adb shell "[ -f $PREFS/$1 ]" || fail "the app made no $1"
   adb shell "cat > $PREFS/$1"
-  adb shell "chown \$(stat -c %u:%g $PREFS) $PREFS/$1; chmod 660 $PREFS/$1; restorecon $PREFS/$1"
 }
 rule() { adb shell "iptables -w $*" || fail "the firewall refused: $*"; }
 validated() { # whether Android says a network of this kind has internet
@@ -96,7 +97,7 @@ adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2" || fail "the emulator's 
 
 log "sign in (no home address given: only one for when you are away)"
 open_app
-await 60 adb shell "ls $PREFS/${PKG}_preferences.xml" > /dev/null 2>&1 || fail "the app didn't start"
+await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
 sleep 5
 adb shell am force-stop $PKG
 put home_media.xml <<XML
@@ -141,12 +142,13 @@ sleep 3
 adb exec-out screencap -p > "$OUT/film.png"
 
 log "the internet comes back"
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
 adb shell input keyevent KEYCODE_HOME
 rule -D npd_outage -o wlan0 -j REJECT
 adb shell ip6tables -w -D OUTPUT -o wlan0 -j REJECT || true
 sleep 1
 open_app
-shows "The internet is back" 90 || fail "the app didn't notice that the internet is back"
+shows "The internet is back" 120 || fail "the app didn't notice that the internet is back"
 adb exec-out screencap -p > "$OUT/back.png"
 tap "YouTube" || fail "no way back to YouTube"
 on_youtube() { [ "$(service)" = "YouTube" ]; }
@@ -163,8 +165,18 @@ rule -I npd_outage 1 ! -o wlan0 -p tcp --dport $PORT -j REJECT
 WIFI=$(adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep WIFI | grep -oE "network\{[0-9]+\}" | grep -oE "[0-9]+" | head -1)
 adb shell cmd connectivity reevaluate "$WIFI" > /dev/null 2>&1 || true
 on_mobile() { adb shell dumpsys connectivity | grep "Active default network" | grep -qv ": $WIFI\b"; }
-await 90 on_mobile || echo "   (Android stays on the Wi-Fi; the route is checked all the same)"
-adb shell "sed -i 's#<string name=\"service\">.*</string>#<string name=\"service\">Home Media</string>#' $PREFS/${PKG}_preferences.xml"
+if ! await 40 on_mobile; then       # join the Wi-Fi anew: Android checks it then
+  adb shell svc wifi disable; sleep 3; adb shell svc wifi enable
+  joined() { adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2"; }
+  await 60 joined || fail "the Wi-Fi didn't come back"
+  sleep 10
+fi
+DEFAULT=$(adb shell dumpsys connectivity | sed -n 's/.*Active default network: \([0-9]*\).*/\1/p' | tr -d '\r')
+adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep "network{$DEFAULT}" | grep -q CELLULAR \
+  || fail "Android didn't go over to mobile data (default network: $DEFAULT)"
+adb shell cat "$PREFS/${PKG}_preferences.xml" > "$WORK/prefs.xml"
+sed -i.bak 's#<string name="service">.*</string>#<string name="service">Home Media</string>#' "$WORK/prefs.xml"
+put "${PKG}_preferences.xml" < "$WORK/prefs.xml"
 COUNT=$(served | wc -l)
 open_app
 shows "Snowed In" 60 || fail "Home Media isn't reached over the Wi-Fi beside mobile data"

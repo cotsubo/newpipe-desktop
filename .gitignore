@@ -5,3 +5,5 @@ dist/
 *.deb
 *.dmg
 __pycache__/
+windows/bin/
+windows/obj/

@@ -783,7 +783,7 @@ final class Server {
         final JsonObject all = settings.all();
         all.put("version", VERSION);
         all.put("dataDir", dataDir.toString());
-        all.put("platform", System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac") ? "mac" : "linux");
+        all.put("platform", Os.platform());
         ok(r, all);
     }
 
@@ -1940,7 +1940,11 @@ final class Server {
     static Path downloadsFolder() {
         final Path home = Path.of(System.getProperty("user.home"));
         try {
-            if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac")) {
+            if (Os.WINDOWS) {
+                final Path d = Os.windowsDownloads();
+                return d == null ? home.resolve("Downloads") : d;
+            }
+            if (!Os.MAC) {
                 final Process p = new ProcessBuilder("xdg-user-dir", "DOWNLOAD").redirectErrorStream(true).start();
                 final String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
                 if (p.waitFor() == 0 && !out.isEmpty() && !out.equals(home.toString())) {
@@ -1959,9 +1963,7 @@ final class Server {
         if (!"https".equals(u.getScheme()) && !"http".equals(u.getScheme()) && !"mailto".equals(u.getScheme())) {
             throw new IllegalArgumentException("only web links can be opened");
         }
-        final boolean mac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
-        new ProcessBuilder(mac ? "open" : "xdg-open", u.toString()).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        Os.openUrl(u.toString());
         ok(r, obj("ok", true));
     }
 

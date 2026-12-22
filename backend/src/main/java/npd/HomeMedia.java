@@ -24,7 +24,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -166,7 +165,7 @@ final class HomeMedia {
     }
 
     private static String deviceName() {
-        return System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac") ? "Mac" : "Linux computer";
+        return Os.deviceName();
     }
 
     private synchronized void save() {
@@ -178,7 +177,7 @@ final class HomeMedia {
             } catch (final UnsupportedOperationException ignored) {
                 // not a POSIX file system
             }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Os.replace(tmp, file);
         } catch (final IOException e) {
             System.err.println("home-media.json not saved: " + e);
         }

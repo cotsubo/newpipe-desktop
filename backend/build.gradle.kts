@@ -65,8 +65,10 @@ tasks.register<Jar>("fatJar") {
     dependsOn(configurations.runtimeClasspath)
     from({ configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) } }) {
         exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/9/module-info.class", "module-info.class")
-        // SQLite ships native code for every system; keep only Linux and macOS (x86-64 and ARM).
-        exclude("org/sqlite/native/Windows/**", "org/sqlite/native/FreeBSD/**", "org/sqlite/native/Linux-Android/**",
+        // SQLite ships native code for every system; keep only Linux and macOS (x86-64 and ARM) and
+        // Windows (x86-64, which Windows on ARM runs too).
+        exclude("org/sqlite/native/Windows/x86/**", "org/sqlite/native/Windows/armv7/**", "org/sqlite/native/Windows/aarch64/**",
+            "org/sqlite/native/FreeBSD/**", "org/sqlite/native/Linux-Android/**",
             "org/sqlite/native/Linux-Musl/**", "org/sqlite/native/Linux/x86/**", "org/sqlite/native/Linux/arm/**",
             "org/sqlite/native/Linux/armv6/**", "org/sqlite/native/Linux/armv7/**", "org/sqlite/native/Linux/ppc64/**",
             "org/sqlite/native/Linux/riscv64/**", "org/sqlite/native/Linux/s390x/**")

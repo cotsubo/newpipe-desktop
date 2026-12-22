@@ -43,6 +43,10 @@ What it does:
   name and password); the Mac finds the server on the home Wi-Fi by itself (it has no
   Tailscale): the address that worked last, then Jellyfin's discovery, then a look round the
   home network for the family server's id.
+- **When the internet goes out** (a storm, say) Home Media still plays, straight from the server
+  over your home network. The app goes over to it by itself when a page can't load, says so in a
+  bar at the top, and searches Home Media instead of YouTube; when the internet is back it offers
+  the way back to where you were. NewPipe Sync does the same on the phone.
 - **Internet Archive** (sidebar): archive.org's public-domain films, TV, cartoons, LibriVox
   audiobooks and old-time radio, as in NewPipe Sync: the same categories and search filters; an
   audiobook or radio series opens as a playlist of its chapters.

@@ -1,0 +1,175 @@
+#!/bin/bash
+# The internet goes out while the phone is on the home Wi-Fi: the real NewPipe Sync APK on an
+# Android emulator, with a stand-in for the family's server (server.py) on this machine.
+#
+#   android/home-test/phone.sh <signed NewPipe Sync apk>
+#
+# The outage is real as far as the phone can tell: its firewall lets nothing past the "home
+# network" (10.0.2.0/24, where this machine is 10.0.2.2), so Android's own check finds no internet.
+# Checks: opened in an outage it goes over to Home Media by itself, finds the server on the Wi-Fi
+# (it is told no home address), and plays a film; it offers the way back when the internet
+# returns; and with mobile data on beside a Wi-Fi without internet, Home Media still goes over
+# the Wi-Fi. Needs adb with one emulator running whose image allows adb root, and python3.
+set -euo pipefail
+APK=$1
+HERE=$(cd "$(dirname "$0")" && pwd)
+WORK=$(mktemp -d)
+OUT=${OUT:-$WORK}
+PKG=org.schabi.newpipe.sync
+PREFS=/data/data/$PKG/shared_prefs
+PORT=8096            # Jellyfin's: where the app looks
+SERVER_ID=0123456789abcdef0123456789abcdef
+
+log() { echo "== $(date +%T) $*"; }
+fail() {
+  echo "FAIL: $*"
+  adb exec-out screencap -p > "$OUT/failed.png" || true
+  echo "--- on screen"; screen | grep -o ' text="[^"]\+"' | head -60 || true
+  echo "--- the server was asked"; served | tail -30 || true
+  echo "--- networks"; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | cut -c1-420 | head -12 || true
+  echo "--- log"; adb logcat -d -t 3000 | grep -E "OfflineSwitch|LanRoute|SmartPlay|AndroidRuntime|FATAL|ExoPlayer" | tail -80 || true
+  exit 1
+}
+screen() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml 2> /dev/null
+}
+shows() { # shows <text> <seconds>: until the screen shows it
+  local until=$((SECONDS + $2))
+  while [ $SECONDS -lt $until ]; do
+    if grep -qF "$1" <<< "$(screen)"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+tap() { # what shows this text (or is described by it), once it is there
+  local at
+  for _ in $(seq 20); do
+    at=$(screen | python3 -c '
+import re, sys
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    for k in ("text", "content-desc"):
+        t = re.search(r" " + k + r"=\"([^\"]*)\"", n)
+        if t and t.group(1).strip().lower() == sys.argv[1].lower():
+            b = [int(v) for v in re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups()]
+            print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+            sys.exit()' "$1")
+    if [ -n "$at" ]; then adb shell input tap $at; return 0; fi
+    sleep 1
+  done
+  return 1
+}
+served() { curl -fsS "http://127.0.0.1:$PORT/test/log"; }
+service() { adb shell cat "$PREFS/${PKG}_preferences.xml" | sed -n 's/.*name="service">\(.*\)<.*/\1/p' | tr -d '\r'; }
+open_app() { adb shell am start -W -n $PKG/org.schabi.newpipe.MainActivity > /dev/null; }
+put() { # put <file in shared_prefs>: as the app's own file, from stdin
+  adb shell "cat > $PREFS/$1"
+  adb shell "chown \$(stat -c %u:%g $PREFS) $PREFS/$1; chmod 660 $PREFS/$1; restorecon $PREFS/$1"
+}
+rule() { adb shell "iptables -w $*" || fail "the firewall refused: $*"; }
+validated() { # whether Android says a network of this kind has internet
+  adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep "$1" | grep -q "VALIDATED"
+}
+await() { # await <seconds> <command…>
+  local until=$((SECONDS + $1)); shift
+  while ! "$@"; do [ $SECONDS -lt $until ] || return 1; sleep 1; done
+}
+
+python3 "$HERE/server.py" $PORT > "$WORK/server.out" 2>&1 &
+SERVER=$!
+restore() {
+  kill $SERVER 2> /dev/null || true
+  adb shell 'iptables -w -F npd_outage; iptables -w -D OUTPUT -j npd_outage; iptables -w -X npd_outage;
+             ip6tables -w -D OUTPUT -o wlan0 -j REJECT' > /dev/null 2>&1 || true
+}
+trap restore EXIT
+
+log "install NewPipe Sync, on Wi-Fi only"
+adb root > /dev/null; sleep 2; adb wait-for-device
+[ "$(adb shell id -u | tr -d '\r')" = 0 ] || fail "this emulator image doesn't allow adb root"
+adb install -r "$APK" > /dev/null
+adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
+adb shell svc wifi enable
+adb shell svc data disable
+await 60 validated WIFI || fail "the emulator's Wi-Fi has no internet to begin with"
+adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2" || fail "the emulator's Wi-Fi isn't 10.0.2.x"
+
+log "sign in (no home address given: only one for when you are away)"
+open_app
+await 60 adb shell "ls $PREFS/${PKG}_preferences.xml" > /dev/null 2>&1 || fail "the app didn't start"
+sleep 5
+adb shell am force-stop $PKG
+put home_media.xml <<XML
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="server">https://media.example.invalid</string>
+    <string name="server_id">$SERVER_ID</string>
+    <string name="token">test</string>
+    <string name="user_id">bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</string>
+    <string name="user_name">Test</string>
+</map>
+XML
+adb logcat -c
+
+log "the internet goes out"
+adb shell iptables -w -N npd_outage
+rule -A npd_outage -d 10.0.2.0/24 -j RETURN
+rule -A npd_outage -o wlan0 -j REJECT
+rule -I OUTPUT 1 -j npd_outage
+adb shell ip6tables -w -I OUTPUT 1 -o wlan0 -j REJECT || true
+
+log "opened now, the app goes over to Home Media by itself"
+BEFORE=$SECONDS
+open_app
+shows "Snowed In" 120 || fail "Home Media didn't open by itself"
+log "   … after $((SECONDS - BEFORE)) s"
+[ "$(service)" = "Home Media" ] || fail "the chosen service is '$(service)'"
+adb exec-out screencap -p > "$OUT/outage.png"
+adb shell cat "$PREFS/home_media.xml" | grep -q "http://10.0.2.2:$PORT" \
+  || fail "the app didn't remember where it found the server"
+
+log "a film plays"
+tap "Snowed In" || fail "can't open the film"
+playing() { adb shell dumpsys media_session | grep -q "state=PLAYING\|state=3"; }
+if ! await 20 playing; then                     # it waits for a tap on the picture
+  SIZE=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  adb shell input tap $((${SIZE%x*} / 2)) $((${SIZE#*x} / 7))
+fi
+await 40 playing || fail "the film doesn't play"
+served | grep -q "GET /Videos/.*stream +token" || fail "the film didn't come from the server"
+sleep 3
+adb exec-out screencap -p > "$OUT/film.png"
+
+log "the internet comes back"
+adb shell input keyevent KEYCODE_HOME
+rule -D npd_outage -o wlan0 -j REJECT
+adb shell ip6tables -w -D OUTPUT -o wlan0 -j REJECT || true
+sleep 1
+open_app
+shows "The internet is back" 90 || fail "the app didn't notice that the internet is back"
+adb exec-out screencap -p > "$OUT/back.png"
+tap "YouTube" || fail "no way back to YouTube"
+on_youtube() { [ "$(service)" = "YouTube" ]; }
+await 20 on_youtube || fail "the service is still '$(service)'"
+
+log "with mobile data beside a Wi-Fi without internet, Home Media goes over the Wi-Fi"
+adb shell am force-stop $PKG
+adb shell svc data enable
+await 60 validated CELLULAR || fail "the emulator's mobile data has no internet"
+rule -A npd_outage -o wlan0 -j REJECT
+adb shell ip6tables -w -I OUTPUT 1 -o wlan0 -j REJECT || true
+# in the emulator this machine can be reached over mobile data too; a real server at home can't
+rule -I npd_outage 1 ! -o wlan0 -p tcp --dport $PORT -j REJECT
+WIFI=$(adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep WIFI | grep -oE "network\{[0-9]+\}" | grep -oE "[0-9]+" | head -1)
+adb shell cmd connectivity reevaluate "$WIFI" > /dev/null 2>&1 || true
+on_mobile() { adb shell dumpsys connectivity | grep "Active default network" | grep -qv ": $WIFI\b"; }
+await 90 on_mobile || echo "   (Android stays on the Wi-Fi; the route is checked all the same)"
+adb shell "sed -i 's#<string name=\"service\">.*</string>#<string name=\"service\">Home Media</string>#' $PREFS/${PKG}_preferences.xml"
+COUNT=$(served | wc -l)
+open_app
+shows "Snowed In" 60 || fail "Home Media isn't reached over the Wi-Fi beside mobile data"
+[ "$(served | wc -l)" -gt "$COUNT" ] || fail "the server wasn't asked"
+if grep -qF "The internet is out" <<< "$(screen)"; then fail "it says the internet is out"; fi
+
+if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+echo "OUTAGE TEST PASSED"

@@ -60,6 +60,12 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   height: var(--topbar); flex: none; display: flex; align-items: center; gap: 6px; padding: 0 16px;
   border-bottom: 1px solid var(--border); background: var(--bg);
 }
+#net-bar {
+  flex: none; display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px 16px;
+  background: var(--surface); border-bottom: 1px solid var(--border); font-size: 13px;
+}
+#net-bar[hidden] { display: none; }
+#net-bar a { color: var(--accent); font-weight: 600; }
 #main { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; }
 #view { padding: 20px 24px 80px; max-width: 1800px; margin: 0 auto; }
 

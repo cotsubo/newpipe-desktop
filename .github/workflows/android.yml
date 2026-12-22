@@ -87,11 +87,22 @@ jobs:
           path: out/
           retention-days: 30
 
-  # The APK on an Android emulator against the Mac engine (on this machine): pairs and syncs both
-  # ways by itself (android/e2e.sh). Signed with a throwaway key just for this.
+  # The APK on an Android emulator, signed with a throwaway key just for this. Two tests, side by
+  # side: against the Mac engine (on this machine) it pairs and syncs both ways by itself
+  # (android/e2e.sh); and when the internet goes out at home it goes over to Home Media and plays
+  # a film over the Wi-Fi (android/home-test/phone.sh).
   e2e:
     needs: apk
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - test: sync
+            script: bash android/e2e.sh apk/test.apk backend/build/dist/newpipe-desktop.jar
+          - test: outage
+            script: mkdir -p shots && OUT=shots bash android/home-test/phone.sh apk/test.apk
+    name: e2e (${{ matrix.test }})
     steps:
       - uses: actions/checkout@v7
 
@@ -106,7 +117,14 @@ jobs:
       # Find torrents' search engine against fake torrent sites: the answers must be Torrent
       # Finder's own (android/torrents-test/expected.json)
       - name: Test Find torrents' search
+        if: matrix.test == 'sync'
         run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
+
+      # Which way Home Media reaches the server: the home network first, with or without internet,
+      # Tailscale when away (android/home-test)
+      - name: Test the way to the home server
+        if: matrix.test == 'outage'
+        run: bash android/home-test/run.sh backend/build/dist/newpipe-desktop.jar
 
       - uses: actions/download-artifact@v8
         with:
@@ -133,7 +151,15 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash android/e2e.sh apk/test.apk backend/build/dist/newpipe-desktop.jar
+          script: ${{ matrix.script }}
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.test == 'outage'
+        with:
+          name: outage-screens
+          path: shots/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # A build on main that passed its test: sign it with NewPipe Sync's key and publish it, so
   # NewPipe Sync's update check on the phone finds it (android/release.sh).

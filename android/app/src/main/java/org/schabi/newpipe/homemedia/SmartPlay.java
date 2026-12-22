@@ -16,6 +16,7 @@ import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.database.StandaloneDatabaseProvider;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
+import com.google.android.exoplayer2.source.SingleSampleMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.source.hls.playlist.HlsMediaPlaylist;
 import com.google.android.exoplayer2.source.hls.playlist.HlsMultivariantPlaylist;
@@ -24,7 +25,6 @@ import com.google.android.exoplayer2.source.hls.playlist.HlsPlaylistParser;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSourceInputStream;
 import com.google.android.exoplayer2.upstream.DataSpec;
-import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
 import com.google.android.exoplayer2.upstream.TransferListener;
 import com.google.android.exoplayer2.upstream.cache.CacheDataSource;
 import com.google.android.exoplayer2.upstream.cache.CacheWriter;
@@ -34,6 +34,7 @@ import com.google.android.exoplayer2.upstream.cache.LeastRecentlyUsedCacheEvicto
 import com.google.android.exoplayer2.upstream.cache.SimpleCache;
 import com.google.android.exoplayer2.util.UriUtil;
 
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.Stream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -119,10 +120,20 @@ public final class SmartPlay {
         }
     }
 
-    private static DefaultHttpDataSource.Factory http() {
-        return new DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000);
+    /** From wherever the server is now, also when that changes during the video. */
+    private static DataSource.Factory http() {
+        return HomeHttpDataSource.factory(userAgent);
+    }
+
+    /**
+     * Where a video's subtitles are read from: Home Media's like its video, anything else's as
+     * NewPipe does (VideoPlaybackResolver).
+     */
+    @NonNull
+    public static SingleSampleMediaSource.Factory subtitles(
+            @NonNull final StreamInfo info, @NonNull final SingleSampleMediaSource.Factory usual) {
+        return info.getServiceId() == ServiceList.HomeMedia.getServiceId()
+                ? new SingleSampleMediaSource.Factory(http()) : usual;
     }
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -1021,17 +1032,7 @@ public final class SmartPlay {
 
         /** The file's size, from a HEAD request. */
         private long probeLength() throws IOException {
-            final java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                    new java.net.URL(uri).openConnection();
-            try {
-                c.setRequestMethod("HEAD");
-                c.setRequestProperty("User-Agent", userAgent);
-                c.setConnectTimeout(15_000);
-                c.setReadTimeout(30_000);
-                return c.getResponseCode() == 200 ? c.getContentLengthLong() : C.LENGTH_UNSET;
-            } finally {
-                c.disconnect();
-            }
+            return HomeHttpDataSource.length(uri, userAgent);
         }
 
         private int segmentAt(final long[] starts, final long us) {

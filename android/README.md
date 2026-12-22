@@ -254,13 +254,33 @@ that starts within a minute at the speed it measured last (never above NewPipe's
 data). (Holding ExoPlayer in "buffering" instead doesn't work: it starts anyway once its memory
 buffer is full, and fails after 4 s if told not to load with nothing buffered.)
 
-Addresses (Settings → Home media → Server addresses) are tried in order: Tailscale
-(`home_media_server` in `upstream.properties`), then a fixed home Wi-Fi address if you set one
-(`home_media_lan`, empty by default: the router changes the laptop's address), then the server
-found on the Wi-Fi with Jellyfin's own discovery (UDP 7359), accepted only with the family
-server's id (`home_media_server_id`; neighbours on a shared Wi-Fi may run Jellyfin too). Plain
-http is allowed for that (`res/xml/home_media_network.xml`). Links in history and playlists keep
-the built-in address, so they work whichever way the server is reached.
+**The home network comes first** (`HomeMediaConfig.address`), as it needs no internet: a fixed
+address if you set one (Settings → Home media → Server addresses; `home_media_lan` in
+`upstream.properties`, empty by default: the router changes the laptop's address), or where the
+app last found the server. Only when nothing answers there within 0.4 s is Tailscale asked too
+(`home_media_server`), which is for when you are away. When neither answers, the app looks for the
+server on the Wi-Fi: Jellyfin's own discovery (UDP 7359), then every address of the home network on
+port 8096; what it finds it remembers (`found_lan`), also when it got there by Tailscale at home.
+A server on the Wi-Fi is accepted only with the family server's id (`home_media_server_id`;
+neighbours on a shared Wi-Fi may run Jellyfin too). Plain http is allowed for that
+(`res/xml/home_media_network.xml`); signing in goes over Tailscale's encrypted address when it
+answers, as a password may be typed there. Links in history and playlists keep the built-in address,
+so they work whichever way the server is reached, and a film goes on over the new way when it
+changes while it plays (`HomeHttpDataSource`).
+
+**When the internet goes out at home** (`OfflineSwitch`): once Android's own check says that no
+network of the phone's has internet, and the server answers on the Wi-Fi, the app goes over to Home
+Media by itself, from the main page or a page that couldn't load; anywhere else it offers to. When
+the internet is back it offers the service you had, and opens with that one the next time.
+With mobile data on, the internet isn't out for the phone: YouTube goes over mobile data, and Home
+Media still over the Wi-Fi, though Android has moved the app off it (`LanRoute` ties connections to
+addresses on the Wi-Fi to the Wi-Fi). Android refuses that to apps inside a VPN that doesn't allow
+it, and Tailscale is one: with Tailscale *and* mobile data on during an outage, turn one of them
+off (the app says so).
+
+Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer) and
+`home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall; GitHub runs
+both).
 
 Testing on this laptop's emulator (no phone needed): an Android SDK with an emulator image in
 `~/.local/opt/android-sdk` (AVD `npsync`), started with `-dns-server 100.100.100.100` so it
@@ -274,8 +294,9 @@ and 720p playback, background play, the not-signed-in message, and at 3 Mbit/s S
 
 Code: `extractor/home/` is the NewPipe Extractor service (id 5; links are the Jellyfin web app's
 own: `/web/#/details?id=`, `/web/#/list?parentId=`); `app/src/main/java/org/schabi/newpipe/homemedia/`
-is the settings screen (`HomeMediaSettingsFragment`), sign-in storage (`HomeMedia`) and
-`SmartPlay` (cache, download ahead, the gate). `apply.py` wires them in: ServiceList (+ an .mkv
+is the settings screen (`HomeMediaSettingsFragment`), sign-in storage (`HomeMedia`),
+`SmartPlay` (cache, download ahead, the gate), and `LanRoute`, `HomeHttpDataSource` and
+`OfflineSwitch` (above). `apply.py` wires them in: ServiceList (+ an .mkv
 format, kiosks kept in order), the service icon and colour, category icons, `PlaybackResolver`,
 `VideoPlaybackResolver` (quality) and `LoadController` (the gate).
 

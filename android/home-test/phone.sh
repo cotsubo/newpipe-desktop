@@ -27,6 +27,8 @@ fail() {
   echo "--- on screen"; screen | grep -o ' text="[^"]\+"' | head -60 || true
   echo "--- the server was asked"; served | tail -30 || true
   echo "--- networks"; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | cut -c1-420 | head -12 || true
+  echo "--- settings"; adb shell "ls -la $PREFS; grep -E 'service' $PREFS/home_media.xml $PREFS/${PKG}_preferences.xml*" | cut -c1-200 || true
+  echo "--- the app was started"; starts || true
   echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
   exit 1
 }
@@ -61,6 +63,7 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
 }
 served() { curl -fsS "http://127.0.0.1:$PORT/test/log"; }
 service() { adb shell cat "$PREFS/${PKG}_preferences.xml" | sed -n 's/.*name="service">\(.*\)<.*/\1/p' | tr -d '\r'; }
+starts() { adb logcat -b events -d | grep am_proc_start | grep "$PKG" | cut -c1-200; }
 open_app() { adb shell am start -W -n $PKG/org.schabi.newpipe.MainActivity > /dev/null; }
 put() { # put <file in shared_prefs>, from stdin. Into the file the app made: a new one wouldn't
         # have the app's SELinux label, and the app couldn't read it
@@ -157,6 +160,9 @@ adb exec-out screencap -p > "$OUT/back.png"
 tap "YouTube" || fail "no way back to YouTube"
 on_youtube() { [ "$(service)" = "YouTube" ]; }
 await 20 on_youtube || fail "the service is still '$(service)'"
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+if adb shell "grep -q service_before_outage $PREFS/home_media.xml"; then fail "it still thinks there is an outage"; fi
 
 log "with mobile data beside a Wi-Fi without internet, Home Media goes over the Wi-Fi"
 adb shell am force-stop $PKG
@@ -178,9 +184,21 @@ fi
 DEFAULT=$(adb shell dumpsys connectivity | sed -n 's/.*Active default network: \([0-9]*\).*/\1/p' | tr -d '\r')
 adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep "network{$DEFAULT}" | grep -q CELLULAR \
   || fail "Android didn't go over to mobile data (default network: $DEFAULT)"
-adb shell cat "$PREFS/${PKG}_preferences.xml" > "$WORK/prefs.xml"
-sed -i.bak 's#<string name="service">.*</string>#<string name="service">Home Media</string>#' "$WORK/prefs.xml"
-put "${PKG}_preferences.xml" < "$WORK/prefs.xml"
+# Closed, with Home Media chosen. Android's media controls may start an app that has just played
+# something again (to offer to resume it), and that one has read the old settings: close it again.
+choose_home_media() {
+  adb shell am force-stop $PKG
+  sleep 1
+  adb shell cat "$PREFS/${PKG}_preferences.xml" > "$WORK/prefs.xml"
+  sed -i.bak 's#<string name="service">.*</string>#<string name="service">Home Media</string>#' "$WORK/prefs.xml"
+  put "${PKG}_preferences.xml" < "$WORK/prefs.xml"
+  sleep 1
+  local pid
+  pid=$(adb shell pidof $PKG | tr -d '\r') || true
+  [ -z "$pid" ] || { echo "   (Android had started the app again by itself: $pid)"; return 1; }
+  [ "$(service)" = "Home Media" ]
+}
+await 40 choose_home_media || fail "can't choose Home Media while the app is closed"
 COUNT=$(served | wc -l)
 open_app
 shows "Snowed In" 60 || fail "Home Media isn't reached over the Wi-Fi beside mobile data"
@@ -188,4 +206,5 @@ shows "Snowed In" 60 || fail "Home Media isn't reached over the Wi-Fi beside mob
 if grep -qF "The internet is out" <<< "$(screen)"; then fail "it says the internet is out"; fi
 
 if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+echo "the app was started:"; starts || true
 echo "OUTAGE TEST PASSED"

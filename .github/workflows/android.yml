@@ -112,6 +112,7 @@ jobs:
           java-version: '21'
 
       - name: Build the Mac engine
+        if: matrix.test == 'sync'
         run: ./gradlew --console=plain -q :backend:fatJar
 
       # Find torrents' search engine against fake torrent sites: the answers must be Torrent
@@ -123,7 +124,7 @@ jobs:
       # Which way Home Media reaches the server: the home network first, with or without internet,
       # Tailscale when away (android/home-test)
       - name: Test the way to the home server
-        if: matrix.test == 'outage'
+        if: matrix.test == 'sync'
         run: bash android/home-test/run.sh backend/build/dist/newpipe-desktop.jar
 
       - uses: actions/download-artifact@v8

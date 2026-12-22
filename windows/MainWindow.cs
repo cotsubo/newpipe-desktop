@@ -119,7 +119,13 @@ namespace NewPipeDesktop
         private async Task SetUpWebView()
         {
             // videos start by themselves (the click was in the list, or the queue moved on)
-            var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+            var arguments = "--autoplay-policy=no-user-gesture-required";
+            // for testing (packaging/windows/test-windows.cjs): lets a program on this PC drive the page
+            if (int.TryParse(Environment.GetEnvironmentVariable("NPD_DEVTOOLS_PORT"), out var port))
+            {
+                arguments += " --remote-debugging-port=" + port + " --remote-allow-origins=http://127.0.0.1:" + port;
+            }
+            var options = new CoreWebView2EnvironmentOptions(arguments);
             var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.DataDir, "webview"), options);
             await view.EnsureCoreWebView2Async(env);
             var web = view.CoreWebView2;

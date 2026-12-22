@@ -114,7 +114,8 @@ final class HomeHttpDataSource extends BaseDataSource {
     }
 
     @Override
-    public long open(@NonNull final DataSpec dataSpec) throws HttpDataSource.HttpDataSourceException {
+    public long open(@NonNull final DataSpec dataSpec)
+            throws HttpDataSource.HttpDataSourceException {
         spec = dataSpec;
         transferInitializing(dataSpec);
         final long from = dataSpec.position;

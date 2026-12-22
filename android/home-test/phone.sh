@@ -27,7 +27,7 @@ fail() {
   echo "--- on screen"; screen | grep -o ' text="[^"]\+"' | head -60 || true
   echo "--- the server was asked"; served | tail -30 || true
   echo "--- networks"; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | cut -c1-420 | head -12 || true
-  echo "--- log"; adb logcat -d -t 3000 | grep -E "OfflineSwitch|LanRoute|SmartPlay|AndroidRuntime|FATAL|ExoPlayer" | tail -80 || true
+  echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
   exit 1
 }
 screen() { # empty when it can't be read now (it keeps moving)
@@ -64,8 +64,9 @@ service() { adb shell cat "$PREFS/${PKG}_preferences.xml" | sed -n 's/.*name="se
 open_app() { adb shell am start -W -n $PKG/org.schabi.newpipe.MainActivity > /dev/null; }
 put() { # put <file in shared_prefs>, from stdin. Into the file the app made: a new one wouldn't
         # have the app's SELinux label, and the app couldn't read it
-  adb shell "[ -f $PREFS/$1 ]" || fail "the app made no $1"
+  adb shell "[ -f $PREFS/$1 ]" < /dev/null || fail "the app made no $1"
   adb shell "cat > $PREFS/$1"
+  [ "$(adb shell "wc -c < $PREFS/$1" < /dev/null | tr -d '\r ')" -gt 100 ] || fail "$1 is empty"
 }
 rule() { adb shell "iptables -w $*" || fail "the firewall refused: $*"; }
 validated() { # whether Android says a network of this kind has internet
@@ -98,7 +99,8 @@ adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2" || fail "the emulator's 
 log "sign in (no home address given: only one for when you are away)"
 open_app
 await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
-sleep 5
+tap OK || true                   # NewPipe's "Keep Android Open", every 30 days, covers the page
+sleep 3
 adb shell am force-stop $PKG
 put home_media.xml <<XML
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>

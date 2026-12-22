@@ -268,7 +268,7 @@ answers, as a password may be typed there. Links in history and playlists keep t
 so they work whichever way the server is reached, and a film goes on over the new way when it
 changes while it plays (`HomeHttpDataSource`).
 
-**When the internet goes out at home** (`OfflineSwitch`): once Android's own check says that no
+**When the internet goes out at home** (from 0.29.3-sync.21, `OfflineSwitch`): once Android's own check says that no
 network of the phone's has internet, and the server answers on the Wi-Fi, the app goes over to Home
 Media by itself, from the main page or a page that couldn't load; anywhere else it offers to. When
 the internet is back it offers the service you had, and opens with that one the next time.

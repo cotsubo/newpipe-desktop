@@ -24,6 +24,8 @@ jobs:
       - run: bash backend/test/run.sh
       # Find torrents' search engine (the phone's code, which the Mac compiles) on fake sites
       - run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
+      # Which way Home Media reaches the server: the home network first, with or without internet
+      - run: bash android/home-test/run.sh backend/build/dist/newpipe-desktop.jar
       - uses: actions/upload-artifact@v7
         with:
           name: newpipe-desktop-debian

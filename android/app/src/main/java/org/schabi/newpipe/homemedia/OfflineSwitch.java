@@ -3,6 +3,7 @@ package org.schabi.newpipe.homemedia;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -251,9 +252,10 @@ public final class OfflineSwitch implements Application.ActivityLifecycleCallbac
         if (root == null) {
             return;
         }
-        final Snackbar bar = Snackbar.make(root, text, button == null ? 5000 : 12_000);
+        final Snackbar bar = Snackbar.make(root, text, button == null ? 8000 : 12_000);
         if (button != null) {
             bar.setAction(button, v -> action.run());
+            bar.setActionTextColor(Color.YELLOW);    // as NewPipe's own; the theme's is dark on dark
         }
         bar.show();
     }

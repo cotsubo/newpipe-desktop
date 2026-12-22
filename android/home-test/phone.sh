@@ -124,8 +124,10 @@ adb shell ip6tables -w -I OUTPUT 1 -o wlan0 -j REJECT || true
 log "opened now, the app goes over to Home Media by itself"
 BEFORE=$SECONDS
 open_app
-shows "Snowed In" 120 || fail "Home Media didn't open by itself"
+shows "The internet is out. This is Home Media" 120 || fail "it didn't go over, or didn't say so"
 log "   … after $((SECONDS - BEFORE)) s"
+adb exec-out screencap -p > "$OUT/over.png"
+shows "Snowed In" 60 || fail "Home Media opened, but not its films"
 [ "$(service)" = "Home Media" ] || fail "the chosen service is '$(service)'"
 adb exec-out screencap -p > "$OUT/outage.png"
 adb shell cat "$PREFS/home_media.xml" | grep -q "http://10.0.2.2:$PORT" \

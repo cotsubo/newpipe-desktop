@@ -8,16 +8,12 @@ import com.grack.nanojson.JsonWriter;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
 import org.schabi.newpipe.extractor.services.home.HomeMediaException;
+import org.schabi.newpipe.extractor.services.home.HomeNetwork;
 import org.schabi.newpipe.extractor.services.home.MacHome;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.Inet4Address;
-import java.net.InterfaceAddress;
-import java.net.NetworkInterface;
 import java.net.URI;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -29,7 +25,6 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,16 +33,13 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Home Media on the Mac: the family's movies, shows, courses and music on their Jellyfin server,
  * as NewPipe Sync has them on the phone. The browsing is NewPipe Sync's own code (the Home Media
  * service, android/extractor/home); this class is the Mac's part of it: the sign-in (kept in
- * home-media.json, readable by this user only), finding the server on the home network (the Mac
- * has no Tailscale: the address that worked last, then Jellyfin's discovery, then a look round
- * the home network for the family server's id), what the Mac's player can play of an item, and
+ * home-media.json, readable by this user only), keeping where the server is on the home network
+ * (HomeNetwork finds it, internet or not), what the Mac's player can play of an item, and
  * telling the server where you are, so Continue watching and the TV pick up where you stopped.
  */
 final class HomeMedia {
@@ -104,6 +96,12 @@ final class HomeMedia {
             state.put("deviceId", "newpipe-desktop-" + HexFormat.of().formatHex(new SecureRandom().generateSeed(8)));
             save();
         }
+        HomeNetwork.setAccess(new HomeNetwork.Computer() {
+            @Override
+            public void found(final String base) {
+                foundAt(base);
+            }
+        });
         configure();
         if (signedIn()) {
             background.execute(this::refreshKiosks);
@@ -236,116 +234,34 @@ final class HomeMedia {
     // ------------------------------------------------------------------ finding the server
 
     /**
-     * The address to use now (network). When none of the known ones answers, looks for the server
-     * on the home network and remembers where it found it.
+     * The address to use now (network): the home network's first, which needs no internet. When
+     * none of the known ones answers, the server is looked for on the home network, and where it
+     * was found is kept ({@link HomeNetwork}, shared with the phone).
      */
     String address() throws ExtractionException {
+        return HomeMediaConfig.address();
+    }
+
+    /** Whether the server answers right now (asked again, not remembered). Network. */
+    boolean answersNow() {
+        HomeMediaConfig.lost();
         try {
-            return HomeMediaConfig.address();
+            address();
+            return true;
         } catch (final ExtractionException e) {
-            final String found = findOnNetwork();
-            if (found == null) {
-                throw new HomeMediaException("Can't reach your home media server. Join your home"
-                        + " Wi-Fi (or turn on Tailscale), then try again.");
-            }
-            synchronized (this) {
-                state.put("lan", found);
-                save();
-                configure();
-            }
-            return HomeMediaConfig.address();
+            return false;
         }
     }
 
-    private String findOnNetwork() {
-        final String id = serverId();
-        final String found = HomeMediaConfig.discover(id);   // Jellyfin's own discovery (UDP 7359)
-        if (found != null && HomeMediaConfig.reachable(found)) {
-            return found;
-        }
-        return scan(id);
-    }
-
-    /**
-     * Asks every address on the home network (the /24 around each of this computer's private
-     * addresses) whether it is the family's Jellyfin, on its usual port. Jellyfin's discovery
-     * often doesn't get through (a VPN on the Mac, the laptop's firewall).
-     */
-    private static String scan(final String wantedId) {
-        final List<String> hosts = new ArrayList<>();
-        try {
-            for (final NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint()) {
-                    continue;
-                }
-                for (final InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                    if (!(ia.getAddress() instanceof Inet4Address) || !ia.getAddress().isSiteLocalAddress()
-                            || ia.getNetworkPrefixLength() > 30 || ia.getNetworkPrefixLength() < 16) {
-                        continue;
-                    }
-                    final byte[] b = ia.getAddress().getAddress();
-                    for (int i = 1; i < 255; i++) {
-                        if (i != (b[3] & 0xff)) {
-                            hosts.add((b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + i);
-                        }
-                    }
-                }
-            }
-        } catch (final IOException e) {
-            return null;
-        }
-        if (hosts.isEmpty()) {
-            return null;
-        }
-        final ExecutorService pool = Executors.newFixedThreadPool(64, r -> {
-            final Thread t = new Thread(r, "home-media-scan");
-            t.setDaemon(true);
-            return t;
-        });
-        try {
-            final List<Future<String>> answers = new ArrayList<>();
-            for (final String h : hosts) {
-                answers.add(pool.submit(() -> probe("http://" + h + ":8096", wantedId)));
-            }
-            for (final Future<String> f : answers) {
-                try {
-                    final String a = f.get(6, TimeUnit.SECONDS);
-                    if (a != null) {
-                        return a;
-                    }
-                } catch (final Exception ignored) {
-                    // no answer from that one
-                }
-            }
-            return null;
-        } finally {
-            pool.shutdownNow();
+    private synchronized void foundAt(final String base) {
+        if (!base.equals(state.getString("lan", ""))) {
+            state.put("lan", base);
+            save();
         }
     }
 
-    /** {@code base} when a Jellyfin with that id (any, when empty) answers there, else null. */
-    private static String probe(final String base, final String wantedId) {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(base + "/System/Info/Public").openConnection();
-            c.setConnectTimeout(700);
-            c.setReadTimeout(2000);
-            if (c.getResponseCode() != 200) {
-                return null;
-            }
-            final String body;
-            try (InputStream in = c.getInputStream()) {
-                body = new String(in.readNBytes(64 * 1024), StandardCharsets.UTF_8);
-            }
-            final JsonObject o = JsonParser.object().from(body);
-            return wantedId.isEmpty() || wantedId.equalsIgnoreCase(o.getString("Id", "")) ? base : null;
-        } catch (final Exception e) {
-            return null;
-        } finally {
-            if (c != null) {
-                c.disconnect();
-            }
-        }
+    private static boolean jellyfinAt(final String base) {
+        return HomeNetwork.answers(base, "", 1500, 2500);
     }
 
     /** A server address typed in Settings (or "" to forget it). Network: checks it answers. */
@@ -360,10 +276,10 @@ final class HomeMedia {
             if (u.getHost() == null) {
                 throw new IllegalArgumentException("That is not a server address.");
             }
-            if (u.getPort() < 0 && "http".equals(u.getScheme()) && probe(a, "") == null && probe(a + ":8096", "") != null) {
+            if (u.getPort() < 0 && "http".equals(u.getScheme()) && !jellyfinAt(a) && jellyfinAt(a + ":8096")) {
                 a = a + ":8096";
             }
-            if (probe(a, "") == null) {
+            if (!jellyfinAt(a)) {
                 throw new IllegalArgumentException("No Jellyfin server answers at " + a + ".");
             }
         }

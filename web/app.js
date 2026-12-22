@@ -163,10 +163,96 @@ async function api(path, params, body) {
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  if (!r.ok) throw new ApiError((data && data.error) || `Request failed (${r.status})`, r.status, data && data.kind);
+  if (!r.ok) {
+    if (r.status >= 500 && !path.startsWith('home')) suspectOutage();
+    throw new ApiError((data && data.error) || `Request failed (${r.status})`, r.status, data && data.kind);
+  }
   return data;
 }
 const post = (path, body = {}) => api(path, null, body);
+
+// ==================================================================== when the internet is out
+
+// Home Media only needs the home network, so when the internet goes out the window goes there by
+// itself, and searches there. Looked at when the app opens or comes back to the front, when
+// something from the internet fails, and every 15 seconds while it is out.
+const NET = {
+  out: false,       // the internet can't be reached
+  home: false,      // … but the home media server can
+  due: false,       // still to go to Home Media (not in the middle of typing, or of a video)
+  from: null,       // the page left for it
+  checkedAt: 0, running: null, timer: null,
+};
+
+function checkInternet() {
+  if (!NET.running) {
+    NET.running = api('online').then(netState, () => {}).finally(() => { NET.running = null; });
+  }
+  return NET.running;
+}
+
+function suspectOutage() {
+  if (NET.out) { NET.due = NET.home; leaveInternetPage(); } else checkInternet();
+}
+
+function netState(st) {
+  NET.checkedAt = Date.now();
+  const wasOut = NET.out, hadHome = NET.home;
+  NET.out = !st.internet;
+  NET.home = NET.out && st.home;
+  clearTimeout(NET.timer);
+  if (NET.out) NET.timer = setTimeout(checkInternet, 15000);
+  if (NET.home && !hadHome) NET.due = true;
+  if (!NET.out) {
+    NET.due = false;
+    const from = NET.from;
+    NET.from = null;
+    if (wasOut) {
+      toast('The internet is back.', 8000, from && needsHomeOnly(location.hash)
+        ? { label: 'Go back to where you were', run: () => go(from) } : null);
+    }
+  }
+  drawNetBar(st);
+  searchPlaceholder();
+  leaveInternetPage();
+}
+
+const needsHomeOnly = (hash) => /^#\/(home|saves)/.test(hash) || /^#\/(watch|playlist)/.test(hash) && serviceOf(pageUrl(hash)) === 'home'
+  || /^#\/search/.test(hash) && new URLSearchParams(hash.split('?')[1] || '').get('s') === 'home';
+const pageUrl = (hash) => new URLSearchParams(hash.split('?')[1] || '').get('url') || '';
+
+// Pages with nothing to show without the internet. (Your playlists, history, subscriptions,
+// downloads and settings are on this Mac.)
+const needsInternet = (hash) => !needsHomeOnly(hash)
+  && (hash === '' || hash === '#/' || /^#\/(feed|trending|archive|torrents|search|watch|channel|playlist)(?=[/?]|$)/.test(hash));
+
+// Go from a page that needs the internet to Home Media: the same words when it was a search.
+// It takes the page's place in the history, so Back doesn't lead to the page that failed.
+function leaveInternetPage() {
+  if (!NET.due || !NET.home) return;
+  const hash = location.hash;
+  if (!needsInternet(hash)) { NET.due = false; return; }
+  const typing = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+  const playing = P.active && P.video && !P.video.paused && P.video.readyState > 2;
+  if (modalCount || typing || playing) return;      // tried again at the next look
+  NET.due = false;
+  NET.from = hash || '#/feed';
+  const q = hash.startsWith('#/search') ? new URLSearchParams(hash.split('?')[1] || '').get('q') : null;
+  replacingEntry = true;
+  location.replace(q ? searchHref(q, null, 'home') : '#/home');
+  toast('The internet is out. This is Home Media, over your home network.', 6000);
+}
+
+function drawNetBar(st) {
+  const bar = $('#net-bar');
+  bar.hidden = !NET.out;
+  if (!NET.out) return;
+  const [text, href, label] = NET.home
+    ? ['The internet is out. Home Media still plays, over your home network.', '#/home', 'Home Media']
+    : st.signedIn ? ['The internet is out, and your home media server can’t be found on this network.', null, null]
+      : ['The internet is out. Sign in to Home Media to play from your own server over the home network.', '#/home', 'Sign in'];
+  bar.replaceChildren(h('span', { text }), ...(href ? [h('a', { href, text: label })] : []));
+}
 
 // ==================================================================== formatting
 
@@ -1308,9 +1394,7 @@ async function render(opts = {}) {
   markNav();
   document.title = 'NewPipe';
   if (path !== '#/search') $('#search-input').value = '';
-  const svcHere = searchServiceHere(hash);
-  $('#search-input').placeholder = svcHere === 'home' ? 'Search Home Media' : svcHere === 'archive' ? 'Search the Internet Archive'
-    : 'Search YouTube or paste a link';
+  searchPlaceholder(hash);
   const ctx = { view, alive: () => seq === renderSeq, rerender: () => { if (seq === renderSeq) render(); } };
   const route = routes.find(([re]) => re.test(path));
   if (!route) { view.append(errorCard({ message: 'That page does not exist.', status: 404 })); return; }
@@ -2391,8 +2475,16 @@ async function viewHistory(ctx, tab) {
 
 // ---------------------------------------------------------------- Search
 
-// Which service the search box searches on this page: the one whose pages you are on.
+function searchPlaceholder(hash = location.hash) {
+  const svc = searchServiceHere(hash);
+  $('#search-input').placeholder = svc === 'home' ? 'Search Home Media' : svc === 'archive' ? 'Search the Internet Archive'
+    : 'Search YouTube or paste a link';
+}
+
+// Which service the search box searches on this page: the one whose pages you are on (Home Media
+// while the internet is out: nothing else can answer).
 function searchServiceHere(hash = location.hash) {
+  if (NET.home) return 'home';
   if (hash.startsWith('#/home') || hash.startsWith('#/saves')) return 'home';
   if (hash.startsWith('#/archive')) return 'archive';
   if (hash.startsWith('#/search')) return new URLSearchParams(hash.split('?')[1] || '').get('s') || 'youtube';
@@ -3375,10 +3467,16 @@ async function boot() {
     if (a && /^https?:/i.test(a.getAttribute('href')) && !a.closest('.w-desc, .ctext, .about')) { e.preventDefault(); openExternal(a.href); }
   });
   window.addEventListener('beforeunload', () => saveProgress());
+  window.addEventListener('online', () => checkInternet());
+  window.addEventListener('offline', () => checkInternet());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Date.now() - NET.checkedAt > 60000) checkInternet();
+  });
   await refreshNav();
   watchFeed();
   if (!location.hash) history.replaceState(null, '', '#/feed');
   render();
+  checkInternet();
   askIfUpdateReady();
   // the engine asks GitHub a minute after it starts, then twice a day
   setTimeout(upstreamNotice, 90000);

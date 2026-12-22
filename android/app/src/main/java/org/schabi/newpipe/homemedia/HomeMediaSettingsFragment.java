@@ -228,7 +228,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         dialog.show();
         new Thread(() -> {
             try {
-                final String address = HomeMedia.reachableAddress(app);
+                final String address = HomeMedia.reachableAddress();
                 if (address == null) {
                     ui(() -> text.setText(R_UNREACHABLE));
                     return;
@@ -295,7 +295,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                     v.setEnabled(false);
                     new Thread(() -> {
                         try {
-                            final String address = HomeMedia.reachableAddress(app);
+                            final String address = HomeMedia.reachableAddress();
                             if (address == null) {
                                 throw new IllegalStateException(R_UNREACHABLE);
                             }
@@ -322,7 +322,7 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
     private void addressesDialog(final Preference pref) {
         final Context c = requireContext();
         final EditText server = new EditText(c);
-        server.setHint("Server (Tailscale), e.g. https://media.example.ts.net");
+        server.setHint("Away (Tailscale), e.g. https://media.example.ts.net");
         server.setText(HomeMedia.server(c));
         server.setSingleLine(true);
         server.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
@@ -333,9 +333,10 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         lan.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         new AlertDialog.Builder(c)
                 .setTitle("Server addresses")
-                .setMessage("Tried in this order. The first works anywhere while Tailscale is "
-                        + "on. At home without Tailscale the app finds the server on the Wi-Fi "
-                        + "by itself; a fixed home address here is only needed if that fails.")
+                .setMessage("At home the app goes straight to the server over your Wi-Fi, "
+                        + "which works without internet too. It finds the server there by "
+                        + "itself; a fixed home address is only needed if that fails.\n\n"
+                        + "The Tailscale address is for when you are away, with Tailscale on.")
                 .setView(padded(server, lan))
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     HomeMedia.setAddresses(c.getApplicationContext(),
@@ -346,8 +347,8 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
                 .show();
     }
 
-    private static final String R_UNREACHABLE = "Can't reach your home media server. Turn on "
-            + "Tailscale, or join your home Wi-Fi, then try again.";
+    private static final String R_UNREACHABLE = "Can't reach your home media server. Join your "
+            + "home Wi-Fi, or turn on Tailscale when you are away, then try again.";
 
     /*//////////////////////////////////////////////////////////////////////////
     // Helpers
@@ -356,7 +357,8 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
     private static String addressSummary(final Context c) {
         final String s = HomeMedia.server(c);
         final String l = HomeMedia.lan(c);
-        return (s.isEmpty() ? "(none)" : s) + (l.isEmpty() ? "" : "\nAt home: " + l);
+        return "At home: over your Wi-Fi" + (l.isEmpty() ? "" : " (" + l + ")")
+                + "\nAway: " + (s.isEmpty() ? "(none)" : s);
     }
 
     private TextView message(final String text) {

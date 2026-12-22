@@ -95,6 +95,7 @@ final class Server {
     private final BackupIO backups;
     private final PhoneSync phoneSync;
     private final Upstream upstream;
+    private final Internet internet = new Internet();
     private final HomeMedia home;
     private final HomeSaves saves;
     private final Torrents torrents;
@@ -563,6 +564,7 @@ final class Server {
             case "/api/stats" -> ok(r, statsJson());
             case "/api/open" -> openExternal(r);
             case "/api/download/options" -> ok(r, downloads.options(r.need("url")));
+            case "/api/online" -> online(r);
             case "/api/home" -> ok(r, home.status());
             case "/api/home/address" -> ok(r, home.setAddress(r.json().getString("address", "")));
             case "/api/home/code" -> ok(r, home.startCode());
@@ -731,6 +733,18 @@ final class Server {
         }
     }
 
+    // ------------------------------------------------------------------ is the internet out?
+
+    /**
+     * {internet, home}: whether the internet can be reached and, when it can't, whether Home
+     * Media can be, over the home network (web/app.js then goes there by itself).
+     */
+    private void online(final Req r) throws IOException {
+        final boolean up = internet.up();
+        ok(r, obj("internet", up, "signedIn", home.signedIn(),
+                "home", !up && home.signedIn() && home.answersNow()));
+    }
+
     // ------------------------------------------------------------------ static files
 
     private static final Map<String, String> TYPES = Map.of(
@@ -802,7 +816,7 @@ final class Server {
             local.addAll(db.searchHistory(q, q.isEmpty() ? 12 : 4));
         }
         final JsonArray remote = new JsonArray();
-        if (!q.isBlank() && settings.bool("remoteSuggestions")) {
+        if (!q.isBlank() && settings.bool("remoteSuggestions") && internet.wasUp()) {
             try {
                 remote.addAll(YT.getSuggestionExtractor().suggestionList(q));
             } catch (final Exception e) {

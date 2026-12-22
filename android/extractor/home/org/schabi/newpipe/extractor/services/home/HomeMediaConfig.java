@@ -14,19 +14,23 @@ import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.utils.Utils;
 
 import java.io.IOException;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.HttpURLConnection;
-import java.net.InetAddress;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.annotation.Nonnull;
 
@@ -35,9 +39,9 @@ import javax.annotation.Nonnull;
  * sets this from Settings → Home media; the Home Media extractors only read it.
  *
  * <p>Links that NewPipe stores (history, playlists) always use {@link #linkBase()}, so they keep
- * working when the phone reaches the server another way. Requests go to the first of
- * {@link #configure addresses} that answers (for example Tailscale first, then the home Wi-Fi
- * address).</p>
+ * working when the phone reaches the server another way. Requests go over the home network
+ * whenever the server answers there ({@link HomeNetwork}), which needs no internet; the other
+ * {@link #configure addresses} (Tailscale) are for when you are away.</p>
  */
 public final class HomeMediaConfig {
     public static final String KIOSK_MOVIES = "Movies";
@@ -99,6 +103,13 @@ public final class HomeMediaConfig {
     static final String CLIENT = "NewPipe Sync";
     private static final long ADDRESS_CACHE_MS = 120_000;
     private static final int PROBE_TIMEOUT_MS = 2500;
+    /** The home network answers well within this: only then are the other addresses asked. */
+    private static final int HEAD_START_MS = 400;
+    /** All of asking an address, with looking up its name (which hangs without internet). */
+    private static final int AWAY_LIMIT_MS = 4000;
+    /** How long to leave the home network alone after the server wasn't found on it. */
+    private static final long LOOK_AGAIN_MS = 10 * 60_000;
+    private static final long SCAN_AGAIN_MS = 60_000;
 
     private static volatile String linkBase = "";
     private static volatile List<String> addresses = List.of();
@@ -111,6 +122,18 @@ public final class HomeMediaConfig {
     private static volatile String serverId = "";
     private static volatile String chosen;
     private static volatile long chosenAt;
+    /** Where the server was last found on the home network ("" when not found yet). */
+    private static volatile String foundLan = "";
+    /** Every address used since the app started: links and streams may carry any of them. */
+    private static final Set<String> USED = ConcurrentHashMap.newKeySet();
+    private static final Object FINDING = new Object();
+    private static volatile int network;             // goes up when the network changes
+    private static volatile long failedAt;           // System.nanoTime(), 0: not yet
+    private static volatile long lanMissedAt;        // System.currentTimeMillis(), as below
+    private static volatile long learnedAt;
+    private static volatile long scannedAt;
+    private static final ExecutorService PROBES = Executors.newCachedThreadPool(
+            r -> HomeNetwork.daemon(r, "home-media-probe"));
     private static final Map<String, String> PARENT_NAMES =
             Collections.synchronizedMap(new HashMap<>());
 
@@ -144,7 +167,7 @@ public final class HomeMediaConfig {
         deviceId = Utils.isBlank(newDeviceId) ? "newpipe-sync" : newDeviceId;
         deviceName = Utils.isBlank(newDeviceName) ? "Android" : newDeviceName;
         clientVersion = Utils.isBlank(newClientVersion) ? "1" : newClientVersion;
-        chosen = null;
+        networkChanged();
         PARENT_NAMES.clear();
     }
 
@@ -251,12 +274,36 @@ public final class HomeMediaConfig {
         if (host.equals(host(linkBase()))) {
             return true;
         }
-        for (final String a : addresses) {
+        for (final String a : knownBases()) {
             if (host.equals(host(a))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static Set<String> knownBases() {
+        final Set<String> known = new LinkedHashSet<>(addresses);
+        known.addAll(USED);
+        known.add(linkBase());
+        if (!foundLan.isEmpty()) {
+            known.add(foundLan);
+        }
+        return known;
+    }
+
+    /**
+     * An address on the server (a stream, a picture) as it is now: made when the server was
+     * reached one way, it may be opened when it is reached another (the internet went out, or
+     * you left the house, during a movie). Other addresses come back as they are. Network.
+     */
+    public static String current(final String url) throws ExtractionException {
+        for (final String base : knownBases()) {
+            if (url.startsWith(base + "/")) {
+                return address() + url.substring(base.length());
+            }
+        }
+        return url;
     }
 
     /** The value of {@code key} in the part of a link after "#" (or "?"), or null. */
@@ -283,83 +330,229 @@ public final class HomeMediaConfig {
     }
 
     private static String stripSlash(final String s) {
-        String r = s;
-        while (r.endsWith("/")) {
-            r = r.substring(0, r.length() - 1);
-        }
-        return r;
+        return HomeNetwork.strip(s);
     }
 
     /*//////////////////////////////////////////////////////////////////////////
     // Talking to the server
     //////////////////////////////////////////////////////////////////////////*/
 
-    /** The first address that answers right now (remembered for two minutes). */
+    /**
+     * Where the server is now (remembered for two minutes): on the home network when it answers
+     * there, else at the first other address that answers. Network.
+     */
     public static String address() throws ExtractionException {
-        final String c = chosen;
-        if (c != null && System.currentTimeMillis() - chosenAt < ADDRESS_CACHE_MS) {
-            return c;
+        final String known = remembered();
+        if (known != null) {
+            return known;
         }
-        for (final String a : addresses) {
-            if (reachable(a)) {
-                chosen = a;
-                chosenAt = System.currentTimeMillis();
+        final long asked = System.nanoTime();
+        synchronized (FINDING) {                     // many ask at once: one looks
+            final String c = remembered();
+            if (c != null) {
+                return c;
+            }
+            if (failedAt != 0 && failedAt - asked > 0) {
+                throw unreachable();                 // looked while this one waited
+            }
+            final int on = network;
+            final String a = find();
+            if (a == null) {
+                failedAt = System.nanoTime();
+                throw unreachable();
+            }
+            if (on == network) {
+                choose(a);
+            }
+            return a;
+        }
+    }
+
+    private static String remembered() {
+        final String c = chosen;
+        return c != null && System.currentTimeMillis() - chosenAt < ADDRESS_CACHE_MS ? c : null;
+    }
+
+    private static void choose(final String a) {
+        USED.add(a);
+        chosenAt = System.currentTimeMillis();
+        chosen = a;
+    }
+
+    private static HomeMediaException unreachable() {
+        final String why = HomeNetwork.access().obstacle();
+        return new HomeMediaException("Can't reach your home media server. " + (why != null ? why
+                : "Join your home Wi-Fi (it works without internet), or turn on Tailscale when "
+                + "you are away, then try again."));
+    }
+
+    private static String find() {
+        final boolean home = HomeNetwork.access().onLocalNetwork();
+        final List<String> lan = new ArrayList<>();
+        final List<String> away = new ArrayList<>();
+        sort(lan, away);
+        final long start = System.currentTimeMillis();
+        final List<Future<String>> lanAnswers = home ? ask(lan) : List.of();
+        String a = first(lanAnswers, start + HEAD_START_MS);
+        if (a != null) {
+            return a;
+        }
+        final long awayStart = System.currentTimeMillis();
+        final List<Future<String>> awayAnswers = ask(away);
+        // it wasn't here a moment ago: don't hold up the other addresses again
+        if (start - lanMissedAt > LOOK_AGAIN_MS) {
+            a = first(lanAnswers, start + PROBE_TIMEOUT_MS);
+            if (a != null) {
                 return a;
             }
+            lanMissedAt = lan.isEmpty() ? 0 : System.currentTimeMillis();
         }
-        // At home without Tailscale: ask the Wi-Fi where the server is now (its address changes)
-        final String found = discover(serverId);
-        if (found != null && reachable(found)) {
-            chosen = found;
-            chosenAt = System.currentTimeMillis();
-            return found;
+        a = first(awayAnswers, awayStart + AWAY_LIMIT_MS);
+        if (a != null) {
+            if (home) {
+                learnSoon(a);
+            }
+            return a;
         }
+        a = first(lanAnswers, start + PROBE_TIMEOUT_MS);
+        return a != null || !home ? a : search();
+    }
+
+    private static void sort(final List<String> lan, final List<String> away) {
+        if (!foundLan.isEmpty()) {
+            lan.add(foundLan);
+        }
+        for (final String a : addresses) {
+            final List<String> to = HomeNetwork.isLan(a) ? lan : away;
+            if (!to.contains(a)) {
+                to.add(a);
+            }
+        }
+    }
+
+    private static List<Future<String>> ask(final List<String> bases) {
+        // The sign-in goes to a home address in the clear, and someone else's network may have
+        // another server at the same one: it must be the family's, by its id.
+        final String wanted = isSignedIn() ? serverId : "";
+        final List<Future<String>> answers = new ArrayList<>();
+        for (final String b : bases) {
+            final String id = HomeNetwork.isLan(b) ? wanted : "";
+            answers.add(PROBES.submit(() -> HomeNetwork.answers(b, id, PROBE_TIMEOUT_MS,
+                    PROBE_TIMEOUT_MS) ? b : null));
+        }
+        return answers;
+    }
+
+    /** The first of these (in their order) that answers by {@code until}, or null. */
+    private static String first(final List<Future<String>> answers, final long until) {
+        for (final Future<String> f : answers) {
+            try {
+                final String a = f.get(Math.max(0, until - System.currentTimeMillis()),
+                        TimeUnit.MILLISECONDS);
+                if (a != null) {
+                    return a;
+                }
+            } catch (final TimeoutException | ExecutionException e) {
+                // not that one (or not yet)
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** Looks for the server on the home network, where the router may have moved it. */
+    private static String search() {
+        String a = HomeNetwork.discover(serverId);
+        if (a == null && System.currentTimeMillis() - scannedAt > SCAN_AGAIN_MS) {
+            a = HomeNetwork.scan(serverId);
+            scannedAt = System.currentTimeMillis();
+        }
+        if (a != null) {
+            keep(a);
+        }
+        return a;
+    }
+
+    private static void keep(final String a) {
+        if (HomeNetwork.isLan(a)) {
+            foundLan = a;
+            lanMissedAt = 0;
+            HomeNetwork.access().found(a);
+        }
+    }
+
+    /**
+     * Reached from the outside (Tailscale) while on a home network: find out, on the side, where
+     * the server is on it, and go there from now on. Then nothing changes when the internet
+     * goes out.
+     */
+    private static void learnSoon(final String base) {
+        if (serverId.isEmpty() || System.currentTimeMillis() - learnedAt < LOOK_AGAIN_MS) {
+            return;
+        }
+        learnedAt = System.currentTimeMillis();
+        final int on = network;
+        PROBES.submit(() -> {
+            final JsonObject info = HomeNetwork.info(base, PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS);
+            String a = info == null ? "" : stripSlash(info.getString("LocalAddress", ""));
+            if (!HomeNetwork.isLan(a) || !HomeNetwork.answers(a, serverId, PROBE_TIMEOUT_MS,
+                    PROBE_TIMEOUT_MS)) {
+                a = HomeNetwork.discover(serverId);
+            }
+            if (a != null && HomeNetwork.isLan(a) && on == network) {
+                keep(a);
+                choose(a);
+            }
+        });
+    }
+
+    /** Where the server was found on the home network before (the app keeps it). */
+    public static void setFoundLan(final String base) {
+        foundLan = stripSlash(base);
+    }
+
+    /** Whether the server is reached over the home network now (no network: what is known). */
+    public static boolean overLan() {
+        final String c = chosen;
+        return c != null && HomeNetwork.isLan(c);
+    }
+
+    /** The device joined or left a network: everything known about this one is out of date. */
+    public static void networkChanged() {
+        network++;
         chosen = null;
-        throw new HomeMediaException("Can't reach your home media server. Turn on "
-                + "Tailscale, or join your home Wi-Fi, then try again.");
+        lanMissedAt = 0;
+        learnedAt = 0;
+        scannedAt = 0;
     }
 
     static void forgetAddress() {
         chosen = null;
     }
 
+    /** Something on the server couldn't be read: look for the server again at the next try. */
+    public static void lost() {
+        forgetAddress();
+    }
+
     /**
-     * Jellyfin's own discovery on the local network (UDP 7359, the TV uses it too): returns the
-     * address of the server with id {@code wantedId} (any server when it's empty), or null.
-     * Neighbours on a shared Wi-Fi may run a Jellyfin too, hence the id check.
+     * The address to sign in at, or null: an encrypted one first, since a password goes there,
+     * then the home network. Network.
      */
-    public static String discover(final String wantedId) {
-        try (DatagramSocket socket = new DatagramSocket()) {
-            socket.setBroadcast(true);
-            socket.setSoTimeout(700);
-            final byte[] ask = "Who is JellyfinServer?".getBytes(StandardCharsets.UTF_8);
-            socket.send(new DatagramPacket(ask, ask.length,
-                    InetAddress.getByName("255.255.255.255"), 7359));
-            final long until = System.currentTimeMillis() + 2000;
-            final byte[] buf = new byte[4096];
-            while (System.currentTimeMillis() < until) {
-                final DatagramPacket reply = new DatagramPacket(buf, buf.length);
-                try {
-                    socket.receive(reply);
-                } catch (final SocketTimeoutException e) {
-                    continue;
-                }
-                try {
-                    final JsonObject o = JsonParser.object().from(new String(reply.getData(), 0,
-                            reply.getLength(), StandardCharsets.UTF_8));
-                    final String address = o.getString("Address", "");
-                    if (!address.isEmpty()
-                            && (wantedId.isEmpty() || wantedId.equalsIgnoreCase(o.getString("Id")))) {
-                        return stripSlash(address);
-                    }
-                } catch (final JsonParserException ignored) {
-                    // not a Jellyfin answer
-                }
-            }
-        } catch (final IOException | RuntimeException e) {
-            return null;
+    public static String signInAddress() {
+        final List<String> lan = new ArrayList<>();
+        final List<String> away = new ArrayList<>();
+        sort(lan, away);
+        final long start = System.currentTimeMillis();
+        final boolean home = HomeNetwork.access().onLocalNetwork();
+        final List<Future<String>> lanAnswers = home ? ask(lan) : List.of();
+        String a = first(ask(away), start + AWAY_LIMIT_MS);
+        if (a == null) {
+            a = first(lanAnswers, start + AWAY_LIMIT_MS);
         }
-        return null;
+        return a != null || !home ? a : search();
     }
 
     /** The server's id, from its public info (network). */
@@ -370,23 +563,6 @@ public final class HomeMediaConfig {
             return r.responseCode() == 200 ? parse(r.responseBody()).getString("Id", "") : "";
         } catch (final IOException | ExtractionException | RuntimeException e) {
             return "";
-        }
-    }
-
-    public static boolean reachable(final String base) {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(stripSlash(base) + "/System/Info/Public")
-                    .openConnection();
-            c.setConnectTimeout(PROBE_TIMEOUT_MS);
-            c.setReadTimeout(PROBE_TIMEOUT_MS);
-            return c.getResponseCode() == 200;
-        } catch (final IOException | RuntimeException e) {
-            return false;
-        } finally {
-            if (c != null) {
-                c.disconnect();
-            }
         }
     }
 
@@ -524,8 +700,13 @@ public final class HomeMediaConfig {
         if (!isSignedIn()) {
             return;
         }
-        NewPipe.getDownloader().postWithContentTypeJson(address() + path, headers(token),
-                json.getBytes(StandardCharsets.UTF_8));
+        try {
+            NewPipe.getDownloader().postWithContentTypeJson(address() + path, headers(token),
+                    json.getBytes(StandardCharsets.UTF_8));
+        } catch (final IOException e) {
+            forgetAddress();                 // the network changed: look for the server again
+            throw e;
+        }
     }
 
     /*//////////////////////////////////////////////////////////////////////////

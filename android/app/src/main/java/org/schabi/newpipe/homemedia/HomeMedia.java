@@ -30,6 +30,7 @@ public final class HomeMedia {
     static final String K_MOVIES_CATEGORY = "movies_category";
     static final String K_MOVIES_SORT = "movies_sort";
     static final String K_SERVER_ID = "server_id";
+    static final String K_FOUND_LAN = "found_lan";   // where it was last found on the Wi-Fi
     static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) NewPipeSync";
 
     private static volatile boolean smartPlay = true;
@@ -45,6 +46,7 @@ public final class HomeMedia {
     public static void init(@NonNull final Context context) {
         final Context app = context.getApplicationContext();
         SmartPlay.init(app, USER_AGENT);
+        LanRoute.init(app);
         apply(app);
         if (HomeMediaConfig.isSignedIn()) {
             refreshInBackground(app);
@@ -57,7 +59,7 @@ public final class HomeMedia {
     static void apply(final Context app) {
         final SharedPreferences p = prefs(app);
         final List<String> addresses = new ArrayList<>();
-        for (final String a : new String[]{server(app), lan(app)}) {
+        for (final String a : new String[]{lan(app), server(app)}) {     // home first
             if (!a.trim().isEmpty()) {
                 addresses.add(a.trim());
             }
@@ -179,18 +181,8 @@ public final class HomeMedia {
         }, "home-media-refresh").start();
     }
 
-    /**
-     * The first address that answers, else the server found on the Wi-Fi by Jellyfin's
-     * discovery (only the family's server, by its id), or null. Network: not on the UI thread.
-     */
-    static String reachableAddress(final Context app) {
-        for (final String a : new String[]{server(app), lan(app)}) {
-            if (!a.trim().isEmpty() && HomeMediaConfig.reachable(a.trim())) {
-                return a.trim();
-            }
-        }
-        final String found = HomeMediaConfig.discover(prefs(app).getString(K_SERVER_ID,
-                app.getString(org.schabi.newpipe.R.string.home_media_default_server_id)));
-        return found != null && HomeMediaConfig.reachable(found) ? found : null;
+    /** Where to sign in, or null when the server isn't in reach. Not on the UI thread. */
+    static String reachableAddress() {
+        return HomeMediaConfig.signInAddress();
     }
 }

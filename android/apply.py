@@ -354,6 +354,33 @@ def add_home_media_to_app(np, edit, p):
          "            return org.schabi.newpipe.homemedia.SmartPlay.buildMediaSource(\n"
          "                    stream, streamInfo, cacheKey, metadata, null);\n"
          "        }\n")
+    # At home the server is reached over the Wi-Fi even when Android has gone over to mobile data
+    # because the Wi-Fi has no internet (homemedia/LanRoute): lists, pictures, video, subtitles
+    edit(java + "DownloaderImpl.java",
+         "                builder != null ? builder : new OkHttpClient.Builder());\n",
+         "                (builder != null ? builder : new OkHttpClient.Builder())\n"
+         "                        // NewPipe Sync: addresses on the Wi-Fi go over the Wi-Fi\n"
+         "                        .socketFactory(\n"
+         "                                org.schabi.newpipe.homemedia.LanRoute.sockets()));\n")
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "                    final MediaSource textSource = dataSource.getSingleSampleMediaSourceFactory()\n",
+         "                    final MediaSource textSource = org.schabi.newpipe.homemedia.SmartPlay\n"
+         "                            .subtitles(info, dataSource.getSingleSampleMediaSourceFactory())\n")
+    # When the internet goes out at home, go over to Home Media (homemedia/OfflineSwitch)
+    edit(java + "App.kt",
+         "            org.schabi.newpipe.sync.NpdSync.init(this)\n",
+         "            org.schabi.newpipe.sync.NpdSync.init(this)\n"
+         "            // when the internet goes out at home, go over to Home Media\n"
+         "            org.schabi.newpipe.homemedia.OfflineSwitch.init(this)\n")
+    edit(java + "error/ErrorPanelHelper.kt",
+         "        errorTextView.setTextWithLinks(errorInfo.getMessage(context))\n",
+         "        errorTextView.setTextWithLinks(errorInfo.getMessage(context))\n"
+         "        // NewPipe Sync: \"Network error\" may mean the internet is out\n"
+         "        org.schabi.newpipe.homemedia.OfflineSwitch.errorShown(\n"
+         "            fragment,\n"
+         "            errorInfo.serviceId,\n"
+         "            errorInfo.getMessage(context).toString() == context.getString(R.string.network_error)\n"
+         "        )\n")
     # when you haven't picked a quality, Smart Play picks the best one that starts within a minute
     edit(java + "player/resolver/VideoPlaybackResolver.java",
          "            videoIndex = qualityResolver.getDefaultResolutionIndex(videoStreamsList);\n",

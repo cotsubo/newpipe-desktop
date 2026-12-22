@@ -754,6 +754,9 @@ async function groupEditor(group) {
 // ==================================================================== settings & navigation
 
 let S = {};
+// This computer in a sentence, as people call it: "this Mac", "this PC".
+const here = () => (S.platform === 'mac' ? 'this Mac' : S.platform === 'windows' ? 'this PC' : 'this computer');
+const Here = () => 'T' + here().slice(1);
 let GROUPS = [];
 let HM = { signedIn: false };   // Home Media: signed in, categories (api/home)
 
@@ -924,7 +927,8 @@ function configurePlayer() {
       bufferingGoal: 60, rebufferingGoal: 2, bufferBehind: 30,
       // Home Media's converted copies are HLS: the system's own player handles those best
       // (not for an archive.org MP3: WebKit's own player can't, so it goes through Media Source)
-      preferNativeHls: !!(P.info && P.info.player && P.info.player.sources) && !(P.source && P.source.mse),
+      // (Windows: its web engine is Chromium, where Media Source is the surer way)
+      preferNativeHls: S.platform !== 'windows' && !!(P.info && P.info.player && P.info.player.sources) && !(P.source && P.source.mse),
       retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000 },
     },
     manifest: { retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 2, timeout: 40000 } },
@@ -958,7 +962,8 @@ function sourceFor(info, audioOnly) {
     // A sound file goes to the system's own player: given "audio/mpeg" and the like, the player
     // library cuts it into Media Source pieces itself, and in WebKit an MP3 then ends at once.
     // (These other names for the same formats it leaves to the system.)
-    return [url, NATIVE_AUDIO[P.source.mime] || P.source.mime];
+    const other = NATIVE_AUDIO[P.source.mime];
+    return [url, other && P.video.canPlayType(other) ? other : P.source.mime];
   }
   if (pl.live) {
     if (pl.hls) return [abs(pl.hls), 'application/x-mpegurl'];
@@ -1620,7 +1625,7 @@ function homeSignIn(after) {
   return h('div', { class: 'home-signin' },
     icon('movie', 'i big'),
     h('h2', { text: 'Your movies, shows, courses and music' }),
-    h('div', { class: 'muted', text: 'Home Media is the family’s Jellyfin server, as NewPipe Sync shows it on the phone. Sign in once on this Mac; it finds the server on your home Wi-Fi by itself.' }),
+    h('div', { class: 'muted', text: `Home Media is the family’s Jellyfin server, as NewPipe Sync shows it on the phone. Sign in once on ${here()}; it finds the server on your home Wi-Fi by itself.` }),
     h('div', { class: 'actions' },
       h('button', { class: 'btn red', onclick: () => homeCodeDialog(after) }, 'Sign in with a code'),
       h('button', { class: 'btn', onclick: () => homePasswordDialog(after) }, 'Sign in with a password')));
@@ -1662,7 +1667,7 @@ async function homePasswordDialog(after) {
   const user = h('input', { type: 'text', placeholder: 'User name', autocomplete: 'username' });
   const pass = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password', style: { marginTop: '8px' } });
   const msg = h('div', { class: 'muted', style: { marginTop: '8px' } });
-  modal({ title: 'Sign in to Home Media', body: [h('div', { class: 'muted', style: { marginBottom: '10px' }, text: 'Your Jellyfin user name and password. Only the sign-in it gives back is kept on this Mac, not the password.' }), user, pass, msg],
+  modal({ title: 'Sign in to Home Media', body: [h('div', { class: 'muted', style: { marginBottom: '10px' }, text: `Your Jellyfin user name and password. Only the sign-in it gives back is kept on ${here()}, not the password.` }), user, pass, msg],
     buttons: [{ label: 'Cancel', cls: 'ghost' }, { label: 'Sign in', cls: 'primary', onclick: async (close) => {
       msg.textContent = 'Signing in…';
       try {
@@ -2072,7 +2077,7 @@ async function viewTorrentSources(ctx) {
           { icon: 'delete', label: 'Delete', run: async () => { if (await confirmBox('Delete this source?', `Delete ${x.displayName}?`, 'Delete', true)) { data = await post('torrents/sources/delete', { index: i }); draw(); } } }]) }, icon('more'))))));
   };
   draw();
-  const SERVER_NOTE = '127.0.0.1 is this Mac: if it runs on the laptop, put the laptop’s address instead. ';
+  const SERVER_NOTE = `127.0.0.1 is ${here()}: if it runs on the laptop, put the laptop’s address instead. `;
   const add = (e) => openMenu(e.currentTarget, [
     { icon: 'search', label: 'A website (find its search address)', run: () => detectTorrentSite((d) => { data = d; draw(); }, data) },
     { icon: 'add', label: 'Jackett (all its indexers)', run: () => editTorrentSource(-1, { type: 'web', name: 'Jackett (all indexers)', url: 'http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api?apikey=PASTE_API_KEY&t=search&q={query}', pages: 1, enabled: true }, SERVER_NOTE + 'Replace PASTE_API_KEY with the API key shown at the top of Jackett’s dashboard.', (d) => { data = d; draw(); }, data) },
@@ -2082,7 +2087,7 @@ async function viewTorrentSources(ctx) {
     { icon: 'edit', label: 'Type a search address', run: () => editTorrentSource(-1, { type: 'web', name: '', url: 'https://', pages: 1, enabled: true }, 'Search for something on the site, copy the results page address, and replace your search words with {query}.', (d) => { data = d; draw(); }, data) }]);
   mount(ctx,
     h('div', { class: 'page-head' }, h('h1', { text: 'Torrent sources' }), h('button', { class: 'btn red', onclick: add }, icon('add', 'i sm'), 'Add a source')),
-    h('div', { class: 'muted', style: { margin: '-6px 0 14px', maxWidth: '820px' }, text: 'Find torrents searches the sources that are on. Sites built like The Pirate Bay are read through their search service by themselves. Other sites that draw their results with JavaScript, need a login or check for bots can’t be read directly: add them through Jackett or Prowlarr instead. These are this Mac’s own sources (the phone keeps its own).' }),
+    h('div', { class: 'muted', style: { margin: '-6px 0 14px', maxWidth: '820px' }, text: `Find torrents searches the sources that are on. Sites built like The Pirate Bay are read through their search service by themselves. Other sites that draw their results with JavaScript, need a login or check for bots can’t be read directly: add them through Jackett or Prowlarr instead. These are ${here()}’s own sources (the phone keeps its own).` }),
     h('div', { style: { marginBottom: '12px' } }, h('a', { class: 'btn ghost', href: '#/torrents' }, icon('back', 'i sm'), 'Find torrents')),
     list);
 }
@@ -2167,7 +2172,7 @@ async function viewTorrentHistory(ctx) {
     h('div', { class: 'text' }, h('div', { class: 'title', text: x.title }),
       h('div', { class: 'meta', text: [kindName(x.kind), x.source, x.item ? 'for “' + x.item + '”' : null, x.time ? fmtAgo(x.time * 1000) : null].filter(Boolean).join(' · ') })),
     x.pageUrl ? h('button', { class: 'icon-btn', title: 'Open its page', onclick: () => openExternal(x.pageUrl) }, icon('openNew')) : null))
-    : [h('div', { class: 'empty', text: 'Nothing saved from Find torrents on this Mac yet.' })]);
+    : [h('div', { class: 'empty', text: `Nothing saved from Find torrents on ${here()} yet.` })]);
   mount(ctx,
     h('div', { class: 'page-head' }, h('h1', { text: 'Saved torrents' }),
       items.length ? h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Clear this list?', 'Torrents saved before can then be picked again. Nothing in Home Media changes.', 'Clear', true)) { await post('torrents/history/clear'); ctx.rerender(); } } }, 'Clear the list') : null),
@@ -2185,7 +2190,7 @@ function homeMediaSection(row) {
     if (st.signedIn) {
       rows.push(row('Signed in' + (st.user ? ` as ${st.user}` : ''), 'Your movies, shows, courses and music from the family’s Jellyfin server, as NewPipe Sync shows them on the phone. Where you stop is kept on the server, so the TV and the phone pick up there.',
         h('button', { class: 'btn ghost', onclick: async () => {
-          if (!await confirmBox('Sign out of Home Media?', 'This Mac stops showing Home Media until you sign in again.', 'Sign out', true)) return;
+          if (!await confirmBox('Sign out of Home Media?', `${Here()} stops showing Home Media until you sign in again.`, 'Sign out', true)) return;
           try { draw(await post('home/signout')); refreshNav(); } catch (e) { toast(e.message); }
         } }, 'Sign out')));
       rows.push(row('Saving to Home Media', 'What you saved from YouTube, the Internet Archive or a torrent, on its way to Home Media.',
@@ -3038,7 +3043,7 @@ function phoneSyncSection(row) {
       try { draw(await post('sync/enable', { on: e.target.checked })); } catch (err) { toast(err.message); }
     } });
     const rows = [row('Sync with NewPipe Sync on your phone',
-      'Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The phone syncs over your home Wi-Fi while NewPipe is open on this Mac.', on)];
+      `Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The phone syncs over your home Wi-Fi while NewPipe is open on ${here()}.`, on)];
     if (st.error) rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: st.error }))));
     if (st.enabled) {
       rows.push(row('Pair a phone', 'Shows a code to scan with the phone’s camera. NewPipe Sync is the Android app: NewPipe with sync added.',
@@ -3050,12 +3055,12 @@ function phoneSyncSection(row) {
         d.phoneChanges && d.phoneChanges !== 'no changes' ? 'on the phone: ' + d.phoneChanges : ''].filter(Boolean).join(' · ');
       rows.push(row(d.name + (d.app ? ' · NewPipe Sync ' + d.app : ''), when + (what ? ' · ' + what : ''),
         h('button', { class: 'btn ghost', onclick: async () => {
-          if (!await confirmBox('Unpair this phone?', `${d.name} stops syncing with this Mac. Nothing is deleted on either; to sync again, pair it again.`, 'Unpair', true)) return;
+          if (!await confirmBox('Unpair this phone?', `${d.name} stops syncing with ${here()}. Nothing is deleted on either; to sync again, pair it again.`, 'Unpair', true)) return;
           try { draw(await post('sync/unpair', { key: d.key })); } catch (err) { toast(err.message); }
         } }, 'Unpair')));
     }
     if (st.enabled && st.running && st.addresses.length) {
-      rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: `This Mac: ${st.macName} · ${st.addresses.join(', ')} · port ${st.port}` }))));
+      rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: `${Here()}: ${st.macName} · ${st.addresses.join(', ')} · port ${st.port}` }))));
     }
     body.replaceChildren(...rows);
   };
@@ -3075,7 +3080,7 @@ async function pairPhoneDialog(redraw) {
     h('div', {},
       h('h3', { text: 'Scan this with your phone’s camera' }),
       h('div', { class: 'd', text: 'Open the link it shows. The page has two buttons: Open in NewPipe Sync, and Download for when NewPipe Sync isn’t on the phone yet (Android asks once to allow installing from the browser; then go back to the page and tap Open).' }),
-      h('div', { class: 'd', text: 'NewPipe Sync starts empty and gets everything from this Mac on the first sync; nothing is removed. The code works once, for 15 minutes.' }),
+      h('div', { class: 'd', text: `NewPipe Sync starts empty and gets everything from ${here()} on the first sync; nothing is removed. The code works once, for 15 minutes.` }),
       h('a', { href: offer.download, class: 'd', text: 'NewPipe Sync download link' }),
       status));
   const dlg = modal({ title: 'Pair a phone', wide: true, body, buttons: [{ label: 'Close', cls: 'ghost' }],
@@ -3253,7 +3258,7 @@ function drawDownloads(d) {
     if (j.status === 'paused' || j.status === 'failed') buttons.push(h('button', { class: 'btn', onclick: act('resume', j) }, j.status === 'failed' ? 'Try again' : 'Resume'));
     if (j.status === 'done') {
       buttons.push(h('button', { class: 'btn', onclick: () => post('downloads/show', { id: j.id, open: true }).catch((e) => toast(e.message)) }, 'Open'));
-      buttons.push(h('button', { class: 'btn ghost', onclick: () => post('downloads/show', { id: j.id }).catch((e) => toast(e.message)) }, S.platform === 'mac' ? 'Show in Finder' : 'Show in folder'));
+      buttons.push(h('button', { class: 'btn ghost', onclick: () => post('downloads/show', { id: j.id }).catch((e) => toast(e.message)) }, S.platform === 'mac' ? 'Show in Finder' : S.platform === 'windows' ? 'Show in File Explorer' : 'Show in folder'));
     }
     buttons.push(h('button', { class: 'icon-btn', title: live || j.status === 'failed' ? 'Cancel and remove' : 'Remove from the list (the file stays)', onclick: async () => {
       if (j.status !== 'done' && !await confirmBox('Cancel this download?', `“${j.title}” will stop, and what was downloaded so far is deleted.`, 'Cancel download', true)) return;
@@ -3271,13 +3276,14 @@ function drawDownloads(d) {
   dlPage.replaceChildren(...rows);
 }
 
-// ---------------------------------------------------------------- updates (Mac app)
+// ---------------------------------------------------------------- updates (Mac and Windows apps)
 
-// The Mac app's window answers through this; it is not there in the Linux app.
-const macShell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.npdMac;
+// The Mac app's window answers through this, and the Windows app's (windows/Shell.js) in the same
+// way; it is not there in the Linux app.
+const macShell = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.npdMac) || window.npdShell;
 const mac = (action, value) => macShell.postMessage({ action, value });
 
-// The Mac app calls these with news about an update and when its state changes.
+// The window calls these with news about an update and when its state changes.
 window.npdMacNews = (n) => (n.restart ? updatePrompt(n.text) : toast(n.text, 6000));
 
 // "NewPipe x is ready": stays until answered. Later leaves it to install when NewPipe quits (and

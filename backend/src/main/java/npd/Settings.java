@@ -7,7 +7,6 @@ import com.grack.nanojson.JsonWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.Set;
 
@@ -130,7 +129,7 @@ final class Settings {
         }
         final Path tmp = file.resolveSibling("settings.json.tmp");
         Files.writeString(tmp, JsonWriter.indent("  ").string().value(values).done(), StandardCharsets.UTF_8);
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Os.replace(tmp, file);
         return restart;
     }
 }

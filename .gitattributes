@@ -1,0 +1,2 @@
+# The same line ends everywhere: shell scripts and schema.sql don't work with Windows' own.
+* text=auto eol=lf

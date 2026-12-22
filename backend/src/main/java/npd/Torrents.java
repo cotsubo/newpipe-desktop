@@ -15,7 +15,6 @@ import org.schabi.newpipe.torrents.TorrentResult;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -534,7 +533,7 @@ final class Torrents {
         try {
             final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(tmp, JsonWriter.string(state));
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Os.replace(tmp, file);
         } catch (final IOException e) {
             System.err.println("torrents.json not saved: " + e);
         }

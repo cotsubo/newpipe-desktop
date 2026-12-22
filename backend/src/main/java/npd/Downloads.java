@@ -309,7 +309,7 @@ final class Downloads {
         save();
     }
 
-    /** Show the file in Finder (or the folder in the Linux file manager), or open it. */
+    /** Show the file in Finder or File Explorer (or the folder in the Linux file manager), or open it. */
     void show(final String id, final boolean open) throws IOException {
         final Job j;
         synchronized (this) {
@@ -319,18 +319,17 @@ final class Downloads {
         if (!Files.exists(f)) {
             throw new IllegalArgumentException("The file is not there any more.");
         }
-        final boolean mac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
-        final List<String> cmd = mac ? (open ? List.of("open", f.toString()) : List.of("open", "-R", f.toString()))
-                : List.of("xdg-open", (open ? f : f.getParent()).toString());
-        new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if (open) {
+            Os.open(f);
+        } else {
+            Os.reveal(f);
+        }
     }
 
     void openFolder() throws IOException {
         final Path f = folder();
         Files.createDirectories(f);
-        final boolean mac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
-        new ProcessBuilder(mac ? "open" : "xdg-open", f.toString()).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        Os.open(f);
     }
 
     /** NewPipe is closing: stop what runs (it carries on next time) and keep the list. */
@@ -1186,14 +1185,14 @@ final class Downloads {
         if (s.length() > 120) {
             s = s.substring(0, 120).strip();
         }
-        return s.isEmpty() ? "video" : s;
+        return s.isEmpty() ? "video" : Os.reservedName(s) ? "_" + s : s;
     }
 
     Path folder() {
         final String chosen = settings.str("downloadFolder");
         if (chosen != null && !chosen.isBlank()) {
             final String home = System.getProperty("user.home");
-            return Path.of(chosen.startsWith("~/") ? home + chosen.substring(1) : chosen);
+            return Path.of(chosen.startsWith("~/") || chosen.startsWith("~\\") ? home + chosen.substring(1) : chosen);
         }
         return Server.downloadsFolder();
     }

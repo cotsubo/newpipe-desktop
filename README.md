@@ -1,6 +1,6 @@
 # NewPipe Desktop
 
-An unofficial desktop app for Debian and macOS, built on **NewPipe Extractor**, the engine
+An unofficial desktop app for Windows, macOS and Debian, built on **NewPipe Extractor**, the engine
 inside the NewPipe Android app. It opens in its own window (not in a web browser) and keeps
 your library in NewPipe's own database format, so a backup from the phone opens here and a
 backup made here opens on the phone.
@@ -107,6 +107,25 @@ publishes. The new version installs when you quit NewPipe, or right away from
 **NewPipe → Check for Updates…**. Details of each update are in `update.log` next to your
 library. The app has to be in a folder it can write to, such as Applications, to update itself.
 
+## Install on Windows
+
+1. Run `NewPipe-<version>-windows-setup.exe`.
+2. The installer is not signed with a paid certificate, so Windows may say "Windows protected your
+   PC". Click **More info**, then **Run anyway**.
+
+It installs for you alone, without administrator rights, on Windows 10 (version 1903 or newer) and
+Windows 11. Java comes with it. The window uses Microsoft's WebView2, which is part of Windows 11
+and of nearly every Windows 10; the installer adds it where it is missing. Your library lives in
+`%LOCALAPPDATA%\NewPipe Desktop\` and stays there if you uninstall NewPipe.
+
+The Windows app updates itself the way the Mac app does (Settings → **Updates**): it downloads the
+new installer in the background, checks it against the SHA-256 digest GitHub publishes, and runs it
+quietly when you close NewPipe, or right away from **Restart now**.
+
+Phone sync: when you turn it on, Windows asks whether Java may use your network. Allow it on
+private networks, or the phone can't reach the PC. Unlike the Mac, the PC doesn't announce itself
+on the network, so give it a fixed address in your router if the phone stops finding it.
+
 ## Bring over your phone's NewPipe
 
 On the phone: NewPipe → Settings → Backup and restore → **Export database**. Copy the
@@ -135,6 +154,7 @@ backend/   Java engine: NewPipe Extractor, the library (SQLite, NewPipe schema v
 web/       the interface (plain HTML/CSS/JS) and the Shaka video player
 linux/     the Linux window: GTK 3 + WebKitGTK (Python)
 mac/       the macOS window: AppKit + WKWebView (Swift)
+windows/   the Windows window: WinForms + WebView2 (C#, .NET Framework 4.8, part of Windows)
 sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
            (sync/test/run.sh)
 android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release.
@@ -143,7 +163,7 @@ android/   NewPipe Sync: the sync's Android part, added to an official NewPipe r
            rows (SaveProgress.java) and Find torrents' search engine (android/app/…/torrents:
            Finder, Sources, Matching, Web, PirateBay): one copy of that code for both apps
 docs/      the page the phone pairing code opens (GitHub Pages)
-packaging/ Debian package and macOS app/dmg build scripts, icons
+packaging/ Debian package, macOS app/dmg and Windows installer build scripts, icons
 ```
 
 Build the Debian package (needs JDK 17+):
@@ -158,8 +178,16 @@ Build the Mac app on a Mac with the Xcode command line tools:
 bash packaging/mac/build-mac.sh          # -> dist/NewPipe-<version>-mac.dmg
 ```
 
-Or push a tag like `v1.0.0` to GitHub: `.github/workflows/build.yml` builds both installers
-(the Mac one on GitHub's Mac machines), runs a start-up check, and attaches them to a release.
+Build the Windows installer on Windows, in Git Bash, with JDK 17+, the .NET SDK and Inno Setup 6:
+
+```sh
+bash packaging/windows/build-windows.sh  # -> dist/NewPipe-<version>-windows-setup.exe
+```
+
+Or push a tag like `v1.0.0` to GitHub: `.github/workflows/build.yml` builds all three installers
+(the Mac and Windows ones on GitHub's Mac and Windows machines), tries them out (the Windows one is
+installed, opened, updated and uninstalled: `packaging/windows/test-windows.cjs`), and attaches
+them to a release.
 It builds on an Intel Mac machine by default, because GitHub's Apple Silicon machines were often
 unavailable in December 2026. If GitHub retires its Intel machines, change `macos-15-intel` to
 `macos-latest` in the workflow.

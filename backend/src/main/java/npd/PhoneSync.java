@@ -26,7 +26,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -113,7 +112,7 @@ final class PhoneSync {
             } catch (final UnsupportedOperationException ignored) {
                 // not a POSIX file system
             }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Os.replace(tmp, file);
         } catch (final IOException e) {
             System.err.println("phone sync: could not save " + file + ": " + e);
         }
@@ -273,7 +272,7 @@ final class PhoneSync {
         final List<String> ips = addresses();
         if (ips.isEmpty()) {
             offers.clear();
-            throw new IOException("This Mac is not on a network. Connect it to the same Wi-Fi as the phone.");
+            throw new IOException(Os.hereCapital() + " is not on a network. Connect it to the same Wi-Fi as the phone.");
         }
         final String query = "v=1&k=" + keyId + "&s=" + Crypto.b64(secret)
                 + "&m=" + store.getString("macId") + "&n=" + enc(macName) + "&p=" + port
@@ -680,7 +679,8 @@ final class PhoneSync {
         try {
             final List<NetworkInterface> all = Collections.list(NetworkInterface.getNetworkInterfaces());
             // Wi-Fi and Ethernet (en0, en1…) before virtual machines' bridges and the like
-            all.sort(java.util.Comparator.comparing((NetworkInterface ni) -> ni.getName().startsWith("en") ? 0 : 1)
+            all.sort(java.util.Comparator.comparing((NetworkInterface ni) -> Os.WINDOWS ? (virtualAdapter(ni) ? 1 : 0)
+                            : ni.getName().startsWith("en") ? 0 : 1)
                     .thenComparing(NetworkInterface::getName));
             for (final NetworkInterface ni : all) {
                 if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || ni.isPointToPoint()) {
@@ -698,9 +698,16 @@ final class PhoneSync {
         return out.size() > 4 ? out.subList(0, 4) : out;
     }
 
+    /** Windows lists the adapters of Hyper-V, WSL, VMware, VirtualBox and VPNs like real ones. */
+    private static boolean virtualAdapter(final NetworkInterface ni) {
+        final String n = String.valueOf(ni.getDisplayName()).toLowerCase(java.util.Locale.ROOT);
+        return n.contains("virtual") || n.contains("hyper-v") || n.contains("vmware") || n.contains("wsl")
+                || n.contains("vpn") || n.contains("tap-") || n.contains("tunnel") || n.contains("bluetooth");
+    }
+
     private static String macName() {
         try {
-            if (System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("mac")) {
+            if (Os.MAC) {
                 final Process p = new ProcessBuilder("scutil", "--get", "ComputerName").redirectErrorStream(true).start();
                 final String s = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
                 if (p.waitFor() == 0 && !s.isEmpty()) {

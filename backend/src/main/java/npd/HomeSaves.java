@@ -12,7 +12,6 @@ import org.schabi.newpipe.homemedia.SaveProgress;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -326,7 +325,7 @@ final class HomeSaves {
             }
         }
         if (found == null) {
-            throw new IllegalArgumentException("That move isn't on this Mac's list.");
+            throw new IllegalArgumentException("That move isn't on " + Os.here() + "'s list.");
         }
         final JsonObject again = new JsonObject(found);
         again.remove("id");
@@ -468,8 +467,8 @@ final class HomeSaves {
     }
 
     private static String mac(final String line) {
-        return line == null ? "" : line.replace("this phone", "this Mac").replace("This phone", "This Mac")
-                .replace("the phone", "this Mac");
+        return line == null ? "" : line.replace("this phone", Os.here()).replace("This phone", Os.hereCapital())
+                .replace("the phone", Os.here());
     }
 
     // ------------------------------------------------------------------ storage
@@ -498,7 +497,7 @@ final class HomeSaves {
         try {
             final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(tmp, JsonWriter.string(state));
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            Os.replace(tmp, file);
         } catch (final IOException e) {
             System.err.println("home-saves.json not saved: " + e);
         }

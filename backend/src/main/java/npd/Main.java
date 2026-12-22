@@ -7,24 +7,13 @@ import org.schabi.newpipe.extractor.localization.Localization;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 
 /**
  * Starts the app's engine: NewPipe's extractor, the library and the local server. The window
- * (GTK on Linux, Cocoa on the Mac) starts this, reads the address it prints, and shows it.
+ * (GTK on Linux, Cocoa on the Mac, WebView2 on Windows) starts this, reads the address it prints, and shows it.
  */
 public final class Main {
     private Main() {
-    }
-
-    static Path defaultDataDir() {
-        final Path home = Path.of(System.getProperty("user.home"));
-        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac")) {
-            return home.resolve("Library/Application Support/NewPipe Desktop");
-        }
-        final String xdg = System.getenv("XDG_DATA_HOME");
-        return (xdg == null || xdg.isEmpty() ? home.resolve(".local/share") : Path.of(xdg))
-                .resolve("newpipe-desktop");
     }
 
     public static void main(final String[] args) throws Exception {
@@ -34,7 +23,7 @@ public final class Main {
         if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
             System.setProperty("sun.net.httpserver.maxReqTime", "60");
         }
-        Path dataDir = defaultDataDir();
+        Path dataDir = Os.dataDir();
         Path devWeb = null;
         int port = 47318;
         boolean watchStdin = true;

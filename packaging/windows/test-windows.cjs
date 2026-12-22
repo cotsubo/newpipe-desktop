@@ -100,7 +100,7 @@ async function main() {
   await until(20, () => p.run("typeof S !== 'undefined' && S.platform"));
   const s = await p.run('api("settings")');
   check('the engine knows it is on Windows', s.platform === 'windows' && s.version === VERSION, [s.platform, s.version]);
-  check('the library is in the folder it was given', path.resolve(s.dataDir) === path.resolve(DATA) && fs.existsSync(path.join(DATA, 'newpipe.db')), s.dataDir);
+  check('the library is in the folder it was given', fs.realpathSync.native(s.dataDir) === fs.realpathSync.native(DATA) && fs.existsSync(path.join(DATA, 'newpipe.db')), [s.dataDir, DATA]);
   const saved = await p.run('post("export").catch((e) => ({ path: "", error: e.message }))');
   check('a backup is saved in Downloads', fs.existsSync(saved.path) && /NewPipeData-.*\.zip$/.test(saved.path), saved);
   if (saved.path) fs.rmSync(saved.path);
@@ -124,6 +124,20 @@ async function main() {
   // (archive.org is often slow: worth knowing, no reason to call the build broken)
   console.log(plays ? `ok    a film plays: ${JSON.stringify(plays)}` : 'note  the film from archive.org did not start within 40 s');
   screenshot('newpipe-windows-screenshot.png');
+  // YouTube often turns GitHub's machines away: worth knowing too, no more than that
+  const tube = await p.run(`(async () => {
+    try {
+      const info = await streamInfo('https://www.youtube.com/watch?v=aqz-KE-bpKQ');
+      await startPlayback(info, { startAt: 30 });
+      for (let i = 0; i < 40; i++) {
+        if (P.video.currentTime > 32) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const t = P.player.getVariantTracks().find((x) => x.active) || {};
+      return { title: info.title, at: P.video.currentTime, size: P.video.videoWidth + 'x' + P.video.videoHeight, picture: t.videoCodec, sound: t.audioCodec };
+    } catch (e) { return { error: e.message }; }
+  })()`).catch((e) => ({ error: e.message }));
+  console.log(`${tube.at > 32 ? 'ok    a YouTube video plays' : 'note  YouTube did not play here'}: ${JSON.stringify(tube)}`);
 
   // ---- update from a feed on this computer
   const next = path.join(ROOT, 'build', 'windows', 'next', `NewPipe-${NEXT}-windows-setup.exe`);

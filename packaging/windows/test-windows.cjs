@@ -20,7 +20,7 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'NewPipe tëst '));
 const CDP = 9333, FEED = 8099, NEXT = '99.0.0';
 const env = {
   ...process.env, NPD_DATA_DIR: DATA, NPD_UPDATE_FEED: `http://127.0.0.1:${FEED}/latest.json`,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP}`,
+  NPD_DEVTOOLS_PORT: String(CDP),
 };
 const QUIET = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'];
 
@@ -55,9 +55,17 @@ const screenshot = (name) => spawnSync('powershell', ['-NoProfile', '-Command',
 
 /** The app's page: run something in it and get the answer. */
 async function page() {
-  const target = await until(60, async () => (await (await fetch(`http://127.0.0.1:${CDP}/json`)).json())
-    .find((t) => t.type === 'page' && t.url.startsWith('http://127.0.0.1:')));
-  if (!target) return null;
+  let seen = 'nothing yet';
+  const target = await until(45, async () => {
+    try { seen = await (await fetch(`http://127.0.0.1:${CDP}/json`)).json(); } catch (e) { seen = String(e.cause || e); throw e; }
+    return seen.find((t) => t.webSocketDebuggerUrl && t.url.startsWith('http://127.0.0.1:'));
+  });
+  if (!target) {
+    console.log('      the debugging port says', JSON.stringify(seen));
+    console.log('      web view:', spawnSync('powershell', ['-NoProfile', '-Command',
+      "(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Select-Object -First 1).CommandLine"], { encoding: 'utf8' }).stdout.trim());
+    return null;
+  }
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no debugging connection')); });
   const waiting = new Map();

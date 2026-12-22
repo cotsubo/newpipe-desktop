@@ -28,7 +28,8 @@ mkdir -p "$APP" "$WORK/jdk" dist
 # three downloads and builds that don't wait for each other
 ( curl -fsSL --retry 4 -o "$WORK/jdk.zip" \
     "https://api.adoptium.net/v3/binary/latest/$JDK/ga/windows/x64/jdk/hotspot/normal/eclipse"
-  unzip -q "$WORK/jdk.zip" -d "$WORK/jdk"
+  # (Windows' own tar opens zip files; Git Bash has no unzip, and its own tar can't)
+  /c/Windows/System32/tar.exe -xf "$WORK/jdk.zip" -C "$WORK/jdk"
   "$(echo "$WORK"/jdk/*/bin/jlink.exe)" --module-path "$(echo "$WORK"/jdk/*/jmods)" --add-modules "$MODULES" \
     --strip-debug --no-header-files --no-man-pages --compress=zip-6 --output "$APP/runtime" ) &
 RUNTIME=$!

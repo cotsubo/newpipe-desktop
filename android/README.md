@@ -10,6 +10,8 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
 - **Music player** (☰ → Music player): a music player in the style of Spotify, with mixes made for you
   for right now and for the season, your songs sorted into genres, and Now Playing (below).
 - Long-press menus that fit what you hold (no "Show channel details" on a movie; below).
+- **One file moves the phone**: Export database also takes NewPipe Sync's own data, Import
+  database brings it back, and settings keep their decimals (below).
 
 It installs beside the official NewPipe (app id `org.schabi.newpipe.sync`, name "NewPipe Sync").
 
@@ -28,6 +30,24 @@ After that the phone syncs by itself: when NewPipe Sync opens, when you leave it
 hour, while it's on the same network as the Mac and NewPipe is open there. Phone: Settings →
 **Sync with your Mac** shows the last sync, Sync now and Unpair.
 
+### Moving to a new phone
+
+One file moves everything that can move (from 0.29.3-sync.22).
+
+1. Old phone: Settings → Backup and restore → **Export database**. It asks what of NewPipe
+   Sync's own data goes into the file too (leave it ticked), then where to save it.
+2. Get the file onto the new phone (USB, Quick Share, a cloud drive).
+3. New phone: install NewPipe Sync, then Settings → Backup and restore → **Import database**,
+   pick the file, and say OK three times: to replacing your setup, to bringing NewPipe Sync's
+   own data, and to importing the settings.
+4. NewPipe Sync starts again and lists what is left to do there, which no file can carry: sign
+   in to Home Media again (a code), pair the phone with your Mac, choose your download folders.
+
+If the new phone has been used in the meantime, don't import the database over it: **Import
+NewPipe Sync's data only**, in the same screen, brings just Home Media's settings, Find torrents
+and the music player, and leaves the phone's library and settings as they are. What travels and
+what never does: [Export and Import database](#export-and-import-database-one-file-moves-a-phone).
+
 ### Another phone, kept apart
 
 To put NewPipe Sync on another phone without it touching yours, install it from the
@@ -44,7 +64,10 @@ and **don't pair it**.
 - It gets NewPipe Sync's updates like any phone. It doesn't watch for new NewPipe releases or
   show the "ask Claude to merge" notice: only a paired phone does (from 0.29.3-sync.13).
 - To give it your subscriptions and playlists once: NewPipe's Export database on yours, Import
-  database on it. That is a copy (your watch history included), not a link.
+  database on it. That is a copy (your watch history included), not a link. Untick NewPipe
+  Sync's own data when you export for someone else (or choose *Leave it out* when importing):
+  your torrent sources and play log are yours. Either way nothing in a file pairs that phone or
+  signs it in.
 
 ## How syncing works
 
@@ -325,6 +348,8 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |
 | `music-test/run.sh` | checks the music player's sorting and mixes on a computer (CI runs it too) |
 | `app/src/main/…/menus/` | long-press menus that fit what is held |
+| `app/src/main/…/backup/` | NewPipe Sync's own data in Export and Import database, and the settings import's kinds of number |
+| `backup-test/run.sh`, `backup-test/phone.sh` | check that on a computer, and with the APK on an emulator: exported, wiped, imported (CI runs both) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
 | `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |
@@ -349,7 +374,10 @@ the page after the ones on screen (NewPipe hands it the first page's next page, 
 scrolling played those pages twice); adds Music to the menu and its three screens to the
 manifest, has `Player.updateMetadataWith` tell the music player what started (`PlayLog`),
 and fits the long-press menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
-mini player's long-press in `VideoDetailFragment`). It also clones the NewPipe
+mini player's long-press in `VideoDetailFragment`); has `ImportExportManager` add NewPipe Sync's
+entry to the export and give each imported setting its own kind of number, and
+`BackupRestoreSettingsFragment` ask what to export and what to bring, bring it on the way out of
+an import, and show the row "Import NewPipe Sync's data only" (below). It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`; or `extractor_tag` in
 `upstream.properties`, a newer one NewPipe hasn't shipped yet) next to the checkout, applies
 `extractor/*.patch` to it, adds Home Media and the Internet Archive to its list of services
@@ -543,6 +571,125 @@ the item held (`app/src/main/…/menus/MenuFit.java`):
 - A song (sound only) is **Mark as played**, not watched.
 - Home Media's own entries stay: Move to Movies, Shows or Saved videos (not for songs), Add to a
   Home Media playlist or series, Remove from this playlist or series (inside one).
+
+## Export and Import database: one file moves a phone
+
+From 0.29.3-sync.22 (`app/src/main/…/backup/`). NewPipe's own export holds its database
+(subscriptions, playlists, history, feed groups) and its settings. NewPipe Sync keeps more, in
+places that export never looked, and all of it stayed behind when a phone was replaced. Now
+Settings → Backup and restore → **Export database** puts it into the same file, and **Import
+database** brings it back.
+
+| What | Where the phone keeps it | In the file |
+|---|---|---|
+| Home Media: server addresses and id, Smart Play, Movies' category and order, rows taken off the Saving list | preferences `home_media` | yes |
+| Home Media: the sign-in (token, user id) | `home_media` | **never** (the file names who was signed in) |
+| Home Media: the phone's device id; where it found the server on the Wi-Fi, which categories the server has, the measured speed; saves, stops, deletes and moves still waiting to be sent, and the list of recent ones | `home_media` | no |
+| Smart Play's saved video | cache | no |
+| Find torrents: sources, rules, saved list | preferences `torrent_finder` | yes |
+| Music player: the play log, what it learned about songs | `files/music/` | yes |
+| Music player: genre choices, how each kind of list is sorted | preferences `npsync_music` | yes |
+| The pairing with the Mac, the phone's sync id, which playlist is which | `no_backup/npd-sync.json` | **never** (the file says whether the phone was paired) |
+| Smart shuffle's switch, the updates switch | NewPipe's own settings | yes, with NewPipe's settings |
+| An update that was downloaded or offered | NewPipe's own settings, cache | no (taken out again after a settings import) |
+
+**The pairing never travels.** Each phone has a key of its own, and the Mac keeps what each
+phone last had, to merge against. Two phones with one pairing would be one device to the Mac,
+each undoing what the other did. The new phone pairs anew: a QR code and two taps.
+
+**The Home Media sign-in never travels; the server and settings do, and the new phone asks you
+to sign in again.** The token lets whoever holds it use the family's server as you, and it
+doesn't run out. An export is a plain zip in shared storage: it gets kept, copied to a computer
+or a cloud drive, and handed to other phones (it is how this README says to give another phone
+your subscriptions). The server lists each device by its token, and taking one off there signs
+out that device: two phones on one token would be one device, signed out together. And signing
+in again takes seconds: a code typed into any Jellyfin app that is signed in, or user name and
+password. So there is no tick that puts a token into a file. The file names who was signed in;
+after the import the new phone says "sign in again, as …", and Settings → Home media says it
+too until you have.
+
+**Nothing of NewPipe Sync's own goes in or comes out unseen.** Export first shows what there is,
+each group ticked (Home Media, Find torrents with "the addresses, and any keys in them", the
+music player), before it asks where to save; what was ticked is remembered for the next time.
+Import shows what the file holds ("from a Pixel 9 Pro, exported on …", how many sources, saved
+torrents, plays and genre choices) and asks which of it to bring, before anything on the phone
+is replaced: the file may be someone else's. *Leave it out* imports the rest as NewPipe always
+did; Back leaves the import undone. An import pairs nothing, signs in nowhere and shares no
+library: a phone that takes someone's file gets a copy of their lists and settings, and nothing
+that ties the two together afterwards. If the file names another Home Media server than the
+phone uses, the phone's own sign-in is dropped: a token is never sent to a server it wasn't made
+for. Only what the table says travels is read from a file; anything else in it (a token put in
+by hand) is ignored.
+
+**Older and official files, both ways.** The data is one more entry in the zip,
+`newpipe-sync.json`, after NewPipe's own three (`newpipe.db`, `newpipe.settings`,
+`preferences.json`), which are written exactly as before. NewPipe takes entries by name, so
+official NewPipe, and NewPipe Sync before sync.22, import a new file as they always did and
+never look at the fourth. A file without it (official NewPipe's, an older NewPipe Sync's)
+imports as before, with no extra question. A file from a later NewPipe Sync that this one can't
+read says so (`reader`), and nothing of it is brought until NewPipe Sync is updated.
+
+**Bringing it.** A group's settings take the file's values. Its lists are added to, and nothing
+on the phone is removed: sources (the same one isn't added twice: same id, or same kind and
+address), saved torrents, plays (both phones', in the order they happened), what was learned,
+genre choices, rows taken off the list. Where both have the same item, the phone's stays. The
+lists keep their usual lengths (2,000 saved torrents, 4,000 plays). So importing into a phone
+that has been used since loses nothing, and importing a file twice changes nothing more.
+
+**Import NewPipe Sync's data only** (a row under Export database) brings the same groups from a
+file and touches nothing else: not the database, not NewPipe's settings, and the app doesn't
+restart. It is for a phone whose library came over earlier and has been used since.
+
+**Left to do on this phone.** After an import NewPipe Sync starts again and says once what no
+file can carry, as far as it applies: sign in to Home Media again (*Sign in* opens Settings →
+Home media), pair the phone with the Mac (when the old phone was paired and its data was
+brought: a phone that only got someone's library isn't told to pair), choose the download
+folders again (when the imported settings name folders this phone may not write to: Android
+gives that permission on each phone anew). Also not in any file: Android's own permissions for
+the app (notifications, installing its updates), which it asks for when they are needed.
+
+The entry: `{format, reader, app, made, phone, paired, kinds, home_media: {settings, hidden,
+signed_in_as}, torrents: {settings, sources, saved}, music: {choices, sorts, plays, learned}}`.
+`BackupData.java` decides what goes in and what an import changes, `PrefTypes.java` the kinds of
+number (both plain Java); `Backup.java` reads and writes the phone; `BackupUi.java` asks.
+
+### NewPipe's settings import lost every decimal
+
+NewPipe's export writes the settings as JSON, where a number is just a number: `2.0`,
+`1798012345`. Android keeps each setting as a Float, an Int or a Long, and reading one as
+another kind fails. NewPipe's import (`ImportExportManager.loadJsonPrefs`) takes the kind from
+what its JSON reader hands back, and that goes wrong twice, in NewPipe 0.29.3 and in its dev
+branch on 2026-12-22:
+
+- A decimal comes back as a Double, never a Float, and the import has a case for Float only.
+  Every decimal setting was dropped: **playback speed**, **pitch**, the speed step, brightness,
+  the popup player's width. (The player then writes speed 1× back the first time it plays.)
+- A whole number that fits comes back as an Int, also where the setting is a Long. The time of
+  the next update check is one (in seconds, so it fits until 2038). Reading it as a Long then
+  fails, every time: after an import with settings, NewPipe stopped checking for updates, and
+  NewPipe Sync stopped updating itself, until *Check for updates* was tapped by hand.
+
+`PrefTypes.typed` gives each number its own kind back. NewPipe Sync's export says which settings
+are Floats and Longs (`kinds` in its entry), so its own files come back exactly. For a file that
+doesn't say (official NewPipe's, an older one's) a decimal is a Float, and a whole number is a
+Long where NewPipe is known to keep one (`KNOWN_LONGS`; `apply.py` stops if NewPipe renames one
+or starts keeping another) or where this phone already does. A phone that imported before
+sync.22 is put right when the app starts (`Backup.putRight`): its update check works again. The
+decimals it lost can't be found again by the app; set the speed in the player once, or read the
+old values out of the export (`preferences.json` in the zip).
+
+Not reported to TeamNewPipe (the user decides when fixes are shared). What they would need is
+small: a `Double` case and a way to tell a Long from an Int in `loadJsonPrefs`.
+
+Tests: `backup-test/run.sh` on a computer, with NewPipe's own JSON library: NewPipe's way of
+importing loses the decimals and the fix keeps every setting's kind; what goes into the file
+and what never does; onto a new phone, onto one in use, twice; another server; a file made by
+hand to get a token onto a phone; files it can't read; the zip as official NewPipe reads it.
+`backup-test/phone.sh` with the APK on an emulator: a phone in use is exported through the
+screens, wiped, and imported again, and the settings files are checked for their kinds
+(`<float name="playback_speed_key" …>`, `<long name="update_expiry_key" …>`), for what came and
+for what didn't; then a phone that imported before the fix, and Import NewPipe Sync's data
+only. GitHub runs both.
 
 ## Fixes to NewPipe Extractor
 

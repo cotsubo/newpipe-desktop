@@ -87,10 +87,11 @@ jobs:
           path: out/
           retention-days: 30
 
-  # The APK on an Android emulator, signed with a throwaway key just for this. Two tests, side by
-  # side: against the Mac engine (on this machine) it pairs and syncs both ways by itself
-  # (android/e2e.sh); and when the internet goes out at home it goes over to Home Media and plays
-  # a film over the Wi-Fi (android/home-test/phone.sh).
+  # The APK on an Android emulator, signed with a throwaway key just for this. Three tests, side
+  # by side: against the Mac engine (on this machine) it pairs and syncs both ways by itself
+  # (android/e2e.sh); when the internet goes out at home it goes over to Home Media and plays a
+  # film over the Wi-Fi (android/home-test/phone.sh); and a phone in use is exported, wiped and
+  # imported again, with its settings and NewPipe Sync's own data (android/backup-test/phone.sh).
   e2e:
     needs: apk
     runs-on: ubuntu-latest
@@ -102,6 +103,8 @@ jobs:
             script: bash android/e2e.sh apk/test.apk backend/build/dist/newpipe-desktop.jar
           - test: outage
             script: mkdir -p shots && OUT=shots bash android/home-test/phone.sh apk/test.apk
+          - test: move
+            script: mkdir -p shots && OUT=shots bash android/backup-test/phone.sh apk/test.apk
     name: e2e (${{ matrix.test }})
     steps:
       - uses: actions/checkout@v7
@@ -126,6 +129,14 @@ jobs:
       - name: Test the way to the home server
         if: matrix.test == 'sync'
         run: bash android/home-test/run.sh backend/build/dist/newpipe-desktop.jar
+
+      # One file moves a whole phone: NewPipe's settings come back from an export as the kinds
+      # of number they were (NewPipe's own import loses the decimals), and NewPipe Sync's own
+      # data goes into the file and onto another phone as it should, never the Home Media
+      # sign-in or the pairing (android/backup-test)
+      - name: Test moving a phone with one file
+        if: matrix.test == 'sync'
+        run: bash android/backup-test/run.sh backend/build/dist/newpipe-desktop.jar
 
       - uses: actions/download-artifact@v8
         with:
@@ -155,9 +166,9 @@ jobs:
           script: ${{ matrix.script }}
 
       - uses: actions/upload-artifact@v7
-        if: always() && matrix.test == 'outage'
+        if: always() && matrix.test != 'sync'
         with:
-          name: outage-screens
+          name: ${{ matrix.test }}-screens
           path: shots/
           if-no-files-found: ignore
           retention-days: 7

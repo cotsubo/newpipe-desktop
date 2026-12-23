@@ -245,6 +245,24 @@ public final class SelfUpdate {
                 "Now version " + BuildConfig.VERSION_NAME + ".", open, true);
     }
 
+    /**
+     * NewPipe's "Import database" replaced the settings with another phone's
+     * (backup/Backup): an update that phone had downloaded or offered isn't this phone's.
+     * Written at once: NewPipe restarts right after an import.
+     */
+    public static void settingsReplaced(@NonNull final Context context) {
+        deleteDir(new File(context.getCacheDir(), DIR));
+        if (!prefs(context).edit()
+                .remove(P_CODE)
+                .remove(P_NAME)
+                .remove(P_URL)
+                .remove(P_ASKED_AT)
+                .remove(P_NEEDS_TAP)
+                .commit()) {
+            Log.w(TAG, "could not forget the other phone's update");
+        }
+    }
+
     private static boolean enabled(final Context context) {
         return prefs(context).getBoolean(context.getString(R.string.update_app_key), false);
     }

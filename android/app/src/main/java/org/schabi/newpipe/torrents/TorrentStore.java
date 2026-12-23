@@ -34,7 +34,8 @@ public final class TorrentStore {
     private TorrentStore() {
     }
 
-    static SharedPreferences prefs(final Context context) {
+    /** Also read and written by backup/Backup (Export and Import database). */
+    public static SharedPreferences prefs(final Context context) {
         return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 

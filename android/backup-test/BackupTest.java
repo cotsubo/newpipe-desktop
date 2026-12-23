@@ -20,6 +20,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
+import npd.sync.MusicLog;
+
 /**
  * Checks PrefTypes and BackupData without Android: android/backup-test/run.sh. Everything here
  * is made up: no real server, name or title.
@@ -50,6 +52,7 @@ public final class BackupTest {
         ontoANewPhone();
         twiceChangesNothing();
         ontoAPhoneInUse();
+        musicThatSyncs();
         listsStayShort();
         signIn();
         aFileMadeByHand();
@@ -483,8 +486,7 @@ public final class BackupTest {
         same("how genres are sorted", "added", phone.music.get("sort_genre"));
         same("what was learned", JsonParser.object().from(old.learned),
                 JsonParser.object().from(phone.learned));
-        final List<BackupData.Play> plays =
-                new ArrayList<>(BackupData.playsOf(phone.plays).values());
+        final List<MusicLog.Play> plays = MusicLog.parsePlays(phone.plays);
         same("plays", 3, plays.size());
         same("first play: when", 1797000000000L, plays.get(0).at);
         same("first play: name", "Song \"One\"", plays.get(0).title);
@@ -590,10 +592,9 @@ public final class BackupTest {
                 choices.getString("0 https://example.invalid/watch?v=nine"));
         same("a list's order takes the file's value", "artist", phone.music.get("sort_playlist"));
 
-        final List<BackupData.Play> plays =
-                new ArrayList<>(BackupData.playsOf(phone.plays).values());
+        final List<MusicLog.Play> plays = MusicLog.parsePlays(phone.plays);
         final List<Long> times = new ArrayList<>();
-        for (final BackupData.Play p : plays) {
+        for (final MusicLog.Play p : plays) {
             times.add(p.at);
         }
         same("plays: both phones', in the order they happened, none twice",
@@ -613,6 +614,74 @@ public final class BackupTest {
         same("rows taken off the list on either phone", "[\"hidden-2\",\"hidden-9\",\"hidden-1\"]",
                 phone.home.get("save_hidden"));
         same("Movies' order takes the file's value", "year", phone.home.get("movies_sort"));
+    }
+
+    /**
+     * From sync.23 the music player's log is also shared with a paired computer (MusicLog):
+     * genre choices carry the time they were made, the log says which plays were made on this
+     * phone, and a note says how far phone and computer have heard each other.
+     */
+    private static void musicThatSyncs() throws Exception {
+        final String one = "0 https://example.invalid/watch?v=one";
+        final String two = "0 https://example.invalid/watch?v=two";
+        final String three = "0 https://example.invalid/watch?v=three";
+        final String four = "0 https://example.invalid/watch?v=four";
+        // the old phone: two choices with a time, one from before they had times, one taken back
+        final BackupData.Phone old = oldPhone();
+        final Map<String, Object> music = new LinkedHashMap<>(old.music);
+        music.put("choices", "{\"" + one + "\":\"hymns\",\"" + two + "\":\"not_music\",\""
+                + three + "\":\"jazz\"}");
+        music.put("sync", "{\"choices\":{\"" + one + "\":{\"t\":1797000500000,\"r\":7},\""
+                + three + "\":{\"t\":1797000700000,\"r\":8},\"" + four
+                + "\":{\"t\":1797000600000,\"r\":9,\"x\":true}},\"with\":\"a-pairing\","
+                + "\"feed\":\"f\",\"since\":41,\"sent\":9}");
+        old.music = music;
+        final JsonObject put = JsonParser.object().from(BackupData.export(old, ALL, 0))
+                .getObject(BackupData.MUSIC);
+        same("the file: the three choices that stand", 3, put.getObject("choices").size());
+        same("with when each was made", 1797000500000L,
+                put.getObject("choice_times").getLong(one));
+        check("none for the one from before choices had times",
+                !put.getObject("choice_times").has(two));
+        check("nothing of how far phone and computer have heard each other",
+                !put.toString().contains("a-pairing") && !put.has("sync"));
+
+        // a phone in use: it took back its choice for "one" after the file's was made, and
+        // for "three" before; it has a play of its own that its computer has heard of
+        final BackupData.Phone phone = newPhone();
+        final Map<String, Object> mine = new LinkedHashMap<>();
+        mine.put("choices", "{}");
+        mine.put("sync", "{\"choices\":{\"" + one + "\":{\"t\":1797000900000,\"r\":3,"
+                + "\"x\":true},\"" + three + "\":{\"t\":1797000100000,\"r\":2,\"x\":true}},"
+                + "\"with\":\"another-pairing\",\"feed\":\"g\",\"since\":12,\"sent\":5}");
+        phone.music = mine;
+        phone.plays = "{\"p\":1,\"at\":1797900000000,\"s\":0,\"u\":\"https://example.invalid/"
+                + "watch?v=nine\",\"t\":\"Song Nine\",\"a\":\"A Band\",\"d\":200,\"r\":5}\n";
+        final BackupData.Changes c = BackupData.changes(file(old), ALL, phone);
+        apply(phone, c);
+        final JsonObject choices = JsonParser.object().from((String) phone.music.get("choices"));
+        check("taken back here after the file's choice was made: stays taken back",
+                !choices.has(one));
+        same("taken back here before it: the file's choice comes", "jazz",
+                choices.getString(three));
+        same("one from before choices had times comes", "not_music", choices.getString(two));
+        final JsonObject notes = JsonParser.object().from((String) phone.music.get("sync"));
+        same("the time it was made comes along", 1797000700000L,
+                notes.getObject("choices").getObject(three).getLong("t"));
+        check("what was taken back stays noted", notes.getObject("choices").getObject(one)
+                .getBoolean("x"));
+        check("the note says to offer the paired computer everything at the next sync",
+                notes.getLong("all") > 0);
+        same("and still knows its own pairing", "another-pairing 12",
+                notes.getString("with") + " " + notes.getLong("since"));
+        final String[] lines = phone.plays.split("\n");
+        check("the file's plays are marked as played elsewhere", JsonParser.object()
+                .from(lines[0]).has("f") && !JsonParser.object().from(lines[0]).has("r"));
+        final JsonObject own = JsonParser.object().from(lines[lines.length - 1]);
+        check("the phone's own play is as it was", !own.has("f") && own.getInt("r") == 5
+                && own.getString("u").endsWith("v=nine"));
+        check("the same file again changes nothing",
+                BackupData.changes(file(old), ALL, phone).isEmpty());
     }
 
     private static void listsStayShort() throws Exception {
@@ -662,8 +731,7 @@ public final class BackupTest {
         same("saved torrents: the newest 2000", 2000, saved.size());
         same("the newest is the phone's own", "hn", saved.getObject(1999).getString("infohash"));
         same("the oldest kept", "h501", saved.getObject(0).getString("infohash"));
-        final List<BackupData.Play> log =
-                new ArrayList<>(BackupData.playsOf(phone.plays).values());
+        final List<MusicLog.Play> log = MusicLog.parsePlays(phone.plays);
         same("plays: the newest 4000", 4000, log.size());
         same("the newest play is the phone's own", "newest", log.get(3999).url);
         same("the oldest play kept", "u501", log.get(0).url);
@@ -771,8 +839,9 @@ public final class BackupTest {
         same("only the source that is one", "[{\"id\":\"s1\",\"type\":\"web\",\"url\":"
                 + "\"https://a.example.invalid\"}]", c.torrents.get("sources"));
         same("music: only the choice that is one", "{\"b\":\"rock\"}", c.music.get("choices"));
-        same("music: nothing else", 1, c.music.size());
-        same("music: the play that is one", 1, BackupData.playsOf(c.plays).size());
+        same("music: nothing else but the note to offer it to a paired computer",
+                new HashSet<>(Arrays.asList("choices", "sync")), c.music.keySet());
+        same("music: the play that is one", 1, MusicLog.parsePlays(c.plays).size());
         check("music: nothing learned from a list", c.learned == null);
         check("nothing is removed", c.homeRemoved.isEmpty() && !c.signedOut);
         apply(phone, c);

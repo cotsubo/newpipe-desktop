@@ -26,6 +26,8 @@ jobs:
       # what the Mac's player is offered of a Home Media film or song, and Find torrents' sources
       # and rules (no server needed)
       - run: bash backend/test/run.sh
+      # phone sync with made-up phones: the library, and the music player's log both ways
+      - run: bash sync/test/run.sh backend/build/dist/newpipe-desktop.jar
       # Find torrents' search engine (the phone's code, which the Mac compiles) on fake sites
       - run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
       # Which way Home Media reaches the server: the home network first, with or without internet

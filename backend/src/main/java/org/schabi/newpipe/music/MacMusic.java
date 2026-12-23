@@ -31,6 +31,8 @@ public final class MacMusic {
         public final long duration;
         /** Left in its first half, within two minutes. */
         public boolean skipped;
+        /** It played on a phone, and came here by sync. */
+        public boolean foreign;
 
         public Play(final long at, final int service, final String url, final String title,
                     final String uploader, final long duration) {
@@ -111,7 +113,8 @@ public final class MacMusic {
      * playlists that are mostly music and the listening patterns come out of it.
      *
      * @param all what is in your playlists and history, and Home Media's songs
-     * @param log every play in this app's log, oldest first
+     * @param log every play in this app's log, oldest first: what played here, and what played
+     *            on the phones that sync with this computer
      */
     public static Library build(final List<MusicSong> all, final List<Playlist> playlists,
                                 final Map<String, Learned> learned,
@@ -120,16 +123,18 @@ public final class MacMusic {
         final Library lib = new Library();
         final Map<String, long[]> lastSkipsPlays = new HashMap<>();
         for (final Play e : log) {
-            final long[] v = lastSkipsPlays.computeIfAbsent(e.id(), k -> new long[3]);
+            final long[] v = lastSkipsPlays.computeIfAbsent(e.id(), k -> new long[4]);
             v[0] = Math.max(v[0], e.at);
             v[1] += e.skipped ? 1 : 0;
             v[2]++;
+            v[3] += e.foreign ? 1 : 0;
         }
         final Map<String, MusicSong> known = new HashMap<>();
         for (final MusicSong s : all) {
             known.put(s.id(), s);
         }
-        // songs played here but saved nowhere and since removed from the history
+        // songs played here but saved nowhere and since removed from the history, and songs
+        // played on a phone
         final List<MusicSong> songs = new ArrayList<>(all);
         for (final Play e : log) {
             if (!known.containsKey(e.id())) {
@@ -155,6 +160,9 @@ public final class MacMusic {
                 s.skips = (int) v[1];
                 if (s.serviceId == homeMedia) {
                     s.plays = Math.max(s.plays, (int) v[2]);
+                } else {
+                    // what played on a phone isn't in this computer's watch history
+                    s.plays += (int) v[3];
                 }
             }
         }
@@ -195,7 +203,14 @@ public final class MacMusic {
 
         // the log, and the watch history's last play of each song for what came before it
         final List<MusicPatterns.Play> plays = new ArrayList<>();
-        final long logStart = log.isEmpty() ? Long.MAX_VALUE : log.get(0).at;
+        // (the log's start is this computer's own first play: a phone's log may go back further)
+        long logStart = Long.MAX_VALUE;
+        for (final Play e : log) {
+            if (!e.foreign) {
+                logStart = e.at;
+                break;
+            }
+        }
         for (final Play e : log) {
             final MusicSong s = lib.byId.get(e.id());
             plays.add(new MusicPatterns.Play(e.at, s == null ? e.id() : s.id(),

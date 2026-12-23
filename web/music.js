@@ -292,7 +292,8 @@ function songMenu(it, ctx = {}) {
   ].filter(Boolean);
 }
 
-// Put a song in another genre, or say it isn't music; kept on this computer.
+// Put a song in another genre, or say it isn't music; kept on this computer, and shared with
+// paired phones (the newer choice wins).
 async function genreDialog(it) {
   try { M.genres = M.genres || await api('music/genres'); } catch (e) { toast(e.message); return; }
   const now = it.song.chosen || it.song.genre;
@@ -389,7 +390,7 @@ const HOW_MIXES = [
   'Your songs are the music in your playlists and watch history here, and Home Media’s music. Each is sorted into a genre: by a holiday title, by who sings it, by genre words in its title, tags or album, and by the names of your playlists. A song’s ⋮ menu changes its genre.',
   'A mix plays a few songs of one genre, then moves to a genre that sounds like it (worship, hymns, gospel, country…), never from classical to rock to Christmas. It follows what you play at this time of day and week, and what is playing now.',
   'Holidays come in their season: Christmas from the day after Thanksgiving to New Year’s Day (more as Christmas comes), Easter in Holy Week, Thanksgiving, Halloween, New Year’s and patriotic days. Outside their season their songs stay out of the mixes.',
-  'What you play, and the genres you choose, are kept on this computer and sent nowhere. The phone keeps its own.',
+  'What you play, and the genres you choose, are kept on this computer. A phone paired with it (Settings → Sync with your phone) gets them and gives its own at every sync, so the mixes follow your listening on every device; the newer choice of a song’s genre wins. They go nowhere else.',
 ];
 
 async function viewMusic(ctx, again) {

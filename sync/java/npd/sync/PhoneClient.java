@@ -93,6 +93,10 @@ public final class PhoneClient {
         public String macName;
         public LibraryDb.Changes phone;
         public String mac;
+        /** What the music player's log got and gave; null when it didn't go along. */
+        public MusicLog.Took music;
+        /** The computer says it shares the music player's log (NewPipe Desktop 1.6.0 on). */
+        int musicVersion;
     }
 
     // ------------------------------------------------------------------ pairing link
@@ -182,7 +186,7 @@ public final class PhoneClient {
             final Http.Reply r;
             try {
                 r = Http.post(where[0], Integer.parseInt(where[1]), PATH, env, 2500,
-                        "sync".equals(op) ? 120_000 : 20_000);
+                        "sync".equals(op) || "music".equals(op) ? 120_000 : 20_000);
             } catch (final IOException e) {
                 last = e;
                 continue;
@@ -246,6 +250,61 @@ public final class PhoneClient {
      */
     public static Result sync(final Pairing p, final Device dev, final Store store, final Db db,
                               final List<String[]> extra) throws SyncException {
+        return sync(p, dev, store, db, extra, null);
+    }
+
+    /**
+     * One full sync, and after it the music player's log ({@code music}; null: without it), if
+     * the computer shares it. An older computer is not asked, and answers a sync as it always
+     * did. Whatever goes wrong with the music, the sync itself has succeeded.
+     */
+    public static Result sync(final Pairing p, final Device dev, final Store store, final Db db,
+                              final List<String[]> extra, final MusicLog music)
+            throws SyncException {
+        final Result r = library(p, dev, store, db, extra);
+        if (music != null && r.musicVersion >= 1) {
+            try {
+                r.music = music(p, dev, store, extra, music);
+            } catch (final SyncException | RuntimeException e) {
+                // it goes along with the next sync: nothing is marked as sent until answered
+                System.err.println("sync: the music player's log did not go along: " + e);
+            }
+        }
+        return r;
+    }
+
+    /**
+     * The music player's log ({@link MusicLog}): what played on this phone, its genre choices
+     * and what it learned about songs go to the computer, and what the phone lacks of the
+     * computer's (its own, and other phones') comes back. Only what is new since last time,
+     * unless one of the two has nothing of the other's yet.
+     */
+    public static MusicLog.Took music(final Pairing p, final Device dev, final Store store,
+                                      final List<String[]> extra, final MusicLog music)
+            throws SyncException {
+        MusicLog.Took all = null;
+        for (int round = 1; round <= 2; round++) {
+            final MusicLog.Took took;
+            try {
+                final MusicLog.Outbox out = music.outbox(p.keyId);
+                final JsonObject req = new JsonObject();
+                req.put("music", out.request);
+                final JsonObject reply = call(p, dev, store, extra, "music", req);
+                took = music.reply(out, reply.getObject("music"), System.currentTimeMillis());
+            } catch (final IOException e) {
+                throw new SyncException(SyncException.Kind.FAILED,
+                        "Could not read or save the music player's log", e);
+            }
+            all = all == null ? took : all.and(took);
+            if (!MusicLog.again(took)) {
+                break;                              // (again: the computer asks for everything)
+            }
+        }
+        return all;
+    }
+
+    private static Result library(final Pairing p, final Device dev, final Store store,
+                                  final Db db, final List<String[]> extra) throws SyncException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return syncOnce(p, dev, store, db, extra);
@@ -335,6 +394,7 @@ public final class PhoneClient {
         out.macName = reply.getString("macName", p.macName);
         out.phone = changes;
         out.mac = reply.getString("macChanges", "");
+        out.musicVersion = reply.getInt("music", 0);
         return out;
     }
 }

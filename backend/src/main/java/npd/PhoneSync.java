@@ -11,6 +11,7 @@ import npd.sync.Crypto;
 import npd.sync.LibraryDb;
 import npd.sync.Merge;
 import npd.sync.Model;
+import npd.sync.MusicLog;
 import npd.sync.PhoneClient;
 import npd.sync.Sql;
 import npd.sync.Wire;
@@ -39,7 +40,8 @@ import java.util.concurrent.Executors;
  * Phone sync, the Mac's side: a small server on the home network that NewPipe Sync on a paired
  * phone talks to. Each sync, the phone sends its subscriptions and playlists; the Mac merges them
  * with its own (see {@link Merge}), saves the result here and sends it back; the phone saves it
- * and confirms, and that result becomes the base for the next merge with that phone.
+ * and confirms, and that result becomes the base for the next merge with that phone. After a
+ * sync, a phone that knows how also exchanges the music player's log ({@link #music}).
  *
  * <p>Pairing: "Pair a phone" makes a one-time offer (a key id and a 32-byte key) shown as a QR
  * code. The first phone to use it is paired with that key; nobody else can.</p>
@@ -61,6 +63,7 @@ final class PhoneSync {
     private final Db db;
     private final Settings settings;
     private final BackupIO backups;
+    private final Music player;
     private final Path file;
     private final Runnable onNewSubscriptions;
     private final String macName = macName();
@@ -76,10 +79,11 @@ final class PhoneSync {
     }
 
     PhoneSync(final Db db, final Settings settings, final Path dataDir, final BackupIO backups,
-              final Runnable onNewSubscriptions) {
+              final Runnable onNewSubscriptions, final Music player) {
         this.db = db;
         this.settings = settings;
         this.backups = backups;
+        this.player = player;
         this.file = dataDir.resolve("phone-sync.json");
         this.onNewSubscriptions = onNewSubscriptions;
         this.store = load();
@@ -247,6 +251,7 @@ final class PhoneSync {
             v.put("lastSync", d.get("lastSync"));
             v.put("macChanges", d.getString("macChanges"));
             v.put("phoneChanges", d.getString("phoneChanges"));
+            v.put("music", d.getString("music"));
             list.add(v);
         }
         o.put("devices", list);
@@ -416,9 +421,12 @@ final class PhoneSync {
         }
         switch (op) {
             case "hello":
-                return obj("macName", macName, "macId", store.getString("macId"), "version", Server.VERSION);
+                return obj("macName", macName, "macId", store.getString("macId"), "version", Server.VERSION,
+                        "music", MusicLog.VERSION);
             case "sync":
                 return sync(keyId, req);
+            case "music":
+                return music(keyId, req);
             case "ack":
                 return ack(keyId, req);
             case "bye":
@@ -514,8 +522,35 @@ final class PhoneSync {
         for (final Map.Entry<Long, String> e : phoneIds.entrySet()) {
             ids.put(String.valueOf(e.getKey()), e.getValue());
         }
+        // "music": this computer shares the music player's log too, so the phone asks for that
+        // next (an older NewPipe Sync doesn't look, and syncs as it always did)
         return obj("token", token, "state", Wire.state(forPhone), "ids", ids, "macName", macName,
-                "macChanges", changes.toString());
+                "macChanges", changes.toString(), "music", MusicLog.VERSION);
+    }
+
+    /**
+     * The music player's log: what played on the phone, its genre choices and what it learned
+     * about songs come here, and the phone gets what it lacks of this computer's, which holds
+     * what the other paired phones sent too ({@link MusicLog}). While "Keep watch history" is
+     * off this computer keeps no listening, its own or a phone's: nothing is exchanged, and the
+     * phone sends it all later.
+     */
+    private JsonObject music(final String keyId, final JsonObject req) throws Exception {
+        if (!settings.bool("watchHistory")) {
+            return obj("music", obj("off", true));
+        }
+        final JsonObject answer = player.exchange(req.getObject("music"));
+        synchronized (this) {
+            final JsonObject d = devices().getObject(keyId);
+            if (devices().containsKey(keyId)) {
+                final String words = MusicLog.Took.words(answer);
+                if (!words.equals(d.getString("music", ""))) {
+                    d.put("music", words);
+                    save();
+                }
+            }
+        }
+        return obj("music", answer);
     }
 
     /** What a sync would change on this Mac, without changing anything. */

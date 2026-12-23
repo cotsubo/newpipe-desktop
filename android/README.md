@@ -3,7 +3,8 @@
 NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) with two things added:
 
 - it keeps its **subscriptions, playlists and saved playlists** the same as NewPipe Desktop's on
-  your Mac, both ways, over your home Wi-Fi;
+  your Mac, both ways, over your home Wi-Fi, and shares the **music player's memory** with it
+  (what played, the genres you chose), so the mixes follow your listening on every device;
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
   a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
@@ -28,7 +29,8 @@ a checkout of an official NewPipe release, so moving to a new NewPipe is a small
 
 After that the phone syncs by itself: when NewPipe Sync opens, when you leave it, and about every
 hour, while it's on the same network as the Mac and NewPipe is open there. Phone: Settings →
-**Sync with your Mac** shows the last sync, Sync now and Unpair.
+**Sync with your Mac** shows the last sync, Sync now and Unpair. The music player's plays and
+genre choices go along with every sync ([below](#the-music-players-log-goes-along)).
 
 ### Moving to a new phone
 
@@ -48,6 +50,10 @@ NewPipe Sync's data only**, in the same screen, brings just Home Media's setting
 and the music player, and leaves the phone's library and settings as they are. What travels and
 what never does: [Export and Import database](#export-and-import-database-one-file-moves-a-phone).
 
+The music player's plays and genre choices need no file when both phones are paired with the
+same Mac (both on 0.29.3-sync.23 or later, the Mac on NewPipe 1.6.0 or later): the old phone
+gives them to the Mac at its next sync, and the new phone gets them from the Mac at its own.
+
 ### Another phone, kept apart
 
 To put NewPipe Sync on another phone without it touching yours, install it from the
@@ -55,8 +61,9 @@ To put NewPipe Sync on another phone without it touching yours, install it from 
 and **don't pair it**.
 
 - A phone that isn't paired sends nothing to the Mac and gets nothing from it: its subscriptions,
-  playlists and history are its own. (Every paired phone shares the Mac's one library: what one
-  adds or removes reaches the others at their next sync.)
+  playlists, history, and what its music player played and was told are its own. (Every paired
+  phone shares the Mac's one library and one music player's log: what one adds or removes, plays
+  or chooses reaches the others at their next sync.)
 - Home Media: sign in with a Jellyfin user of its own, or not at all. Signed in as you, it shares
   your Continue watching, resume points and Save to Home requests.
 - Install it fresh rather than copying your phone onto it. The pairing is never copied, but
@@ -105,9 +112,65 @@ within its 15 minutes, pairs instead; the Mac's list would then show their devic
 you ever see that.
 
 The protocol: one endpoint, `POST /npd-sync/1`, body `{"v":1,"k":keyId,"n":nonce,"c":sealed}`.
-Requests: `hello`, `sync {reset, applied, state}` → `{token, state, ids, macChanges}`, `ack
-{token, phoneChanges}`, `bye`. The shared code is in [`../sync/java/npd/sync`](../sync/java/npd/sync)
-and runs on both the Mac (JDBC) and the phone (Room's connection).
+Requests: `hello`, `sync {reset, applied, state}` → `{token, state, ids, macChanges, music}`,
+`ack {token, phoneChanges}`, `music {music: {v, feed, since, all, plays, choices, learned}}` →
+`{music: {feed, rev, again, plays, choices, learned, took, n, whole}}` (or `{music: {off}}`),
+`bye`. The shared code is in [`../sync/java/npd/sync`](../sync/java/npd/sync) and runs on both
+the Mac (JDBC) and the phone (Room's connection).
+
+### The music player's log goes along
+
+From 0.29.3-sync.23 with NewPipe Desktop 1.6.0 (`../sync/java/npd/sync/MusicLog.java`, the same
+code in both apps). The [music player](#music) learns from what you play. Each device kept its
+own memory of that: what played and when, what was skipped, what YouTube said about a song, and
+the genres you chose by hand. Now a sync carries all of it, both ways, so a song played on the
+phone counts on the computer and the other way round.
+
+- **Plays.** A play is the moment it started and what it was. Each device adds the other's plays
+  to its own. The same play arriving again changes nothing, so a play is never counted twice,
+  however often and in whichever order devices sync; "skipped" only ever goes from no to yes.
+  A device knows which plays were made elsewhere: they count for the mixes and for *Most
+  played*, and a song that starts here never marks a play made elsewhere as skipped. The log
+  holds the newest 4,000 plays, of all devices together.
+- **Genre choices.** A choice carries the time it was made, and **the newer one wins**. Taking a
+  choice back (*Let NewPipe Sync decide*) is a choice too, so it reaches the other devices; an
+  older choice from a third device doesn't undo it. Choosing a genre again, even the same one,
+  makes it the newest.
+- **Choices from before they had times** (made before this version): one counts as older than
+  any choice that has a time. Two such choices that disagree: the computer keeps the one it has
+  (its own, or the one that reached it first), and the phone takes it; the sync's summary says
+  that a genre choice came from the Mac. Choose again on either device to settle it your way:
+  that choice is the newest everywhere. A device never ends up without a choice for a song it
+  had one for, unless a newer taking back says so.
+- **What was learned about a song** (YouTube's tags and category, which decide whether it is
+  music and of which genre) travels with the plays, the newer wins.
+- **Every paired device.** The Mac hands on what it gets: what one phone played and chose
+  reaches a second phone at its next sync.
+- **Only what is new travels.** Each device counts its changes; the phone asks for what changed
+  on the Mac since the count it last heard, and sends what changed on the phone since the Mac
+  last confirmed. The whole log goes once: at the first sync of a pairing, after an import on
+  the phone, or when the Mac has lost its own. An answer that gets lost loses nothing: the same
+  things are sent again and fall into place. With every answer the Mac says how much it holds,
+  and a side that turns out to hold less than the other (a file was lost) is sent everything
+  once more, at most once a day.
+- **Nothing is removed from another device.** On the Mac, a video taken out of the watch history
+  (or the whole history cleared) is forgotten by the Mac's music player, as before, and the Mac
+  doesn't take those plays again from a phone: it keeps a mark of what was forgotten and when
+  (not the video's address). The phone keeps its own log. Songs played after that count again.
+- **"Keep watch history" off on the Mac**: the Mac keeps no listening then, its own or a
+  phone's. Nothing of the music is exchanged; the phone keeps it and sends it once history is
+  on again.
+- **Clocks.** A play or a choice dated more than a day ahead comes from a clock gone wrong: such
+  a play isn't taken, and such a choice counts as having no time.
+- **Older versions.** The exchange is a request of its own (`music`), made only after the Mac's
+  answer to a sync says it knows it. An older Mac app says nothing, so the phone doesn't ask,
+  syncs subscriptions and playlists as before and keeps its music until the Mac is updated; an
+  older NewPipe Sync never asks, and the Mac leaves its music alone. Nothing fails either way.
+- **A phone that isn't paired** takes no part: it sends nothing and gets nothing.
+
+Where the phone keeps what sync has to remember: the preference `sync` beside `choices` in
+`npsync_music` (when each choice was made, the Mac's count it last heard, its own count the Mac
+confirmed, which pairing that was). The Mac: `music/sync.json`.
 
 ## Home Media
 
@@ -347,13 +410,16 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |
 | `music-test/run.sh` | checks the music player's sorting and mixes on a computer (CI runs it too) |
+| `../sync/java/npd/sync/MusicLog.java` | the music player's log: how it is kept, and how a phone and the Mac come to hold the same (both apps run it) |
+| `../sync/test/run.sh` | checks that with made-up devices, then phone sync end to end: made-up phones running the phone's sync code against the Mac engine (CI runs it too) |
+| `../sync/test/old-peers.sh` | old and new together: the last released NewPipe Sync with this engine, this NewPipe Sync with the last released engine (CI runs it too) |
 | `app/src/main/…/menus/` | long-press menus that fit what is held |
 | `app/src/main/…/backup/` | NewPipe Sync's own data in Export and Import database, and the settings import's kinds of number |
 | `backup-test/run.sh`, `backup-test/phone.sh` | check that on a computer, and with the APK on an emulator: exported, wiped, imported (CI runs both) |
 | `make-key.sh` | makes the signing key, once (kept in `~/.newpipe-sync/` on the Mac) |
 | `upload-key.sh` | puts that key into the repository's GitHub secrets, once, so GitHub publishes by itself |
 | `release.sh` | signs a GitHub-built APK and publishes it (GitHub runs it after builds on main; or by hand on the Mac) |
-| `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself |
+| `e2e.sh` | the APK on an emulator against the Mac engine: pairs, then syncs both ways by itself, the library and the music player's log (a play and a genre choice in each direction) |
 | `../.github/workflows/android.yml` | builds the (unsigned) APK on GitHub, then runs `e2e.sh`; for pull requests that change `android/` or `sync/`, or by hand |
 | `../docs/pair/index.html` | the page the pairing code opens (GitHub Pages, from `docs/` on `main`) |
 
@@ -537,11 +603,14 @@ picked less, songs you play often more. Mixes stay the same through a day (*now*
 hour). Smart shuffle (above) uses the same runs for a list of songs of several genres
 (`MusicShuffle.java`); a list that is mostly one genre is shuffled as before.
 
-**What it keeps** (`PlayLog.java`, the app's own storage, nothing is sent): every stream that
-starts in the player and is at most 20 minutes long (time, title, channel, length; skips),
+**What it keeps** (`PlayLog.java`, the app's own storage): every stream that starts in the
+player and is at most 20 minutes long (time, title, channel, length; skips),
 `music/plays.jsonl`, the newest 4,000; what YouTube says about a song when it plays (tags,
-category), `music/learned.json`; your genre choices. Before the log has much, NewPipe's history
-(each song's last play) stands in for it. Home Media's songs come from
+category), `music/learned.json`; your genre choices. On a phone paired with your Mac all three
+are shared with the Mac's music player at every sync, and come from it
+([The music player's log goes along](#the-music-players-log-goes-along)); a phone that isn't
+paired sends nothing anywhere. Before the log has much, NewPipe's history (each song's last
+play) stands in for it. Home Media's songs come from
 `extractor/home/…/HomeMusic.java` (with the server's play counts); while the server can't be
 reached they are left out (they couldn't play), and the page says why.
 
@@ -588,7 +657,8 @@ database** brings it back.
 | Smart Play's saved video | cache | no |
 | Find torrents: sources, rules, saved list | preferences `torrent_finder` | yes |
 | Music player: the play log, what it learned about songs | `files/music/` | yes |
-| Music player: genre choices, how each kind of list is sorted | preferences `npsync_music` | yes |
+| Music player: genre choices (with when each was made), how each kind of list is sorted | preferences `npsync_music` | yes |
+| Music player: what sync remembers of the Mac (how far each has heard the other) | `npsync_music` (`sync`) | no |
 | The pairing with the Mac, the phone's sync id, which playlist is which | `no_backup/npd-sync.json` | **never** (the file says whether the phone was paired) |
 | Smart shuffle's switch, the updates switch | NewPipe's own settings | yes, with NewPipe's settings |
 | An update that was downloaded or offered | NewPipe's own settings, cache | no (taken out again after a settings import) |
@@ -632,9 +702,12 @@ read says so (`reader`), and nothing of it is brought until NewPipe Sync is upda
 **Bringing it.** A group's settings take the file's values. Its lists are added to, and nothing
 on the phone is removed: sources (the same one isn't added twice: same id, or same kind and
 address), saved torrents, plays (both phones', in the order they happened), what was learned,
-genre choices, rows taken off the list. Where both have the same item, the phone's stays. The
+genre choices, rows taken off the list. Where both have the same item, the phone's stays (a
+genre the phone took back stays taken back, unless the file's choice was made after that). The
 lists keep their usual lengths (2,000 saved torrents, 4,000 plays). So importing into a phone
-that has been used since loses nothing, and importing a file twice changes nothing more.
+that has been used since loses nothing, and importing a file twice changes nothing more. The
+music player's part is read and merged by the code that also syncs it (`MusicLog`), and on a
+paired phone what an import brought is offered to the Mac at the next sync.
 
 **Import NewPipe Sync's data only** (a row under Export database) brings the same groups from a
 file and touches nothing else: not the database, not NewPipe's settings, and the app doesn't
@@ -649,7 +722,8 @@ gives that permission on each phone anew). Also not in any file: Android's own p
 the app (notifications, installing its updates), which it asks for when they are needed.
 
 The entry: `{format, reader, app, made, phone, paired, kinds, home_media: {settings, hidden,
-signed_in_as}, torrents: {settings, sources, saved}, music: {choices, sorts, plays, learned}}`.
+signed_in_as}, torrents: {settings, sources, saved}, music: {choices, choice_times, sorts,
+plays, learned}}` (`choice_times` from sync.23; a file without it brings choices without times).
 `BackupData.java` decides what goes in and what an import changes, `PrefTypes.java` the kinds of
 number (both plain Java); `Backup.java` reads and writes the phone; `BackupUi.java` asks.
 

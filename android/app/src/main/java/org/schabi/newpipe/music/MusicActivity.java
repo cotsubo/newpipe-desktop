@@ -131,7 +131,8 @@ public final class MusicActivity extends AppCompatActivity {
             case MENU_HOW:
                 new AlertDialog.Builder(this)
                         .setTitle("How the mixes are made")
-                        .setMessage(HOW)
+                        .setMessage(HOW + (org.schabi.newpipe.sync.NpdSync.isPaired(this)
+                                ? HOW_PAIRED : ""))
                         .setPositiveButton(android.R.string.ok, null)
                         .show();
                 return true;
@@ -151,6 +152,11 @@ public final class MusicActivity extends AppCompatActivity {
             + "Year's Day (more as Christmas comes), Easter in Holy Week, Thanksgiving, "
             + "Halloween, New Year's and patriotic days. Outside their season their songs stay "
             + "out of the mixes.";
+    /** Only said on a phone that is paired: a phone kept apart shares nothing. */
+    private static final String HOW_PAIRED = "\n\nWhat plays here and the genres you choose "
+            + "go to NewPipe on the computer this phone is paired with, and what plays there "
+            + "comes here, at every sync: the mixes follow your listening on both, and on any "
+            + "other phone paired with that computer. The newer choice of a song's genre wins.";
 
     private void search() {
         final EditText field = new EditText(this);

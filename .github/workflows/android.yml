@@ -88,10 +88,11 @@ jobs:
           retention-days: 30
 
   # The APK on an Android emulator, signed with a throwaway key just for this. Three tests, side
-  # by side: against the Mac engine (on this machine) it pairs and syncs both ways by itself
-  # (android/e2e.sh); when the internet goes out at home it goes over to Home Media and plays a
-  # film over the Wi-Fi (android/home-test/phone.sh); and a phone in use is exported, wiped and
-  # imported again, with its settings and NewPipe Sync's own data (android/backup-test/phone.sh).
+  # by side: against the Mac engine (on this machine) it pairs and syncs both ways by itself,
+  # the library and the music player's log (android/e2e.sh); when the internet goes out at home
+  # it goes over to Home Media and plays a film over the Wi-Fi (android/home-test/phone.sh); and
+  # a phone in use is exported, wiped and imported again, with its settings and NewPipe Sync's
+  # own data (android/backup-test/phone.sh).
   e2e:
     needs: apk
     runs-on: ubuntu-latest
@@ -117,6 +118,25 @@ jobs:
       - name: Build the Mac engine
         if: matrix.test == 'sync'
         run: ./gradlew --console=plain -q :backend:fatJar
+
+      # Phone sync with made-up phones that run the phone's own sync code against the engine:
+      # subscriptions and playlists, and the music player's log (plays and genre choices in both
+      # directions, again and again, clashes, a second phone, an unpaired one) (sync/test)
+      - name: Test phone sync
+        if: matrix.test == 'sync'
+        run: bash sync/test/run.sh backend/build/dist/newpipe-desktop.jar
+
+      # The two apps are never updated at the same moment: the last released NewPipe Sync with
+      # this engine, and this NewPipe Sync with the last released engine (sync/test/old-peers.sh)
+      - name: Test old and new versions together
+        if: matrix.test == 'sync'
+        run: bash sync/test/old-peers.sh backend/build/dist/newpipe-desktop.jar
+
+      # The computer's music player: your songs from its library, and what a phone's listening
+      # adds to them (backend/test)
+      - name: Test the computer's music player
+        if: matrix.test == 'sync'
+        run: bash backend/test/run.sh
 
       # Find torrents' search engine against fake torrent sites: the answers must be Torrent
       # Finder's own (android/torrents-test/expected.json)

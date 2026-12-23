@@ -1,6 +1,8 @@
 #!/bin/bash
 # End to end on an Android emulator: the real NewPipe Sync APK pairs with the real Mac engine
-# (running on this machine with a test library) and syncs both ways, by itself.
+# (running on this machine with a test library) and syncs both ways, by itself: subscriptions and
+# playlists, and the music player's log (a play and a genre choice made on each side reach the
+# other).
 #   android/e2e.sh <signed NewPipe Sync apk> <engine jar>
 # Needs adb with one emulator running (android.yml starts one), java, curl and python3.
 set -euo pipefail
@@ -10,12 +12,17 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d)
 PKG=org.schabi.newpipe.sync
 DB=/data/data/$PKG/databases/newpipe.db
+MUSIC=/data/data/$PKG/files/music
+MUSIC_PREFS=/data/data/$PKG/shared_prefs/npsync_music.xml
 YT=https://www.youtube.com
 
 log() { echo "== $*"; }
 fail() {
   echo "FAIL: $*"
-  adb logcat -d -t 600 | grep -iE "NpdSync|AndroidRuntime|FATAL|WM-|newpipe" | tail -120 || true
+  echo "--- on screen"; screen | grep -o ' text="[^"]\+"' | head -40 || true
+  echo "--- the phone's music"; adb shell "ls -la $MUSIC; tail -c 1500 $MUSIC/plays.jsonl; cat $MUSIC_PREFS" 2> /dev/null | cut -c1-600 || true
+  echo "--- the Mac's music"; ls -la "$WORK/mac/music" 2> /dev/null; tail -c 1500 "$WORK/mac/music/plays.jsonl" 2> /dev/null || true
+  adb logcat -d -t 600 | grep -iE "NpdSync|Music|AndroidRuntime|FATAL|WM-|newpipe" | tail -120 || true
   tail -40 "$WORK/engine.err" || true
   exit 1
 }
@@ -58,6 +65,34 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   return 1
 }
 phonesql() { adb shell "sqlite3 $DB \"$1\"" | tr -d '\r'; }
+screen() { # empty when it can't be read just now
+  adb shell "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml" > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml 2> /dev/null || true
+}
+where() { # where <text> [tries]: the middle of what shows text that holds this, once it is there
+  for _ in $(seq "${2:-30}"); do
+    local at
+    at=$(screen | python3 -c '
+import re, sys
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    t = re.search(r" text=\"([^\"]*)\"", n)
+    if t and sys.argv[1].lower() in t.group(1).lower():
+        b = [int(v) for v in re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups()]
+        print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+        break' "$1")
+    if [ -n "$at" ]; then echo "$at"; return 0; fi
+    sleep 2
+  done
+  return 1
+}
+phonefile() { adb shell "cat $1 2> /dev/null" | tr -d '\r'; }
+await() { # await <seconds> <command…>
+  local until=$((SECONDS + $1)); shift
+  while ! "$@" > /dev/null 2>&1; do [ $SECONDS -lt $until ] || return 1; sleep 2; done
+}
+macsong() { # what the Mac's music player says of a song: macsong <video id> <expression on d>
+  curl -fsS "${BASE}api/music/song?url=$YT/watch%3Fv%3D$1" | json "$2"
+}
 
 log "install NewPipe Sync"
 adb install -r "$APK"
@@ -97,9 +132,25 @@ if [ -n "$ROOT_OK" ]; then
   [ "$(phonesql "SELECT COUNT(*) FROM playlist_stream_join j JOIN playlists p ON p.uid=j.playlist_id WHERE p.name='watch later'")" = 300 ] \
     || fail "phone: 'watch later' incomplete"
 
-  log "a channel added on the phone reaches the Mac when NewPipe Sync opens"
+  # the Mac's music player had played two songs and has a genre chosen for one (SyncTest seed)
+  log "what played on the Mac, and the genre chosen there, are on the phone"
+  played_here() { case "$(phonefile $MUSIC/plays.jsonl)" in *"$1"*) return 0 ;; esac; return 1; }
+  await 60 played_here MACSONG0002 || fail "the Mac's plays didn't reach the phone"
+  played_here MACSONG0001 || fail "one of the Mac's plays didn't reach the phone"
+  chosen_here() { # (the preference holds {"<song>":"<genre>"}, its quotes written as &quot;)
+    case "$(phonefile $MUSIC_PREFS)" in *"$1&quot;:&quot;$2&quot;"*) return 0 ;; esac; return 1
+  }
+  await 30 chosen_here MACSONG0001 folk || fail "the genre chosen on the Mac didn't reach the phone"
+
+  log "a channel added on the phone, and a song played on it, reach the Mac when NewPipe Sync opens"
   adb shell am force-stop $PKG
   phonesql "INSERT INTO subscriptions (service_id,url,name,notification_mode) VALUES (0,'$YT/channel/FROMPHONE1','From the phone',0)"
+  # A play, as the phone's player notes one (music/PlayLog, a line of plays.jsonl; "r" counts
+  # the changes made on this phone, so it is past what the Mac has heard). Nothing can really
+  # play here: the test library's videos don't exist.
+  adb shell "cat >> $MUSIC/plays.jsonl" <<LINE
+{"p":1,"at":$(( $(date +%s) * 1000 - 120000 )),"s":0,"u":"$YT/watch?v=PHONESONG01","t":"The Example Band - A Song From The Phone (Official Audio)","a":"The Example Band - Topic","d":200,"r":1000000}
+LINE
   sleep 65 # NewPipe Sync syncs on opening if it hasn't tried in the last minute
   adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 > /dev/null
   for _ in $(seq 60); do
@@ -107,6 +158,33 @@ if [ -n "$ROOT_OK" ]; then
     sleep 2
   done
   [ "$(macsql "SELECT COUNT(*) FROM subscriptions WHERE url LIKE '%FROMPHONE1'")" = 1 ] || fail "the phone's new channel didn't reach the Mac"
+  played_on_mac() { grep -q "$1" "$WORK/mac/music/plays.jsonl"; }
+  await 60 played_on_mac PHONESONG01 || fail "the song played on the phone didn't reach the Mac"
+  [ "$(curl -fsS "${BASE}api/music?again=1" | json 'd["recent"][0]["url"]')" = "$YT/watch?v=PHONESONG01" ] \
+    || fail "the Mac's music player doesn't list the phone's song as the one played last"
+  [ "$(grep -c PHONESONG01 "$WORK/mac/music/plays.jsonl")" = 1 ] || fail "the phone's play is on the Mac more than once"
+
+  log "a genre chosen on the phone (Music player → hold a song → Change genre) reaches the Mac"
+  adb shell "am start -W -n $PKG/org.schabi.newpipe.music.MusicActivity" > /dev/null
+  # (the song played last comes first under Played lately, which may be further down the page)
+  SIZE=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: *\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+  ACROSS=$(( ${SIZE% *} / 2 )); DOWN=${SIZE#* }
+  AT=$(where "A Song From The Phone" 15) || AT=
+  for _ in 1 2 3; do
+    [ -n "$AT" ] && break
+    adb shell input swipe $ACROSS $(( DOWN * 7 / 10 )) $ACROSS $(( DOWN * 4 / 10 )) 400
+    sleep 2
+    AT=$(where "A Song From The Phone" 5) || AT=
+  done
+  [ -n "$AT" ] || fail "the music player doesn't show the song played on the phone"
+  adb shell input swipe $AT $AT 900            # hold it
+  AT=$(where "Change genre") || fail "no Change genre in the song's menu"
+  adb shell input tap $AT
+  # (the list opens at the song's genre now, Other music, near its end: Classical is in view)
+  tap Classical || fail "no list of genres"
+  await 30 chosen_here PHONESONG01 classical || fail "the phone didn't keep the genre chosen on it"
+  # … and one chosen on the Mac meanwhile, for another song
+  post music/genre "{\"url\":\"$YT/watch?v=MACSONG0002\",\"genre\":\"hymns\"}" > /dev/null
 
   log "a channel removed on the Mac goes from the phone when NewPipe Sync is left"
   GONE=$(macsql "SELECT url FROM subscriptions ORDER BY uid LIMIT 1")
@@ -118,6 +196,10 @@ if [ -n "$ROOT_OK" ]; then
     sleep 2
   done
   [ "$(phonesql "SELECT COUNT(*) FROM subscriptions WHERE url='$GONE'")" = 0 ] || fail "the Mac's unsubscribe didn't reach the phone"
+  chosen_on_mac() { [ "$(macsong "$1" 'd["song"]["chosen"]')" = "$2" ]; }
+  await 60 chosen_on_mac PHONESONG01 classical || fail "the genre chosen on the phone didn't reach the Mac"
+  await 30 chosen_here MACSONG0002 hymns || fail "the genre chosen on the Mac meanwhile didn't reach the phone"
+  chosen_here MACSONG0001 folk && chosen_on_mac MACSONG0001 folk || fail "an older genre choice was lost"
   [ "$(phonesql 'SELECT COUNT(*) FROM subscriptions')" = "$(macsql 'SELECT COUNT(*) FROM subscriptions')" ] \
     || fail "different numbers of channels"
 else

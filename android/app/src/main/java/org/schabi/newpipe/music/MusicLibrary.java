@@ -22,8 +22,9 @@ import java.util.function.Consumer;
 /**
  * The music player's library: your songs, from NewPipe's playlists and history on this phone and
  * from Home Media's music libraries, sorted into genres ({@link MusicGenres}), each song once,
- * with your listening patterns ({@link MusicPatterns}: the player's own log, and before that
- * NewPipe's history). Read on a thread of its own, kept in memory until something changes.
+ * with your listening patterns ({@link MusicPatterns}: the player's own log, which holds what
+ * played on this phone and on the devices it syncs with, and before that NewPipe's history).
+ * Read on a thread of its own, kept in memory until something changes.
  */
 public final class MusicLibrary {
     private static final String TAG = "MusicLibrary";
@@ -239,18 +240,21 @@ public final class MusicLibrary {
         final Map<String, PlayLog.Learned> learned = PlayLog.learned(app);
         final Map<String, String> choices = PlayLog.choices(app);
         final List<PlayLog.Entry> log = PlayLog.plays(app);
+        // of each song: when it last played, its skips, its plays, and its plays elsewhere
         final Map<String, long[]> lastAndSkips = new HashMap<>();
         for (final PlayLog.Entry e : log) {
-            final long[] v = lastAndSkips.computeIfAbsent(e.id(), k -> new long[3]);
+            final long[] v = lastAndSkips.computeIfAbsent(e.id(), k -> new long[4]);
             v[0] = Math.max(v[0], e.at);
             v[1] += e.skipped ? 1 : 0;
             v[2]++;
+            v[3] += e.foreign ? 1 : 0;
         }
         final Map<String, MusicSong> byId = new HashMap<>();
         for (final MusicSong s : all) {
             byId.put(s.id(), s);
         }
-        // songs played here but saved nowhere and missing from history (history off)
+        // songs played here but saved nowhere and missing from history (history off), and
+        // songs played on the computer or another phone
         for (final PlayLog.Entry e : log) {
             if (!byId.containsKey(e.id())) {
                 final MusicSong s = new MusicSong(e.service, e.url, e.title, e.uploader);
@@ -276,6 +280,9 @@ public final class MusicLibrary {
                 s.skips = (int) v[1];
                 if (s.serviceId == HOME_MEDIA) {
                     s.plays = Math.max(s.plays, (int) v[2]);
+                } else {
+                    // what played on the computer or another phone isn't in this phone's history
+                    s.plays += (int) v[3];
                 }
             }
         }
@@ -327,7 +334,15 @@ public final class MusicLibrary {
 
         // 6. listening patterns: the log, and NewPipe's history for what came before it
         final List<MusicPatterns.Play> plays = new ArrayList<>();
-        final long logStart = log.isEmpty() ? Long.MAX_VALUE : log.get(0).at;
+        // (the log's start is this phone's own first play: another device's log may go back
+        // further, to when this phone's history was all there was)
+        long logStart = Long.MAX_VALUE;
+        for (final PlayLog.Entry e : log) {
+            if (!e.foreign) {
+                logStart = e.at;
+                break;
+            }
+        }
         for (final PlayLog.Entry e : log) {
             final MusicSong s = songById.get(e.id());
             plays.add(new MusicPatterns.Play(e.at, s == null ? e.id() : s.id(),

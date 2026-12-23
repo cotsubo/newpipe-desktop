@@ -2,8 +2,8 @@ package npd;
 
 import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
-import com.grack.nanojson.JsonParser;
-import com.grack.nanojson.JsonWriter;
+
+import npd.sync.MusicLog;
 
 import org.schabi.newpipe.extractor.services.home.HomeMusic;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -46,11 +46,13 @@ import static npd.PhoneSync.obj;
  * ({@link MusicGenres}, {@link MusicMix}…, put together by {@link MacMusic}); this class reads the
  * songs, keeps this app's own memory of them, and answers the window's pages (api/music…).
  *
- * <p>What it keeps, in the data folder's music/ (nothing is sent anywhere, and nothing is kept
- * while "Keep watch history" is off): plays.jsonl (what played and when, and what was skipped, up
- * to 20 minutes long; the newest 4,000), learned.json (YouTube's tags and category of a song that
- * played) and genres.json (your own choices of genre). The first two are written like the phone's
- * files of the same names.</p>
+ * <p>What it keeps, in the data folder's music/ (nothing is kept while "Keep watch history" is
+ * off): plays.jsonl (what played and when, and what was skipped, up to 20 minutes long; the newest
+ * 4,000), learned.json (YouTube's tags and category of a song that played), genres.json (your own
+ * choices of genre) and sync.json (when each choice was made, and what phone sync remembers). The
+ * keeping is {@link MusicLog}, the same code the phone runs; a phone paired with this computer
+ * gets all of it and gives its own ({@link #exchange}), so plays and choices made on either
+ * count on both. It goes to paired phones only, over the home network, and nowhere else.</p>
  */
 final class Music {
     /** A library this old is read again when a page asks. */
@@ -59,10 +61,7 @@ final class Music {
     static final long HOME_AGAIN_MS = 60_000L;
     /** How long a page waits for the server's songs; slower ones are added when they come. */
     static final long HOME_WAIT_MS = 1500;
-    static final int KEEP_PLAYS = 4000;
-    static final int KEEP_LEARNED = 4000;
-    /** Longer streams are not songs: not logged. */
-    static final long LONGEST_SECONDS = 20 * 60;
+    static final int KEEP_PLAYS = MusicLog.KEEP_PLAYS;
 
     private static final String[][] SORTS = {{"own", "Its own order"}, {"az", "Title A–Z"},
             {"artist", "Artist"}, {"added", "Recently added"}, {"plays", "Most played"},
@@ -104,12 +103,8 @@ final class Music {
     private long mixesHour = -1;
     private MacMusic.Library mixesOf;
 
-    // what is kept, read once
-    private final Object log = new Object();
-    private List<MacMusic.Play> plays;
-    private Map<String, MacMusic.Learned> learned;
-    private Map<String, String> choices;
-    private int lines;
+    /** What is kept: plays, what was learned, your genre choices. */
+    private final MusicLog log;
 
     Music(final Path dataDir, final Db db, final HomeMedia home) {
         this(dataDir, db, new HomeSongs() {
@@ -146,6 +141,7 @@ final class Music {
         this.db = db;
         this.home = home;
         this.clock = clock;
+        this.log = new MusicLog(new Kept(dir), true);
     }
 
     // ------------------------------------------------------------------ the pages
@@ -339,21 +335,25 @@ final class Music {
                 && MusicGenres.get(genre) == null) {
             throw new IllegalArgumentException("There is no genre “" + genre + "”.");
         }
-        synchronized (log) {
-            read();
-            final String id = Services.idOf(url) + " " + url;
-            if (genre.isEmpty()) {
-                choices.remove(id);
-            } else {
-                choices.put(id, genre);
-            }
-            final JsonObject o = new JsonObject();
-            o.putAll(choices);
-            replace("genres.json", JsonWriter.string(o));
-        }
+        log.choose(Services.idOf(url) + " " + url, genre, clock.millis());
         synchronized (this) {
             stale = true;
         }
+    }
+
+    /**
+     * A paired phone's music: takes what the phone sends (what played there, its genre choices,
+     * what it learned about songs) and answers with what the phone lacks of this computer's.
+     */
+    JsonObject exchange(final JsonObject request) throws IOException {
+        final JsonObject reply = log.answer(request, clock.millis());
+        final JsonObject took = reply.getObject("took");
+        if (took.getInt("plays", 0) + took.getInt("choices", 0) + took.getInt("learned", 0) > 0) {
+            synchronized (this) {
+                stale = true;
+            }
+        }
+        return reply;
     }
 
     private List<MusicSong> songsOf(final MacMusic.Library lib, final String kind,
@@ -517,15 +517,22 @@ final class Music {
         final long t1 = System.currentTimeMillis();
         readHome(again, now);
         final long t2 = System.currentTimeMillis();
-        final List<MacMusic.Play> played;
-        final Map<String, MacMusic.Learned> known;
-        final Map<String, String> chosen;
-        synchronized (log) {
-            read();
-            played = new ArrayList<>(plays);
-            known = new HashMap<>(learned);
-            chosen = new HashMap<>(choices);
+        final List<MacMusic.Play> played = new ArrayList<>();
+        for (final MusicLog.Play p : log.plays()) {
+            // (a phone also plays SoundCloud and the like, which can't play here: those stay in
+            // the log, for the other phones, and out of this library)
+            if (p.service == Services.idOf(p.url)) {
+                final MacMusic.Play q = new MacMusic.Play(p.at, p.service, p.url, p.title,
+                        p.uploader, p.duration);
+                q.skipped = p.skipped;
+                q.foreign = p.foreign;
+                played.add(q);
+            }
         }
+        final Map<String, MacMusic.Learned> known = new HashMap<>();
+        log.learned().forEach((song, l) -> known.put(song,
+                new MacMusic.Learned(l.tags, l.category)));
+        final Map<String, String> chosen = log.choices();
         if (homeIn) {
             for (final MusicSong s : homeSongs) {
                 all.add(MacMusic.unsorted(s));
@@ -607,7 +614,7 @@ final class Music {
         final StreamType type = info.getStreamType();
         if (type == StreamType.LIVE_STREAM || type == StreamType.AUDIO_LIVE_STREAM
                 || type == StreamType.POST_LIVE_STREAM || type == StreamType.POST_LIVE_AUDIO_STREAM
-                || info.getDuration() > LONGEST_SECONDS) {
+                || info.getDuration() > MusicLog.LONGEST_SECONDS) {
             return;
         }
         final List<String> tags = new ArrayList<>();
@@ -627,163 +634,59 @@ final class Music {
 
     void record(final MacMusic.Play play, final List<String> tags, final String category)
             throws IOException {
-        synchronized (log) {
-            read();
-            final MacMusic.Play last = plays.isEmpty() ? null : plays.get(plays.size() - 1);
-            if (last != null && last.id().equals(play.id()) && play.at - last.at < 15_000) {
-                return;                           // the same song again at once (a reload)
-            }
-            final StringBuilder out = new StringBuilder();
-            if (last != null && !last.id().equals(play.id()) && last.duration >= 60) {
-                final long heard = play.at - last.at;
-                if (heard >= 0 && heard < Math.min(last.duration * 500L, 120_000L)) {
-                    last.skipped = true;
-                    out.append(skipLine(last, play.at));
-                }
-            }
-            plays.add(play);
-            out.append(playLine(play));
-            Files.createDirectories(dir);
-            Files.writeString(dir.resolve("plays.jsonl"), out, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            lines += (int) out.chars().filter(c -> c == '\n').count();
-            if (lines > 2 * KEEP_PLAYS) {
-                shorten();
-            }
-            final MacMusic.Learned before = learned.get(play.id());
-            if ((!tags.isEmpty() || !category.isEmpty()) && (before == null
-                    || !before.tags.equals(tags) || !before.category.equals(category))) {
-                learned.remove(play.id());
-                learned.put(play.id(), new MacMusic.Learned(tags, category));
-                while (learned.size() > KEEP_LEARNED) {
-                    learned.remove(learned.keySet().iterator().next());
-                }
-                final JsonObject o = new JsonObject();
-                learned.forEach((id, l) -> o.put(id, obj("t", new JsonArray(l.tags),
-                        "c", l.category)));
-                replace("learned.json", JsonWriter.string(o));
-            }
-        }
+        log.record(new MusicLog.Play(play.at, play.service, play.url, play.title, play.uploader,
+                play.duration), tags, category);
     }
 
-    /** Removed from the watch history, or all of it (null): forgotten here too. */
+    /**
+     * Removed from the watch history, or all of it (null): forgotten here too, and not taken
+     * again from a phone that still has it. Phones keep their own.
+     */
     void forget(final String url) throws IOException {
-        synchronized (log) {
-            read();
-            if (url == null) {
-                plays.clear();
-                learned.clear();
-                Files.deleteIfExists(dir.resolve("plays.jsonl"));
-                Files.deleteIfExists(dir.resolve("learned.json"));
-                lines = 0;
-            } else if (plays.removeIf(p -> p.url.equals(url))) {
-                shorten();
-            }
-        }
+        log.forget(url, clock.millis());
         synchronized (this) {
             stale = true;
         }
     }
 
-    private static String playLine(final MacMusic.Play p) {
-        return JsonWriter.string(obj("p", 1, "at", p.at, "s", p.service, "u", p.url,
-                "t", p.title, "a", p.uploader, "d", p.duration)) + "\n";
-    }
+    /** The data folder's music/: plays.jsonl, learned.json, genres.json and sync.json. */
+    private static final class Kept implements MusicLog.Files {
+        private final Path dir;
 
-    private static String skipLine(final MacMusic.Play p, final long at) {
-        return JsonWriter.string(obj("k", 1, "at", at, "s", p.service, "u", p.url)) + "\n";
-    }
+        Kept(final Path dir) {
+            this.dir = dir;
+        }
 
-    /** Writes the log anew with its newest {@link #KEEP_PLAYS} plays. */
-    private void shorten() throws IOException {
-        plays = new ArrayList<>(plays.subList(Math.max(0, plays.size() - KEEP_PLAYS),
-                plays.size()));
-        final StringBuilder sb = new StringBuilder();
-        lines = 0;
-        for (final MacMusic.Play p : plays) {
-            sb.append(playLine(p));
-            lines++;
-            if (p.skipped) {
-                sb.append(skipLine(p, p.at));
-                lines++;
+        private Path file(final String name) {
+            return dir.resolve(MusicLog.CHOICES.equals(name) ? "genres.json"
+                    : MusicLog.NOTES.equals(name) ? "sync.json" : name);
+        }
+
+        @Override
+        public String read(final String name) throws IOException {
+            final Path file = file(name);
+            // (bytes, so that a file cut short in the middle of a letter still reads)
+            return Files.exists(file) ? new String(Files.readAllBytes(file), StandardCharsets.UTF_8)
+                    : "";
+        }
+
+        @Override
+        public void write(final String name, final String text) throws IOException {
+            if (text.isEmpty()) {
+                Files.deleteIfExists(file(name));
+                return;
             }
+            Files.createDirectories(dir);
+            final Path tmp = dir.resolve(file(name).getFileName() + ".tmp");
+            Files.writeString(tmp, text, StandardCharsets.UTF_8);
+            Os.replace(tmp, file(name));
         }
-        replace("plays.jsonl", sb.toString());
-    }
 
-    private void replace(final String name, final String text) throws IOException {
-        Files.createDirectories(dir);
-        final Path tmp = dir.resolve(name + ".tmp");
-        Files.writeString(tmp, text, StandardCharsets.UTF_8);
-        Os.replace(tmp, dir.resolve(name));
-    }
-
-    private void read() {
-        if (plays != null) {
-            return;
-        }
-        plays = new ArrayList<>();
-        learned = new LinkedHashMap<>();
-        choices = new LinkedHashMap<>();
-        lines = 0;
-        final Path file = dir.resolve("plays.jsonl");
-        if (Files.exists(file)) {
-            final Map<String, MacMusic.Play> lastOf = new HashMap<>();
-            for (final String line : text(file).split("\n")) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                lines++;
-                try {
-                    final JsonObject o = JsonParser.object().from(line);
-                    if (o.has("p")) {
-                        final MacMusic.Play p = new MacMusic.Play(o.getLong("at"), o.getInt("s"),
-                                o.getString("u", ""), o.getString("t", ""), o.getString("a", ""),
-                                o.getLong("d", -1));
-                        plays.add(p);
-                        lastOf.put(p.id(), p);
-                    } else if (o.has("k")) {
-                        final MacMusic.Play p = lastOf.get(o.getInt("s") + " "
-                                + o.getString("u", ""));
-                        if (p != null) {
-                            p.skipped = true;
-                        }
-                    }
-                } catch (final Exception e) {
-                    // a line cut short when the computer stopped: skip it
-                }
-            }
-        }
-        for (final Map.Entry<String, Object> e : object("learned.json").entrySet()) {
-            if (e.getValue() instanceof JsonObject v) {
-                final List<String> tags = new ArrayList<>();
-                for (final Object t : v.getArray("t")) {
-                    tags.add(String.valueOf(t));
-                }
-                learned.put(e.getKey(), new MacMusic.Learned(tags, v.getString("c", "")));
-            }
-        }
-        for (final Map.Entry<String, Object> e : object("genres.json").entrySet()) {
-            choices.put(e.getKey(), String.valueOf(e.getValue()));
-        }
-    }
-
-    private JsonObject object(final String name) {
-        final Path file = dir.resolve(name);
-        try {
-            return Files.exists(file) ? JsonParser.object().from(text(file)) : new JsonObject();
-        } catch (final Exception e) {
-            System.err.println("music: " + name + " couldn't be read: " + e);
-            return new JsonObject();
-        }
-    }
-
-    private static String text(final Path file) {
-        try {
-            return Files.readString(file, StandardCharsets.UTF_8);
-        } catch (final IOException e) {
-            System.err.println("music: " + file.getFileName() + " couldn't be read: " + e);
-            return "";
+        @Override
+        public void append(final String name, final String text) throws IOException {
+            Files.createDirectories(dir);
+            Files.writeString(file(name), text, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
         }
     }
 }

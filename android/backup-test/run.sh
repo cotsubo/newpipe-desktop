@@ -24,6 +24,8 @@ JAVA=${JAVAC%javac}java
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 SRC="$ROOT/android/app/src/main/java/org/schabi/newpipe/backup"
+# (the music player's log is read and written by the code it shares with the computer: sync/)
 "$JAVAC" -encoding UTF-8 -Xlint:all -Werror -d "$WORK" -cp "$JAR" \
+  "$ROOT/sync/java/npd/sync/MusicLog.java" "$ROOT/sync/java/npd/sync/Crypto.java" \
   "$SRC/PrefTypes.java" "$SRC/BackupData.java" "$HERE/BackupTest.java"
 "$JAVA" -cp "$WORK:$JAR" org.schabi.newpipe.backup.BackupTest

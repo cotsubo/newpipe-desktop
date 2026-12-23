@@ -22,9 +22,10 @@ import java.util.stream.Stream;
 
 /**
  * The desktop's own part of the music player (Music.java, MacMusic.java): your songs out of this
- * app's library and Home Media, what it keeps of your listening, your genre choices, and what its
- * pages are given. No network and no server (the sorting and the mixes themselves are the phone's,
- * checked by android/music-test/run.sh). Run: bash backend/test/run.sh
+ * app's library and Home Media, what it keeps of your listening, your genre choices, what a paired
+ * phone's listening adds to them, and what its pages are given. No network and no server (the
+ * sorting and the mixes themselves are the phone's, checked by android/music-test/run.sh; how the
+ * log is kept and shared is checked by sync/test/run.sh). Run: bash backend/test/run.sh
  */
 public final class MusicLibraryTest {
     private static final ZoneId ZONE = ZoneId.of("America/Chicago");
@@ -326,6 +327,51 @@ public final class MusicLibraryTest {
             }
         }
         check("no Christmas song in any mix", carols, false);
+
+        // what a paired phone played and chose (phone sync hands it to the music player)
+        final Hands dec = new Hands(2026, 12, 22, 20);
+        final Path withPhone = dir.resolve("with-a-phone");
+        final Music both = new Music(withPhone, db, shelf, dec);
+        final int songs = both.front(false).getInt("count");
+        final long at = dec.now - 3_600_000;
+        final String onlyPhone = YT + "fromphone01";
+        final JsonArray sent = new JsonArray();
+        for (int i = 0; i < 3; i++) {
+            sent.add(PhoneSync.obj("at", at + i * 600_000L, "s", 0, "u", drive, "t",
+                    "Alan Jackson - Drive (Official Music Video)", "a", "x", "d", 200));
+        }
+        sent.add(PhoneSync.obj("at", at + 2_000_000L, "s", 0, "u", onlyPhone, "t",
+                "Someone New - A Song Only The Phone Played (Official Audio)", "a", "Someone New - Topic", "d", 210));
+        sent.add(PhoneSync.obj("at", at + 2_300_000L, "s", 1, "u", "https://soundcloud.com/a/c", "t",
+                "Someone - A Cloud Song", "a", "Someone", "d", 200));
+        final JsonObject taken = both.exchange(PhoneSync.obj("v", 1, "since", -1, "all", true, "plays", sent,
+                "choices", PhoneSync.obj("0 " + drive, PhoneSync.obj("g", "gospel", "t", at)),
+                "learned", PhoneSync.obj("0 " + onlyPhone, PhoneSync.obj("t", new JsonArray(List.of("someone new")),
+                        "c", "Music", "at", at + 2_000_000L)))).getObject("took");
+        check("a phone's plays and choice are taken", taken.getInt("plays") + " " + taken.getInt("choices"), "5 1");
+        check("a song only the phone played is in the music here", both.front(false).getInt("count"), songs + 1);
+        check("and leads what was played lately", both.front(false).getArray("recent").getObject(0)
+                .getString("url"), onlyPhone);
+        check("the phone's plays count here: most played", first(both.list("all", "", "plays")), "Drive");
+        check("the phone's genre choice shows here", both.song(drive).getObject("song").getString("chosen"), "gospel");
+        check("a SoundCloud play is no song here", both.list("search", "cloud song", null).getInt("count"), 0);
+        check("but it is kept, for the other phones", Files.readString(withPhone.resolve("music/plays.jsonl"))
+                .contains("soundcloud.com/a/c"), true);
+        check("which get all five plays", both.exchange(PhoneSync.obj("v", 1, "since", -1, "all", true))
+                .getArray("plays").size(), 5);
+        // a song that starts here right after a phone's play says nothing about that play
+        both.record(play(at + 2_310_000L, shared, "Johnny Cash - Hurt (Official Music Video)", 230), List.of(), "");
+        boolean skipped = false;
+        for (final Object o : both.exchange(PhoneSync.obj("v", 1, "since", -1, "all", true)).getArray("plays")) {
+            skipped |= ((JsonObject) o).getBoolean("skipped", false);
+        }
+        check("a play here doesn't mark a phone's play as skipped", skipped, false);
+        both.forget(drive);
+        check("removed from the history here: the phone's plays of it are forgotten here too",
+                Files.readString(withPhone.resolve("music/plays.jsonl")).contains(drive), false);
+        check("and not taken again", both.exchange(PhoneSync.obj("v", 1, "since", -1, "all", true, "plays", sent))
+                .getObject("took").getInt("plays"), 0);
+        check("the genre choice stays", both.song(drive).getObject("song").getString("chosen"), "gospel");
     }
 
     /** Until the server has answered. */

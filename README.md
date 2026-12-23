@@ -37,7 +37,8 @@ What it does:
   song's radio), Genres, Your playlists, Your artists and Albums. A bar along the bottom plays on
   while you use the rest of the app: shuffle, previous, next, repeat, volume, *Up next* (a click
   on the song opens **Now playing**) and *Play with the picture*. A song's ⋮ menu changes its
-  genre. What you play and the genres you choose stay on this computer; the phone keeps its own.
+  genre. What you play and the genres you choose are kept on this computer and shared with
+  NewPipe Sync on a paired phone, so they count on both ([below](#sync-with-your-phone)).
 - **Home Media** (sidebar): the family's own movies, shows, courses and music on the Jellyfin
   server, as NewPipe Sync shows them on the phone (the same code): Movies (Recently added first,
   each series as one entry, Category and Sort), Continue watching, Saved videos, Courses, Shows,
@@ -134,7 +135,8 @@ quietly when you close NewPipe, or right away from **Restart now**.
 
 Phone sync: when you turn it on, Windows asks whether Java may use your network. Allow it on
 private networks, or the phone can't reach the PC. Unlike the Mac, the PC doesn't announce itself
-on the network, so give it a fixed address in your router if the phone stops finding it.
+on the network, so give it a fixed address in your router if the phone stops finding it
+([more](#sync-with-your-phone)).
 
 ## Bring over your phone's NewPipe
 
@@ -151,6 +153,24 @@ saved playlists the same on the phone and the Mac, both ways, over your home Wi-
 Settings → **Sync with your phone** → **Pair a phone**, and scan the code with the phone's camera
 (the page it opens also has the download). Details: [android/README.md](android/README.md).
 
+**The music player's memory goes along** (from 1.6.0, with NewPipe Sync 0.29.3-sync.23): what
+played on the phone counts here and what played here counts on the phone, each play once however
+often they sync; a genre you chose for a song on one shows on the other, and where they differ
+the newer choice wins. A second phone paired with this computer gets it all through it. Only
+what is new travels. Nothing is ever removed from another device: taking a video out of the
+watch history here makes this computer's music player forget its plays (and not take them back),
+and the phone keeps its own. While Settings → *Keep watch history* is off, this computer keeps
+no listening, its own or a phone's. An older app on either side syncs subscriptions and
+playlists as it always did and leaves the music alone, until both are updated. The rules in
+full: [android/README.md](android/README.md#the-music-players-log-goes-along).
+
+**On Windows and Debian** a phone pairs the same way: the pairing code holds the computer's
+addresses, and everything above works there. Only the Mac app announces itself on the network
+(Bonjour), which is how a phone finds a computer again after its address changed. A PC or a
+Debian computer whose address changes has to be paired again, so give it a fixed address in your
+router. (What is tried in every build: this engine on Linux with NewPipe Sync on an Android
+emulator. Not tried: a Windows PC or a Debian desktop with a real phone on a home network.)
+
 Both apps also watch the official NewPipe and NewPipe Extractor for new releases and say when
 one is out, since those need merging into NewPipe Sync and this app by hand.
 
@@ -165,8 +185,9 @@ web/       the interface (plain HTML/CSS/JS) and the Shaka video player
 linux/     the Linux window: GTK 3 + WebKitGTK (Python)
 mac/       the macOS window: AppKit + WKWebView (Swift)
 windows/   the Windows window: WinForms + WebView2 (C#, .NET Framework 4.8, part of Windows)
-sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
-           (sync/test/run.sh)
+sync/      phone sync code shared by the engine and NewPipe Sync (subscriptions and
+           playlists; the music player's log, which both apps also keep with it), and its
+           tests (sync/test/run.sh, and sync/test/old-peers.sh: old and new versions together)
 android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release.
            The engine also compiles NewPipe Sync's Home Media and Internet Archive services
            (android/extractor/home, android/extractor/archive), its Saving to Home Media

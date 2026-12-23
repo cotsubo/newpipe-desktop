@@ -3096,7 +3096,7 @@ function phoneSyncSection(row) {
       try { draw(await post('sync/enable', { on: e.target.checked })); } catch (err) { toast(err.message); }
     } });
     const rows = [row('Sync with NewPipe Sync on your phone',
-      `Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The phone syncs over your home Wi-Fi while NewPipe is open on ${here()}.`, on)];
+      `Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The music player’s memory goes along: what played and the genres you chose count on both. The phone syncs over your home Wi-Fi while NewPipe is open on ${here()}.`, on)];
     if (st.error) rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: st.error }))));
     if (st.enabled) {
       rows.push(row('Pair a phone', 'Shows a code to scan with the phone’s camera. NewPipe Sync is the Android app: NewPipe with sync added.',
@@ -3105,7 +3105,8 @@ function phoneSyncSection(row) {
     for (const d of st.devices) {
       const when = d.lastSync ? 'Last synced ' + fmtAgo(d.lastSync) : 'Not synced yet';
       const what = [d.macChanges && d.macChanges !== 'no changes' ? 'here: ' + d.macChanges : '',
-        d.phoneChanges && d.phoneChanges !== 'no changes' ? 'on the phone: ' + d.phoneChanges : ''].filter(Boolean).join(' · ');
+        d.phoneChanges && d.phoneChanges !== 'no changes' ? 'on the phone: ' + d.phoneChanges : '',
+        d.music ? 'music player: ' + d.music : ''].filter(Boolean).join(' · ');
       rows.push(row(d.name + (d.app ? ' · NewPipe Sync ' + d.app : ''), when + (what ? ' · ' + what : ''),
         h('button', { class: 'btn ghost', onclick: async () => {
           if (!await confirmBox('Unpair this phone?', `${d.name} stops syncing with ${here()}. Nothing is deleted on either; to sync again, pair it again.`, 'Unpair', true)) return;

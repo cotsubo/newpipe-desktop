@@ -155,7 +155,7 @@ final class Server {
                 return fileResolve(url, id);
             }
         });
-        this.phoneSync = new PhoneSync(db, settings, dataDir, backups, feed::startNew);
+        this.phoneSync = new PhoneSync(db, settings, dataDir, backups, feed::startNew, music);
         this.upstream = new Upstream(dataDir);
     }
 

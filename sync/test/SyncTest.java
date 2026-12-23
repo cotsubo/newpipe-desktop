@@ -4,11 +4,13 @@ import com.grack.nanojson.JsonWriter;
 import npd.sync.Crypto;
 import npd.sync.LibraryDb;
 import npd.sync.Model;
+import npd.sync.MusicLog;
 import npd.sync.PhoneClient;
 import npd.sync.Sql;
 import npd.sync.Wire;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -17,12 +19,14 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,8 +56,15 @@ public class SyncTest {
         Map<Long, String> ids = new LinkedHashMap<>();
         boolean reset;
         String applied;
+        /** The music player's log, kept in a folder beside the library. */
+        final Path musicDir;
+        MusicLog music;
+        /** A NewPipe Sync from before the music player's log went along (up to 0.29.3-sync.22). */
+        boolean oldApp;
 
         Phone(final Path db, final String id, final String name) throws Exception {
+            musicDir = db.resolveSibling(id + "-music");
+            music = new MusicLog(folder(musicDir), false);
             c = DriverManager.getConnection("jdbc:sqlite:" + db);
             try (Statement s = c.createStatement()) {
                 s.execute("PRAGMA foreign_keys = ON");
@@ -101,7 +112,23 @@ public class SyncTest {
         }
 
         PhoneClient.Result sync() throws Exception {
-            return PhoneClient.sync(pairing, dev, this, this, here);
+            return oldApp ? PhoneClient.sync(pairing, dev, this, this, here)
+                    : PhoneClient.sync(pairing, dev, this, this, here, music);
+        }
+
+        /** A song starts in the phone's player. */
+        void play(final long at, final String id, final String title, final String... tags) throws Exception {
+            music.record(new MusicLog.Play(at, 0, YT + "watch?v=" + id, title, "The Example Band - Topic", 200),
+                    Arrays.asList(tags), "Music");
+        }
+
+        boolean played(final String id) throws Exception {
+            for (final MusicLog.Play p : music.plays()) {
+                if (p.url.equals(YT + "watch?v=" + id)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         long count(final String q, final Object... a) throws Exception {
@@ -123,6 +150,30 @@ public class SyncTest {
 
     interface Conn {
         Connection get();
+    }
+
+    /** A device's music texts as files in a folder (as the phone and the computer keep them). */
+    static MusicLog.Files folder(final Path dir) {
+        return new MusicLog.Files() {
+            public String read(final String name) throws IOException {
+                final Path f = dir.resolve(name);
+                return Files.exists(f) ? Files.readString(f) : "";
+            }
+
+            public void write(final String name, final String text) throws IOException {
+                Files.createDirectories(dir);
+                if (text.isEmpty()) {
+                    Files.deleteIfExists(dir.resolve(name));
+                } else {
+                    Files.writeString(dir.resolve(name), text);
+                }
+            }
+
+            public void append(final String name, final String text) throws IOException {
+                Files.createDirectories(dir);
+                Files.writeString(dir.resolve(name), text, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            }
+        };
     }
 
     static Sql jdbcSql(final Conn conn) {
@@ -242,6 +293,52 @@ public class SyncTest {
                 YT + "playlist?list=PLMAC1");
     }
 
+    /** Songs with made-up names; "Topic" channels and YouTube's category say they are music. */
+    static final String MAC_SONG = "MACSONG0001";
+    static final String MAC_SONG_2 = "MACSONG0002";
+    static final String PHONE_SONG = "PHONESONG01";
+    static final String PHONE_SONG_2 = "PHONESONG02";
+
+    /**
+     * The Mac's music player has played two songs (the first was left early) and one has a genre
+     * chosen by hand: its files as NewPipe Desktop 1.5.0 wrote them, before these were synced.
+     */
+    static void seedMacMusic(final Path macDir, final long now) throws Exception {
+        final Path dir = macDir.resolve("music");
+        Files.createDirectories(dir);
+        final String one = YT + "watch?v=" + MAC_SONG;
+        final String two = YT + "watch?v=" + MAC_SONG_2;
+        Files.writeString(dir.resolve("plays.jsonl"),
+                "{\"p\":1,\"at\":" + (now - 3_600_000) + ",\"s\":0,\"u\":\"" + one + "\",\"t\":\"The Example Band - "
+                        + "A Song From The Computer (Official Audio)\",\"a\":\"The Example Band - Topic\",\"d\":200}\n"
+                        + "{\"k\":1,\"at\":" + (now - 3_570_000) + ",\"s\":0,\"u\":\"" + one + "\"}\n"
+                        + "{\"p\":1,\"at\":" + (now - 3_570_000) + ",\"s\":0,\"u\":\"" + two + "\",\"t\":\"The Example Band - "
+                        + "Another Song From The Computer (Official Audio)\",\"a\":\"The Example Band - Topic\",\"d\":200}\n");
+        Files.writeString(dir.resolve("learned.json"), "{\"0 " + one + "\":{\"t\":[\"example\",\"made up\"],\"c\":\"Music\"},"
+                + "\"0 " + two + "\":{\"t\":[\"example\"],\"c\":\"Music\"}}");
+        Files.writeString(dir.resolve("genres.json"), "{\"0 " + one + "\":\"folk\"}");
+    }
+
+    static String macMusic(final Path work, final String file) throws Exception {
+        final Path f = work.resolve("mac/music").resolve(file);
+        return Files.exists(f) ? Files.readString(f) : "";
+    }
+
+    /** What the Mac's music player knows of a song (its page's own answer), or an empty object. */
+    static JsonObject macSong(final String id) throws Exception {
+        return api("music/song?url=" + java.net.URLEncoder.encode(YT + "watch?v=" + id, StandardCharsets.UTF_8), null);
+    }
+
+    /** The songs the Mac's music player shows as played lately, newest first. */
+    static List<String> macRecent() throws Exception {
+        final List<String> out = new ArrayList<>();
+        for (final Object o : api("music?again=1", null).getArray("recent")) {
+            final String url = ((JsonObject) o).getString("url");
+            out.add(url.substring(url.indexOf("v=") + 2));
+        }
+        return out;
+    }
+
     // ---------------------------------------------------------------- the Mac
 
     static long macCount(final String q, final Object... a) throws Exception {
@@ -293,6 +390,7 @@ public class SyncTest {
             try (Connection c = newLibrary(Path.of(args[1], "newpipe.db"))) {
                 seedMac(c);
             }
+            seedMacMusic(Path.of(args[1]), System.currentTimeMillis());
             return;
         }
         final Path jar = Path.of(args[0]);
@@ -302,28 +400,9 @@ public class SyncTest {
         try (Connection c = newLibrary(work.resolve("mac/newpipe.db"))) {
             seedMac(c);
         }
-        final Process engine = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-jar", jar.toString(), "--no-stdin-watch", "--data-dir", work.resolve("mac").toString())
-                .redirectError(work.resolve("engine.err").toFile()).start();
+        seedMacMusic(work.resolve("mac"), System.currentTimeMillis());
+        final Process engine = startEngine(jar, work.resolve("mac"), work.resolve("engine.err"));
         try {
-            final BufferedReader out = new BufferedReader(new InputStreamReader(engine.getInputStream(), StandardCharsets.UTF_8));
-            String line;
-            while ((line = out.readLine()) != null && !line.startsWith("NPD_READY ")) {
-                // wait for the engine
-            }
-            if (line == null) {
-                throw new IllegalStateException("the engine did not start; see " + work.resolve("engine.err"));
-            }
-            base = line.substring("NPD_READY ".length()).trim();
-            new Thread(() -> {
-                try {
-                    while (out.readLine() != null) {
-                        // keep its output flowing
-                    }
-                } catch (final Exception ignored) {
-                    // engine stopped
-                }
-            }).start();
             mac = DriverManager.getConnection("jdbc:sqlite:" + work.resolve("mac/newpipe.db"));
             tests(work);
         } finally {
@@ -332,6 +411,33 @@ public class SyncTest {
         }
         System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** Starts an engine (this one's jar, or an older release's) on a data folder; sets {@link #base}. */
+    static Process startEngine(final Path jar, final Path dataDir, final Path errors) throws Exception {
+        final Process engine = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-jar", jar.toString(), "--no-stdin-watch", "--data-dir", dataDir.toString())
+                .redirectError(errors.toFile()).start();
+        final BufferedReader out = new BufferedReader(new InputStreamReader(engine.getInputStream(), StandardCharsets.UTF_8));
+        String line;
+        while ((line = out.readLine()) != null && !line.startsWith("NPD_READY ")) {
+            // wait for the engine
+        }
+        if (line == null) {
+            engine.destroy();
+            throw new IllegalStateException("the engine did not start; see " + errors);
+        }
+        base = line.substring("NPD_READY ".length()).trim();
+        new Thread(() -> {
+            try {
+                while (out.readLine() != null) {
+                    // keep its output flowing
+                }
+            } catch (final Exception ignored) {
+                // engine stopped
+            }
+        }).start();
+        return engine;
     }
 
     static void tests(final Path work) throws Exception {
@@ -358,6 +464,12 @@ public class SyncTest {
         ph.exec("INSERT INTO remote_playlists (service_id,name,url,display_index) VALUES (0,'Phone saved',?,-1)",
                 YT + "playlist?list=PLPHONE1");
 
+        // the phone's music player has played two songs and has a genre chosen by hand
+        final long now = System.currentTimeMillis();
+        ph.play(now - 1_800_000, PHONE_SONG, "The Example Band - A Song From The Phone (Official Audio)", "example");
+        ph.play(now - 1_500_000, PHONE_SONG_2, "The Example Band - Another Song From The Phone (Official Audio)");
+        ph.music.choose("0 " + YT + "watch?v=" + PHONE_SONG, "gospel", now - 1_400_000);
+
         ph.pairing = PhoneClient.parseLink(link);
         final PhoneClient.Pairing samePairing = PhoneClient.parseLink(link);
         final JsonObject hello = PhoneClient.call(ph.pairing, ph.dev, ph, here, "hello", null);
@@ -382,9 +494,72 @@ public class SyncTest {
                 && ph.count("SELECT COUNT(*) FROM remote_playlists WHERE url LIKE '%PLMAC1'") == 1, "saved playlists both ways");
         check(ph.ids.size() == ph.count("SELECT COUNT(*) FROM playlists"), "the phone knows every playlist's sync id");
 
+        System.out.println("== the music player's log went along, both ways");
+        check(r1.music != null && r1.music.plays == 2 && r1.music.sentPlays == 2,
+                "two plays came from the Mac and two went to it");
+        check(ph.played(MAC_SONG) && ph.played(MAC_SONG_2), "the phone has what played on the Mac");
+        check(ph.music.plays().get(0).skipped && ph.music.plays().get(0).foreign,
+                "with the skip, and it knows they played elsewhere");
+        check(macMusic(work, "plays.jsonl").contains(PHONE_SONG) && macMusic(work, "plays.jsonl").contains(PHONE_SONG_2),
+                "the Mac has what played on the phone");
+        check("folk".equals(ph.music.choices().get("0 " + YT + "watch?v=" + MAC_SONG)),
+                "a genre chosen on the Mac shows on the phone");
+        check("gospel".equals(macSong(PHONE_SONG).getObject("song").getString("chosen")),
+                "a genre chosen on the phone shows on the Mac: " + macSong(PHONE_SONG).getObject("song"));
+        check(macRecent().equals(Arrays.asList(PHONE_SONG_2, PHONE_SONG, MAC_SONG_2, MAC_SONG)),
+                "the Mac's music player lists all four as played lately, newest first: " + macRecent());
+        check(ph.music.learned().containsKey("0 " + YT + "watch?v=" + MAC_SONG)
+                && macMusic(work, "learned.json").contains(PHONE_SONG), "what was learned about the songs went both ways");
+        check(String.valueOf(api("sync", null).getArray("devices").getObject(0).getString("music"))
+                .equals("2 plays and 1 genre choice from the phone, 2 plays and 1 genre choice to the phone"),
+                "the Mac's list of phones says so: " + api("sync", null).getArray("devices").getObject(0).getString("music"));
+
         System.out.println("== a sync with no changes");
         final PhoneClient.Result r2 = ph.sync();
         check(!r2.phone.any() && "no changes".equals(r2.mac), "nothing changes: phone " + r2.phone + ", mac " + r2.mac);
+        check(r2.music != null && !r2.music.any() && r2.music.sentPlays == 0 && r2.music.sentChoices == 0,
+                "nor in the music player's log");
+        final String macLog = macMusic(work, "plays.jsonl");
+
+        System.out.println("== music: a play and a choice on each side");
+        ph.play(now - 600_000, PHONE_SONG, "The Example Band - A Song From The Phone (Official Audio)", "example");
+        api("music/genre", "{\"url\":\"" + YT + "watch?v=" + PHONE_SONG_2 + "\",\"genre\":\"hymns\"}");
+        api("music/genre", "{\"url\":\"" + YT + "watch?v=" + PHONE_SONG + "\",\"genre\":\"blues\"}");
+        ph.music.choose("0 " + YT + "watch?v=" + PHONE_SONG, "jazz", System.currentTimeMillis() + 5);  // newer than the Mac's
+        final PhoneClient.Result r2b = ph.sync();
+        check(r2b.music.sentPlays == 1 && macMusic(work, "plays.jsonl").length() > macLog.length(),
+                "the new play reached the Mac, alone");
+        check("hymns".equals(ph.music.choices().get("0 " + YT + "watch?v=" + PHONE_SONG_2)),
+                "the Mac's new choice reached the phone");
+        check("jazz".equals(macSong(PHONE_SONG).getObject("song").getString("chosen"))
+                && "jazz".equals(ph.music.choices().get("0 " + YT + "watch?v=" + PHONE_SONG)),
+                "both chose for one song: the newer choice (the phone's) on both");
+        api("music/genre", "{\"url\":\"" + YT + "watch?v=" + PHONE_SONG + "\",\"genre\":\"\"}");
+        ph.sync();
+        check(!ph.music.choices().containsKey("0 " + YT + "watch?v=" + PHONE_SONG),
+                "a choice taken back on the Mac is taken back on the phone");
+
+        System.out.println("== music: the Mac keeps no history (\"Keep watch history\" is off)");
+        api("settings", "{\"watchHistory\":false}");
+        final String logBefore = macMusic(work, "plays.jsonl");
+        ph.play(now - 300_000, "NOHISTORY01", "The Example Band - While The Mac Kept No History (Official Audio)");
+        final PhoneClient.Result off = ph.sync();
+        check(off.music != null && off.music.off && macMusic(work, "plays.jsonl").equals(logBefore),
+                "nothing of the phone's listening is taken meanwhile");
+        check(!off.phone.any() && "no changes".equals(off.mac), "subscriptions and playlists sync as ever");
+        api("settings", "{\"watchHistory\":true}");
+        ph.sync();
+        check(macMusic(work, "plays.jsonl").contains("NOHISTORY01"), "it comes once the Mac keeps history again");
+
+        System.out.println("== music: removed from the Mac's watch history");
+        ph.play(now - 200_000, "READ000001", "The Example Band - To Be Forgotten On The Mac (Official Audio)");
+        ph.sync();
+        check(macMusic(work, "plays.jsonl").contains("READ000001"), "(the Mac has the play)");
+        api("history/delete", "{\"uid\":" + macCount("SELECT uid FROM streams WHERE url=?", YT + "watch?v=READ000001") + "}");
+        check(!macMusic(work, "plays.jsonl").contains("READ000001"), "the Mac's music player forgets it");
+        ph.sync();
+        check(ph.played("READ000001") && !macMusic(work, "plays.jsonl").contains("READ000001"),
+                "the phone keeps its own, and the Mac doesn't take it again");
 
         System.out.println("== changes on both sides");
         ph.exec("DELETE FROM subscriptions WHERE url=?", shared);
@@ -476,6 +651,18 @@ public class SyncTest {
         ph.sync();
         check(ph.count("SELECT COUNT(*) FROM subscriptions WHERE url LIKE '%PHONE2ONLY'") == 1, "phone 2's channel reached phone 1 through the Mac");
         check(other.count("SELECT COUNT(*) FROM playlists") == macCount("SELECT COUNT(*) FROM playlists"), "phone 2 has every playlist");
+        check(other.played(PHONE_SONG) && other.played(MAC_SONG) && other.played("NOHISTORY01"),
+                "phone 2 has what played on phone 1 and on the Mac");
+        check(!other.played("READ000001"), "but not what the Mac was told to forget");
+        check("hymns".equals(other.music.choices().get("0 " + YT + "watch?v=" + PHONE_SONG_2)), "and the genre choices");
+        other.play(System.currentTimeMillis() - 60_000, "PHONE2SONG1", "The Example Band - A Song From The Second Phone (Official Audio)");
+        other.music.choose("0 " + YT + "watch?v=" + MAC_SONG_2, "country", System.currentTimeMillis());
+        other.sync();
+        ph.sync();
+        check(ph.played("PHONE2SONG1") && "country".equals(ph.music.choices().get("0 " + YT + "watch?v=" + MAC_SONG_2)),
+                "a play and a choice on phone 2 reach phone 1 through the Mac");
+        check(ph.music.plays().size() == other.music.plays().size() + 1,
+                "the phones hold the same plays, but for the one the Mac forgot: " + ph.music.plays().size() + ", " + other.music.plays().size());
 
         System.out.println("== re-pairing the same phone replaces its old pairing");
         final long devicesBefore = api("sync", null).getArray("devices").size();
@@ -511,7 +698,12 @@ public class SyncTest {
         addPlaylist(third.sql, "Mix", "MIXB000001", "MIXB000002", "MIXB000003");
         addPlaylist(third.sql, "Mix", "MIXA000001");
         third.pairing = PhoneClient.parseLink(api("sync/pair", "{}").getString("link"));
+        // (this one is a NewPipe Sync from before the music player's log went along)
+        third.oldApp = true;
+        final String macLogBefore = macMusic(work, "plays.jsonl") + macMusic(work, "genres.json") + macMusic(work, "learned.json");
         third.sync();
+        check(macLogBefore.equals(macMusic(work, "plays.jsonl") + macMusic(work, "genres.json") + macMusic(work, "learned.json"))
+                && !Files.exists(third.musicDir), "an older NewPipe Sync syncs its library, and no music goes either way");
         final List<String> mixes = macList("SELECT GROUP_CONCAT(s.url, ',') FROM playlists p JOIN playlist_stream_join j"
                 + " ON j.playlist_id=p.uid JOIN streams s ON s.uid=j.stream_id WHERE p.name='Mix' GROUP BY p.uid ORDER BY p.uid");
         check(mixes.size() == 2 && !mixes.get(0).contains("MIXB") && !mixes.get(1).contains("MIXA")
@@ -567,11 +759,22 @@ public class SyncTest {
                 api("sync/unpair", "{\"key\":\"" + dj.getString("key") + "\"}");
             }
         }
+        other.play(System.currentTimeMillis() - 30_000, "UNPAIRED001", "The Example Band - Played After Unpairing (Official Audio)");
+        final String macHolds = macMusic(work, "plays.jsonl");
+        final int otherHolds = other.music.plays().size();
         try {
             other.sync();
             check(false, "an unpaired phone is told to pair again");
         } catch (final PhoneClient.SyncException e) {
             check(e.kind == PhoneClient.SyncException.Kind.NOT_PAIRED, "an unpaired phone is told to pair again");
+        }
+        try {
+            PhoneClient.music(other.pairing, other.dev, other, here, other.music);
+            check(false, "the Mac takes no music from a phone it doesn't know");
+        } catch (final PhoneClient.SyncException e) {
+            check(e.kind == PhoneClient.SyncException.Kind.NOT_PAIRED && macHolds.equals(macMusic(work, "plays.jsonl"))
+                    && other.music.plays().size() == otherHolds,
+                    "the Mac takes no music from a phone it doesn't know, and gives it none");
         }
         check(Files.list(work.resolve("mac/backups")).anyMatch(p -> p.getFileName().toString().startsWith("before-phone-sync")),
                 "the Mac kept a copy of its library before a sync removed things");

@@ -17,16 +17,21 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.schabi.newpipe.BuildConfig;
+import org.schabi.newpipe.music.MusicLibrary;
+import org.schabi.newpipe.music.PlayLog;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import npd.sync.MusicLog;
 import npd.sync.PhoneClient;
 
 /**
  * NewPipe Sync: keeps this phone's subscriptions and playlists the same as NewPipe's on a paired
- * Mac, over the home network. The phone starts every sync: when NewPipe opens, when it goes to
- * the background, about every hour, and from Settings → Sync with your Mac.
+ * Mac, over the home network, and shares the music player's log with it (what played, your genre
+ * choices: music/PlayLog), so the mixes follow your listening on every device. The phone starts
+ * every sync: when NewPipe opens, when it goes to the background, about every hour, and from
+ * Settings → Sync with your Mac. A phone that isn't paired sends nothing.
  */
 public final class NpdSync {
     static final String TAG = "NpdSync";
@@ -205,8 +210,11 @@ public final class NpdSync {
             throws PhoneClient.SyncException {
         final PhoneClient.Device dev = device(context, st);
         final PhoneClient.Db db = database(context);
+        // the music player's log goes along, if the Mac's NewPipe shares it (1.6.0 on)
+        final MusicLog music = PlayLog.log(context);
+        PhoneClient.Result r;
         try {
-            return PhoneClient.sync(st.pairing, dev, st, db, null);
+            r = PhoneClient.sync(st.pairing, dev, st, db, null, music);
         } catch (final PhoneClient.SyncException e) {
             if (e.kind != PhoneClient.SyncException.Kind.UNREACHABLE) {
                 throw e;
@@ -216,18 +224,45 @@ public final class NpdSync {
             if (found.isEmpty()) {
                 throw e;
             }
-            return PhoneClient.sync(st.pairing, dev, st, db, found);
+            r = PhoneClient.sync(st.pairing, dev, st, db, found, music);
         }
+        if (r.music != null && r.music.any()) {
+            MusicLibrary.stale();               // plays or genre choices came from the Mac
+        }
+        return r;
     }
 
     static String describe(final PhoneClient.Result r) {
         final String here = r.phone == null || !r.phone.any() ? "" : "On this phone: " + r.phone;
         final String mac = r.mac == null || r.mac.isEmpty() || "no changes".equals(r.mac)
                 ? "" : (here.isEmpty() ? "On the Mac: " : "on the Mac: ") + r.mac;
-        if (here.isEmpty() && mac.isEmpty()) {
+        final String music = music(r.music, here.isEmpty() && mac.isEmpty());
+        if (here.isEmpty() && mac.isEmpty() && music.isEmpty()) {
             return "Everything was already the same.";
         }
-        return here + (here.isEmpty() || mac.isEmpty() ? "" : "; ") + mac;
+        final StringBuilder all = new StringBuilder(here);
+        for (final String more : new String[]{mac, music}) {
+            if (!more.isEmpty()) {
+                all.append(all.length() == 0 ? "" : "; ").append(more);
+            }
+        }
+        return all.toString();
+    }
+
+    /** "Music player: 14 plays and 1 genre choice from the Mac, 3 plays to the Mac", or "". */
+    private static String music(@Nullable final MusicLog.Took took, final boolean first) {
+        if (took == null) {
+            return "";
+        }
+        final String in = MusicLog.Took.words(took.plays, took.choices);
+        final String out = MusicLog.Took.words(took.sentPlays, took.sentChoices);
+        if (in.isEmpty() && out.isEmpty()) {
+            return "";
+        }
+        return (first ? "Music player: " : "music player: ")
+                + (in.isEmpty() ? "" : in + " from the Mac")
+                + (in.isEmpty() || out.isEmpty() ? "" : ", ")
+                + (out.isEmpty() ? "" : out + " to the Mac");
     }
 
     private static PhoneClient.Db database(final Context context) {

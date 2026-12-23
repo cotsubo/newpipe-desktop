@@ -200,12 +200,17 @@ public final class Backup {
                                     @NonNull final BackupData.Doc doc,
                                     @NonNull final Collection<String> groups) throws Exception {
         final Context c = context.getApplicationContext();
-        final BackupData.Changes changes = BackupData.changes(doc, groups, phone(c));
-        write(HomeMedia.prefs(c), changes.home, changes.homeRemoved);
-        write(TorrentStore.prefs(c), changes.torrents, Collections.<String>emptySet());
-        write(PlayLog.prefs(c), changes.music, Collections.<String>emptySet());
-        if (changes.plays != null || changes.learned != null) {
-            PlayLog.replace(c, changes.plays, changes.learned);
+        final BackupData.Changes changes;
+        // (nothing else writes the music player's log meanwhile: a play that starts, a sync)
+        synchronized (PlayLog.log(c)) {
+            changes = BackupData.changes(doc, groups, phone(c));
+            write(HomeMedia.prefs(c), changes.home, changes.homeRemoved);
+            write(TorrentStore.prefs(c), changes.torrents, Collections.<String>emptySet());
+            write(PlayLog.prefs(c), changes.music, Collections.<String>emptySet());
+            if (changes.plays != null || changes.learned != null || !changes.music.isEmpty()) {
+                // (the music player reads its files and preferences anew)
+                PlayLog.replace(c, changes.plays, changes.learned);
+            }
         }
         if (!changes.home.isEmpty() || !changes.homeRemoved.isEmpty()) {
             HomeMedia.backupBrought(c, changes.signedOut);

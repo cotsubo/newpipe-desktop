@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import npd.sync.MusicLog;
+
 /**
  * NewPipe Sync's own data in NewPipe's export file, so that one file moves a whole phone: what
  * goes into the file, and what importing it changes on a phone. NewPipe's own export holds its
@@ -37,7 +39,9 @@ import java.util.Set;
  * <li>{@link #TORRENTS}: Find torrents' sources (with the addresses, and any keys in them, as
  * you typed them), its rules and the list of what was saved.</li>
  * <li>{@link #MUSIC}: the music player's play log, what it learned about songs, your genre
- * choices and how each kind of list is sorted.</li>
+ * choices (with when each was made) and how each kind of list is sorted. The texts are read and
+ * written by {@link MusicLog}, which keeps them and also shares them with a paired computer;
+ * what an import brings is offered to that computer at the next sync.</li>
  * </ul>
  * <p>Never in the file: the pairing with the Mac (each phone has its own key).</p>
  *
@@ -68,8 +72,7 @@ public final class BackupData {
     // as the code that owns each list keeps them
     static final int HIDDEN_KEPT = 300;         // homemedia/SaveToHome
     static final int HISTORY_KEPT = 2000;       // torrents/TorrentStore
-    static final int PLAYS_KEPT = 4000;         // music/PlayLog
-    static final int LEARNED_KEPT = 4000;       // music/PlayLog
+    static final int LEARNED_KEPT = MusicLog.KEEP_LEARNED;
 
     private static final String[] HOME_TEXT =
             {"server", "lan", "server_id", "movies_category", "movies_sort"};
@@ -89,6 +92,8 @@ public final class BackupData {
     private static final String TORRENT_HISTORY = "history";
 
     private static final String MUSIC_CHOICES = "choices";
+    /** When each choice was made, and what sync remembers ({@link MusicLog#NOTES}). */
+    private static final String MUSIC_NOTES = "sync";
     private static final String MUSIC_SORT = "sort_";
 
     private BackupData() {
@@ -201,9 +206,21 @@ public final class BackupData {
 
     private static JsonObject musicOut(final Phone phone) {
         final JsonObject out = new JsonObject();
-        final JsonObject choices = stringValues(object(phone.music.get(MUSIC_CHOICES)));
+        final JsonObject choices = new JsonObject();
+        final JsonObject times = new JsonObject();
+        for (final Map.Entry<String, MusicLog.Choice> e : choicesOf(phone).entrySet()) {
+            if (!e.getValue().genre.isEmpty()) {
+                choices.put(e.getKey(), e.getValue().genre);
+                if (e.getValue().at > 0) {
+                    times.put(e.getKey(), e.getValue().at);
+                }
+            }
+        }
         if (!choices.isEmpty()) {
             out.put("choices", choices);
+        }
+        if (!times.isEmpty()) {
+            out.put("choice_times", times);     // (a file from before sync.23 has none)
         }
         final JsonObject sorts = new JsonObject();
         for (final Map.Entry<String, ?> e : sorted(phone.music)) {
@@ -215,17 +232,27 @@ public final class BackupData {
             out.put("sorts", sorts);
         }
         final JsonArray plays = new JsonArray();
-        for (final Play p : playsOf(phone.plays).values()) {
+        for (final MusicLog.Play p : MusicLog.parsePlays(phone.plays)) {
             plays.add(p.json());
         }
         if (!plays.isEmpty()) {
             out.put("plays", plays);
         }
-        final JsonObject learned = learnedOf(parseObject(phone.learned));
+        final JsonObject learned = new JsonObject();
+        for (final Map.Entry<String, MusicLog.Learned> e
+                : MusicLog.parseLearned(phone.learned).entrySet()) {
+            learned.put(e.getKey(), MusicLog.json(e.getValue()));
+        }
         if (!learned.isEmpty()) {
             out.put("learned", learned);
         }
         return out;
+    }
+
+    /** The phone's genre choices, with when each was made and the ones taken back. */
+    private static Map<String, MusicLog.Choice> choicesOf(final Phone phone) {
+        return MusicLog.parseChoices(text(phone.music, MUSIC_CHOICES),
+                MusicLog.object(text(phone.music, MUSIC_NOTES)));
     }
 
     private static JsonObject settingsOut(final Map<String, ?> prefs, final String[] texts,
@@ -549,70 +576,62 @@ public final class BackupData {
             }
         }
 
-        final JsonObject choices = stringValues(object(here.music.get(MUSIC_CHOICES)));
-        boolean added = false;
+        // the phone's own choice stays; one it took back stays taken back, unless the file's
+        // was made after that
+        final Map<String, MusicLog.Choice> choices = choicesOf(here);
+        final JsonObject times = g.getObject("choice_times");
+        boolean chose = false;
         for (final Map.Entry<String, Object> e : stringValues(g.getObject("choices")).entrySet()) {
-            if (!choices.containsKey(e.getKey())) {
-                choices.put(e.getKey(), e.getValue());
-                added = true;
+            final String genre = (String) e.getValue();
+            final long at = Math.max(0, times.getLong(e.getKey(), 0));
+            final MusicLog.Choice own = choices.get(e.getKey());
+            if (!genre.isEmpty() && (own == null || (own.genre.isEmpty() && at > own.at))) {
+                choices.put(e.getKey(), new MusicLog.Choice(genre, at));
+                chose = true;
             }
         }
-        if (added) {
-            c.music.put(MUSIC_CHOICES, JsonWriter.string(choices));
+        if (chose) {
+            c.music.put(MUSIC_CHOICES, MusicLog.choicesText(choices));
         }
 
-        final JsonArray theirPlays = objects(list(g, "plays"));
+        final List<MusicLog.Play> theirPlays = new ArrayList<>();
+        for (final Object o : objects(list(g, "plays"))) {
+            final MusicLog.Play p = MusicLog.Play.of((JsonObject) o);
+            if (p != null) {
+                theirPlays.add(p);
+            }
+        }
         if (!theirPlays.isEmpty()) {
-            final Map<String, Play> plays = playsOf(here.plays);
-            final int before = plays.size();
-            boolean changed = false;
-            for (final Object o : theirPlays) {
-                final Play p = Play.of((JsonObject) o);
-                if (p == null) {
-                    continue;
-                }
-                final Play mine = plays.get(p.name());
-                if (mine == null) {
-                    plays.put(p.name(), p);
-                } else if (p.skipped && !mine.skipped) {
-                    mine.skipped = true;
-                    changed = true;
-                }
-            }
-            if (changed || plays.size() != before) {
-                final List<Play> ordered = new ArrayList<>(plays.values());
-                ordered.sort(Comparator.comparingLong(p -> p.at));
-                final StringBuilder lines = new StringBuilder();
-                for (final Play p : ordered.subList(Math.max(0, ordered.size() - PLAYS_KEPT),
-                        ordered.size())) {
-                    p.line(lines);
-                }
-                c.plays = lines.toString();
+            // both phones' plays, by time, none twice, the newest that are kept
+            final List<MusicLog.Play> all =
+                    MusicLog.withPlays(MusicLog.parsePlays(here.plays), theirPlays);
+            if (all != null) {
+                c.plays = MusicLog.playsText(all);
             }
         }
 
-        final JsonObject theirs = learnedOf(g.getObject("learned"));
-        if (!theirs.isEmpty()) {
-            final JsonObject mine = learnedOf(parseObject(here.learned));
-            boolean more = false;
-            for (final String song : theirs.keySet()) {
-                more |= !mine.containsKey(song);
+        final Map<String, MusicLog.Learned> mine = MusicLog.parseLearned(here.learned);
+        // the oldest go first when the list is full: the file's are the older ones
+        final Map<String, MusicLog.Learned> all = new LinkedHashMap<>();
+        for (final Map.Entry<String, Object> e : g.getObject("learned").entrySet()) {
+            if (e.getValue() instanceof JsonObject && !mine.containsKey(e.getKey())) {
+                all.put(e.getKey(), MusicLog.learned((JsonObject) e.getValue()));
             }
-            if (more) {
-                // the oldest go first when the list is full: the file's are the older ones
-                final JsonObject all = new JsonObject();
-                for (final Map.Entry<String, Object> e : theirs.entrySet()) {
-                    if (!mine.containsKey(e.getKey())) {
-                        all.put(e.getKey(), e.getValue());
-                    }
-                }
-                all.putAll(mine);
-                final List<String> songs = new ArrayList<>(all.keySet());
-                for (int i = 0; i < songs.size() - LEARNED_KEPT; i++) {
-                    all.remove(songs.get(i));
-                }
-                c.learned = JsonWriter.string(all);
+        }
+        if (!all.isEmpty()) {
+            all.putAll(mine);
+            final List<String> songs = new ArrayList<>(all.keySet());
+            for (int i = 0; i < songs.size() - LEARNED_KEPT; i++) {
+                all.remove(songs.get(i));
             }
+            c.learned = MusicLog.learnedText(all);
+        }
+
+        if (chose || c.plays != null || c.learned != null) {
+            // a computer this phone is paired with may have none of what came: the next sync
+            // offers it everything (and the choices keep the times they were made)
+            c.music.put(MUSIC_NOTES, MusicLog.notesAfterImport(text(here.music, MUSIC_NOTES),
+                    choices));
         }
     }
 
@@ -630,127 +649,6 @@ public final class BackupData {
                 put.put(key, theirs.get(key));
             }
         }
-    }
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // The music player's play log (music/PlayLog keeps and reads the same lines)
-    //////////////////////////////////////////////////////////////////////////*/
-
-    /** One play: when, which stream (service and address), its name, channel and length. */
-    static final class Play {
-        final long at;
-        final int service;
-        final String url;
-        final String title;
-        final String uploader;
-        final long duration;
-        boolean skipped;
-
-        Play(final long at, final int service, final String url, final String title,
-             final String uploader, final long duration) {
-            this.at = at;
-            this.service = service;
-            this.url = url;
-            this.title = title;
-            this.uploader = uploader;
-            this.duration = duration;
-        }
-
-        /** From the export file. Null when it isn't a play. */
-        static Play of(final JsonObject o) {
-            if (!o.isNumber("at") || !o.isNumber("s") || !o.isString("u")) {
-                return null;
-            }
-            final Play p = new Play(o.getLong("at"), o.getInt("s"), o.getString("u"),
-                    o.getString("t", ""), o.getString("a", ""), o.getLong("d", -1));
-            p.skipped = o.getBoolean("skipped", false);
-            return p;
-        }
-
-        String name() {
-            return at + " " + song();
-        }
-
-        String song() {
-            return service + " " + url;
-        }
-
-        JsonObject json() {
-            final JsonObject o = new JsonObject();
-            o.put("at", at);
-            o.put("s", service);
-            o.put("u", url);
-            o.put("t", title);
-            o.put("a", uploader);
-            o.put("d", duration);
-            if (skipped) {
-                o.put("skipped", true);
-            }
-            return o;
-        }
-
-        /** As PlayLog writes it: the play, then a line that says it was skipped. */
-        void line(final StringBuilder out) {
-            final JsonObject p = new JsonObject();
-            p.put("p", 1);
-            p.put("at", at);
-            p.put("s", service);
-            p.put("u", url);
-            p.put("t", title);
-            p.put("a", uploader);
-            p.put("d", duration);
-            out.append(JsonWriter.string(p)).append('\n');
-            if (skipped) {
-                final JsonObject k = new JsonObject();
-                k.put("k", 1);
-                k.put("at", at);
-                k.put("s", service);
-                k.put("u", url);
-                out.append(JsonWriter.string(k)).append('\n');
-            }
-        }
-    }
-
-    /** The plays in a play log, oldest first, as PlayLog reads it (a "k" line: skipped). */
-    static Map<String, Play> playsOf(final String log) {
-        final Map<String, Play> out = new LinkedHashMap<>();
-        final Map<String, Play> lastOf = new HashMap<>();
-        for (final String line : (log == null ? "" : log).split("\n")) {
-            if (line.trim().isEmpty()) {
-                continue;
-            }
-            final JsonObject o = parseObject(line);
-            if (!o.isNumber("s") || !o.isString("u")) {
-                continue;                           // a line cut short: PlayLog skips it too
-            }
-            if (o.has("p") && o.isNumber("at")) {
-                final Play p = new Play(o.getLong("at"), o.getInt("s"), o.getString("u"),
-                        o.getString("t", ""), o.getString("a", ""), o.getLong("d", -1));
-                out.put(p.name(), p);
-                lastOf.put(p.song(), p);
-            } else if (o.has("k")) {
-                final Play p = lastOf.get(o.getInt("s") + " " + o.getString("u"));
-                if (p != null) {
-                    p.skipped = true;
-                }
-            }
-        }
-        return out;
-    }
-
-    /** What was learned about songs: {song: {"t": [tags], "c": category}}, only what fits. */
-    private static JsonObject learnedOf(final JsonObject raw) {
-        final JsonObject out = new JsonObject();
-        for (final Map.Entry<String, Object> e : raw.entrySet()) {
-            if (e.getValue() instanceof JsonObject) {
-                final JsonObject v = (JsonObject) e.getValue();
-                final JsonObject kept = new JsonObject();
-                kept.put("t", strings(list(v, "t")));
-                kept.put("c", v.getString("c", ""));
-                out.put(e.getKey(), kept);
-            }
-        }
-        return out;
     }
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -815,22 +713,6 @@ public final class BackupData {
             }
         }
         return false;
-    }
-
-    /** A preference that holds an object as JSON text. */
-    private static JsonObject object(final Object pref) {
-        return pref instanceof String ? parseObject((String) pref) : new JsonObject();
-    }
-
-    private static JsonObject parseObject(final String text) {
-        if (text != null && !text.trim().isEmpty()) {
-            try {
-                return JsonParser.object().from(text);
-            } catch (final JsonParserException | RuntimeException e) {
-                // not an object: none, then
-            }
-        }
-        return new JsonObject();
     }
 
     private static JsonArray list(final JsonObject o, final String key) {

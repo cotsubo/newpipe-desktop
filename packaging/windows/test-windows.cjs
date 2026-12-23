@@ -139,6 +139,44 @@ async function main() {
   })()`).catch((e) => ({ error: e.message }));
   console.log(`${tube.at > 32 ? 'ok    a YouTube video plays' : 'note  YouTube did not play here'}: ${JSON.stringify(tube)}`);
 
+  // ---- the music player, on made-up songs (silence, so nothing is asked of YouTube)
+  const music = await p.run(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (what) => { for (let i = 0; i < 80; i++) { if (what()) return true; await wait(100); } return false; };
+    await closePlayer();
+    const songs = ['Amazing Grace', 'Abide With Me', 'Be Thou My Vision', 'Rock of Ages', 'Blessed Assurance', 'Holy, Holy, Holy',
+      'It Is Well With My Soul', 'Nearer, My God, to Thee', 'How Firm a Foundation', 'Come Thou Fount'].map((t, i) => ({ type: 'stream',
+      url: 'https://www.youtube.com/watch?v=madeup0000' + i, title: 'Choir ' + (i % 3) + ' - ' + t, uploader: 'Choir ' + (i % 3), duration: 180, streamType: 'VIDEO_STREAM' }));
+    const { uid } = await post('playlists/create', { name: 'hymns' });
+    for (const item of songs) await post('playlists/add', { uid, item });
+    const wav = new Uint8Array(44 + 8000 * 3).fill(128), d = new DataView(wav.buffer), n = 8000 * 3;
+    [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0))));
+    [[4, 36 + n], [16, 16], [24, 8000], [28, 8000], [40, n]].forEach(([o, v]) => d.setUint32(o, v, true));
+    [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([o, v]) => d.setUint16(o, v, true));
+    const sound = { id: 'a', url: URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })), mime: 'audio/wav', label: 'Original', kind: 'direct' };
+    const real = window.fetch;
+    window.fetch = (u, o) => {
+      const url = /api\\/stream[?]/.test(String(u)) && new URL(String(u), location.href).searchParams.get('url');
+      const item = songs.find((x) => x.url === url);
+      return item ? Promise.resolve(new Response(JSON.stringify({ ...item, service: 'youtube', item, related: [], subtitles: [],
+        player: { sources: [sound], audio: sound, default: 'a', progressive: [] } }), { headers: { 'Content-Type': 'application/json' } })) : real(u, o);
+    };
+    try {
+      location.hash = '#/music';
+      const front = await until(() => $('.m-shelf') && $('.m-tile'));
+      const shelves = [...document.querySelectorAll('.m-head h2')].map((x) => x.textContent);
+      await playList('genre', 'hymns', 'Hymns');
+      const first = await until(() => P.video && P.video.currentTime > 0.5 && !P.video.paused);
+      const bar = !$('#music-bar').hidden && $('#mb-name').textContent;
+      const next = await until(() => Q.index === 1 && P.info.url === Q.items[1].url && P.video.currentTime > 0.3);
+      return { front, shelves, first, bar, next, songs: Q.items.length };
+    } finally { window.fetch = real; }
+  })()`).catch((e) => ({ error: e.message }));
+  check('the music player sorts the songs and plays them one after the other',
+    music.front && music.first && !!music.bar && music.next && music.songs === 10, music);
+  screenshot('newpipe-windows-music.png');
+  await p.run('closePlayer()');
+
   // ---- update from a feed on this computer
   const next = path.join(ROOT, 'build', 'windows', 'next', `NewPipe-${NEXT}-windows-setup.exe`);
   const sha = crypto.createHash('sha256').update(fs.readFileSync(next)).digest('hex');

@@ -99,6 +99,7 @@ final class Server {
     private final HomeMedia home;
     private final HomeSaves saves;
     private final Torrents torrents;
+    private final Music music;
     private final Path dataDir;
     private final Path devWebDir;
     private final String token = HexFormat.of().formatHex(new SecureRandom().generateSeed(16));
@@ -142,6 +143,7 @@ final class Server {
         this.home = new HomeMedia(dataDir, downloader);
         this.saves = new HomeSaves(dataDir, home);
         this.torrents = new Torrents(dataDir, saves);
+        this.music = new Music(dataDir, db, home);
         this.downloads = new Downloads(dataDir, settings, downloader, this::info, new Downloads.FileSource() {
             @Override
             public JsonArray choices(final String url) throws Exception {
@@ -487,8 +489,13 @@ final class Server {
                 final JsonObject j = r.json();
                 if (j.getBoolean("all", false)) {
                     db.clearWatchHistory();
+                    music.forget(null);
                 } else {
+                    final Map<String, Object> s = db.one("SELECT url FROM streams WHERE uid = ?", j.getLong("uid"));
                     db.deleteHistoryFor(j.getLong("uid"));
+                    if (s != null) {
+                        music.forget((String) s.get("url"));
+                    }
                 }
                 ok(r, obj("ok", true));
             }
@@ -646,6 +653,18 @@ final class Server {
                     throw new IllegalArgumentException("Only something in Home Media can be taken out.");
                 }
                 ok(r, obj("removed", HomeLibrary.takeOut(j.getString("list", ""), id)));
+            }
+            case "/api/music" -> ok(r, music.front(r.b("again")));
+            case "/api/music/list" -> ok(r, music.list(r.need("kind"), r.q.getOrDefault("key", ""), r.p("sort")));
+            case "/api/music/play" -> ok(r, music.play(r.need("kind"), r.q.getOrDefault("key", ""), r.p("how")));
+            case "/api/music/radio" -> ok(r, music.radio(r.need("url")));
+            case "/api/music/flow" -> ok(r, music.flow(r.json()));
+            case "/api/music/song" -> ok(r, music.song(r.need("url")));
+            case "/api/music/genres" -> ok(r, Music.genres());
+            case "/api/music/genre" -> {
+                final JsonObject j = r.json();
+                music.choose(j.getString("url"), j.getString("genre", ""));
+                ok(r, music.song(j.getString("url")));
             }
             case "/api/torrents/sources" -> ok(r, torrents.sourcesJson());
             case "/api/torrents/sources/put" -> {
@@ -1896,8 +1915,15 @@ final class Server {
     }
 
     private void viewed(final Req r) throws Exception {
+        final JsonObject j = r.json();
         if (settings.bool("watchHistory")) {
-            db.onViewed(rowFor(r.json()));
+            db.onViewed(rowFor(j));
+            // the music player's own log, which its mixes learn from (just looked up: no request)
+            final String url = j.getString("url");
+            final Cached<StreamInfo> playing = url == null ? null : streams.get(streamUrl(url));
+            if (playing != null) {
+                music.started(playing.value());
+            }
         }
         ok(r, obj("ok", true));
     }
@@ -1989,6 +2015,7 @@ final class Server {
 
     void stop() {
         saves.shutdown();
+        music.shutdown();
         home.shutdown();
         upstream.stop();
         phoneSync.shutdown();

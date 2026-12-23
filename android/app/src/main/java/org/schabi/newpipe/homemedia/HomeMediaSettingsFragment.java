@@ -147,10 +147,15 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
             return;
         }
         final boolean in = HomeMediaConfig.isSignedIn();
+        final String again = HomeMedia.signInAgainAs(c);
         status.setTitle(in ? "Signed in as " + HomeMedia.userName(c) : "Not signed in");
         status.setSummary(in
                 ? "Your movies, courses, shows and music are under Home Media: open the menu "
                 + "(☰), tap the service name at the top, and choose Home Media."
+                : !again.isEmpty()
+                ? "Your server and settings came with the import; the sign-in never does. "
+                + "Sign in again here, as " + again + " (as on your other phone). With a "
+                + "code is quickest."
                 : "Sign in to watch your own movies, courses and music from your home media "
                 + "server here, sorted like the rest of NewPipe.");
         quickConnect.setVisible(!in);

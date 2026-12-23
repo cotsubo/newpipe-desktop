@@ -227,8 +227,60 @@ public final class PlayLog {
         }
     }
 
-    private static SharedPreferences prefs(final Context c) {
+    /** Also read and written by backup/Backup (Export and Import database). */
+    public static SharedPreferences prefs(final Context c) {
         return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Export and Import database (backup/Backup; backup/BackupData reads and writes the same
+    // lines as load() and rewrite() here: change them together)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /** The two files as they are: {the play log, what was learned}, "" where there is none. */
+    @NonNull
+    public static String[] texts(@NonNull final Context context) {
+        final Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            final String[] out = {"", ""};
+            final String[] names = {"plays.jsonl", "learned.json"};
+            for (int i = 0; i < names.length; i++) {
+                final File f = new File(dir(app), names[i]);
+                if (f.exists()) {
+                    try {
+                        out[i] = read(f);
+                    } catch (final Exception e) {
+                        Log.w(TAG, "Couldn't read " + f, e);
+                    }
+                }
+            }
+            return out;
+        }
+    }
+
+    /**
+     * Puts these in the files' place (null: that file stays as it is), and reads them anew
+     * the next time they are needed.
+     */
+    public static void replace(@NonNull final Context context, @Nullable final String playLog,
+                               @Nullable final String whatWasLearned) throws Exception {
+        final Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            final String[] texts = {playLog, whatWasLearned};
+            final String[] names = {"plays.jsonl", "learned.json"};
+            for (int i = 0; i < names.length; i++) {
+                if (texts[i] != null) {
+                    final File tmp = new File(dir(app), names[i] + ".tmp");
+                    write(tmp, texts[i]);
+                    if (!tmp.renameTo(new File(dir(app), names[i]))) {
+                        throw new Exception("Couldn't replace " + names[i]);
+                    }
+                }
+            }
+            plays = null;
+            learned = null;
+            lines = 0;
+        }
     }
 
     /*//////////////////////////////////////////////////////////////////////////

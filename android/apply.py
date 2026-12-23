@@ -79,7 +79,9 @@ def main():
     edit(backup,
          "    private void finishImport(final Uri importDataUri) {\n",
          "    private void finishImport(final Uri importDataUri) {\n"
-         "        org.schabi.newpipe.sync.NpdSync.databaseReplaced(requireContext());\n")
+         "        org.schabi.newpipe.sync.NpdSync.databaseReplaced(requireContext());\n"
+         "        // NewPipe Sync: its own data in the file, as chosen before (backup/BackupUi)\n"
+         "        org.schabi.newpipe.backup.BackupUi.atFinish(requireContext());\n")
 
     # 4. Settings → Sync with your Mac (above Backup and restore)
     edit("app/src/main/res/xml/main_settings.xml",
@@ -230,6 +232,10 @@ def main():
     #     (android/app/.../menus)
     add_music(np, edit)
     fit_menus(np, edit)
+
+    # 14. one file moves a whole phone: Export and Import database also carry NewPipe Sync's own
+    #     data, and the settings import keeps decimals (android/app/.../backup)
+    add_backup(np, edit)
 
     # the version to build with: NewPipe's versionCode × 100 + our revision
     config = (np / "buildSrc/src/main/kotlin/ProjectConfig.kt").read_text(encoding="utf-8")
@@ -1103,6 +1109,121 @@ def fit_menus(np, edit):
          "                openChannel(info.getUploaderUrl(), info.getUploaderName());\n"
          "            }\n"
          "        });\n")
+
+
+def add_backup(np, edit):
+    """One file moves a whole phone (android/app/.../backup). NewPipe's Export database also
+    takes NewPipe Sync's own data (Home Media's settings, Find torrents, the music player; never
+    the Home Media sign-in or the pairing), in one more entry of the zip that official NewPipe
+    never looks at; Import database brings it back if you say so; and a row of its own brings it
+    without touching the library. Also mends NewPipe's settings import, which loses every decimal
+    setting (playback speed, pitch) and keeps the update check's time as the wrong kind of
+    number."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    manager = java + "settings/export/ImportExportManager.kt"
+    # the export: our entry after NewPipe's three
+    edit(manager,
+         "                    .`object`(preferences.all)\n"
+         "                    .done()\n"
+         "            }\n",
+         "                    .`object`(preferences.all)\n"
+         "                    .done()\n"
+         "            }\n"
+         "\n"
+         "            // NewPipe Sync: its own data, as chosen (backup/Backup), in an entry of its own\n"
+         "            // that official NewPipe never looks at; and what kind of number each setting is\n"
+         "            org.schabi.newpipe.backup.Backup.addTo(outZip, preferences)\n")
+    # the settings import: NewPipe takes a setting's kind from what the JSON reader hands back.
+    # A decimal comes back as a Double, for which it has no case (it tests for Float): playback
+    # speed, pitch, the speed step, brightness and the popup's width were dropped. And a whole
+    # number that fits comes back as an Int, also where the setting is a Long: the time of the
+    # next update check, so checking for updates failed after an import. (In NewPipe 0.29.3 and
+    # its dev branch on 2026-12-22. Not reported to TeamNewPipe: the user decides that.)
+    edit(manager,
+         "            for ((key, value) in jsonObject) {\n"
+         "                when (value) {\n",
+         "            // NewPipe Sync: each number as the kind of setting it was (backup/PrefTypes).\n"
+         "            // NewPipe itself drops the decimals here (the reader gives a Double, never a\n"
+         "            // Float: playback speed, pitch) and keeps a Long that fits as an Int.\n"
+         "            val kinds = org.schabi.newpipe.backup.Backup.settingKinds(zipFile, preferences)\n"
+         "            for ((key, parsed) in jsonObject) {\n"
+         "                val value = kinds.typed(key, parsed)\n"
+         "                when (value) {\n")
+    # … which leans on knowing NewPipe's settings that are Longs, for files that don't say
+    # (backup/PrefTypes.KNOWN_LONGS): stop when NewPipe renames one or keeps a new one
+    keys = (np / "app/src/main/res/values/settings_keys.xml").read_text(encoding="utf-8")
+    for name, value in (("update_expiry_key", "update_expiry_key"),
+                        ("kao_last_checked_key", "kao_last_checked"),
+                        ("screen_brightness_timestamp_key", "screen_brightness_timestamp_key")):
+        if f'<string name="{name}">{value}</string>' not in keys:
+            sys.exit(f"apply: NewPipe's setting {name} is no longer called \"{value}\": "
+                     "update KNOWN_LONGS in android/app/.../backup/PrefTypes.java (and here)")
+    longs = {"MainActivity.java": 1, "NewVersionWorker.kt": 1,
+             "player/helper/PlayerHelper.java": 1, "settings/migration/SettingMigrations.java": 1,
+             # not settings: the import itself, the media session, the file writers
+             "settings/export/ImportExportManager.kt": 2,
+             "player/mediasession/MediaSessionPlayerUi.java": 1,
+             "player/mediasession/PlayQueueNavigator.java": 3,
+             "streams/Mp4FromDashWriter.java": 8, "streams/OggFromWebMWriter.java": 1,
+             "streams/WebMWriter.java": 1}
+    ours = ("sync/", "homemedia/", "torrents/", "shuffle/", "music/", "menus/", "backup/")
+    found = {}
+    root = np / java
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.suffix in (".java", ".kt") and not rel.startswith(ours):
+            n = path.read_text(encoding="utf-8").count("putLong(")
+            if n:
+                found[rel] = n
+    if found != longs:
+        changed = sorted(k for k in set(found) | set(longs) if found.get(k) != longs.get(k))
+        sys.exit("apply: NewPipe keeps Longs in other places than it did: " + ", ".join(changed)
+                 + ". If one is a new setting, add its name to KNOWN_LONGS in android/app/.../"
+                 "backup/PrefTypes.java; then bring the list in add_backup up to date.")
+
+    backup = java + "settings/BackupRestoreSettingsFragment.java"
+    # Settings → Backup and restore: Export database first asks what of NewPipe Sync's own goes
+    # into the file, and "Import NewPipe Sync's data only" gets a row
+    edit(backup,
+         "            importExportHelper.onImportPreviousSelected();\n"
+         "            return true;\n"
+         "        });\n",
+         "            importExportHelper.onImportPreviousSelected();\n"
+         "            return true;\n"
+         "        });\n"
+         "\n"
+         "        // NewPipe Sync: Export database asks what of its own goes into the file too, and\n"
+         "        // \"Import NewPipe Sync's data only\" gets a row (backup/BackupUi)\n"
+         "        org.schabi.newpipe.backup.BackupUi.addTo(this);\n")
+    # Import database: before anything is replaced, ask which of NewPipe Sync's own data in the
+    # file to bring (it is brought on the way out, in finishImport: see main(), step 3)
+    edit(backup,
+         "                    .setPositiveButton(R.string.ok, (d, id) ->\n"
+         "                            importDatabase(file, lastImportDataUri))\n",
+         "                    .setPositiveButton(R.string.ok, (d, id) ->\n"
+         "                            // NewPipe Sync: first, which of its own data to bring\n"
+         "                            org.schabi.newpipe.backup.BackupUi.beforeImport(this, file,\n"
+         "                                    () -> importDatabase(file, lastImportDataUri)))\n")
+    # the settings came from another phone: what was that phone's alone goes
+    edit(backup,
+         "                            cleanImport(context, prefs);\n",
+         "                            cleanImport(context, prefs);\n"
+         "                            org.schabi.newpipe.backup.Backup.settingsImported(context);\n")
+    # what the two rows say
+    strings = "app/src/main/res/values/strings.xml"
+    edit(strings,
+         '<string name="import_data_summary">Overrides your current history, subscriptions, '
+         'playlists and (optionally) settings</string>',
+         '<string name="import_data_summary">Overrides your current history, subscriptions, '
+         'playlists and (optionally) settings. Asks before it brings NewPipe Sync\\\'s own '
+         'data</string>')
+    edit(strings,
+         '<string name="export_data_summary">Export history, subscriptions, playlists and '
+         'settings</string>',
+         '<string name="export_data_summary">One file for a new phone: history, subscriptions, '
+         'playlists and settings, and NewPipe Sync\\\'s own data if you say so</string>')
+    with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
+        f.write("-keep class org.schabi.newpipe.backup.** { *; }\n")
 
 
 def xml(s):

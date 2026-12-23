@@ -44,6 +44,8 @@ public final class NpdSync {
 
     /** From {@code App.onCreate}. */
     public static void init(@NonNull final Application app) {
+        // first: it puts settings right that the update check below reads
+        org.schabi.newpipe.backup.Backup.init(app);
         app.registerActivityLifecycleCallbacks(new Foreground(app));
         SelfUpdate.init(app);
         SyncWorker.schedulePeriodic(app);
@@ -77,7 +79,7 @@ public final class NpdSync {
     }
 
     /** Safe on the main thread: reading never waits for a sync (saves replace the file whole). */
-    static boolean isPaired(final Context context) {
+    public static boolean isPaired(final Context context) {
         return SyncState.load(context).pairing != null;
     }
 

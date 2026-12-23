@@ -31,6 +31,8 @@ public final class HomeMedia {
     static final String K_MOVIES_SORT = "movies_sort";
     static final String K_SERVER_ID = "server_id";
     static final String K_FOUND_LAN = "found_lan";   // where it was last found on the Wi-Fi
+    /** Who to sign in as again after an import (backup/BackupData.HOME_SIGN_IN_AGAIN). */
+    static final String K_AGAIN = "sign_in_again";
     static final String USER_AGENT = "Mozilla/5.0 (Linux; Android) NewPipeSync";
 
     private static volatile boolean smartPlay = true;
@@ -38,8 +40,31 @@ public final class HomeMedia {
     private HomeMedia() {
     }
 
-    static SharedPreferences prefs(final Context c) {
+    /** Also read and written by backup/Backup (Export and Import database). */
+    public static SharedPreferences prefs(final Context c) {
         return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Who was signed in on the phone whose export was imported here, while nobody is signed
+     * in on this one yet ("" otherwise). An export never holds the sign-in itself.
+     */
+    static String signInAgainAs(final Context c) {
+        return HomeMediaConfig.isSignedIn() ? "" : prefs(c).getString(K_AGAIN, "");
+    }
+
+    /**
+     * An export's Home Media settings were brought to this phone (backup/Backup): use them
+     * from now on. {@code signedOut}: they name another server, so this phone's sign-in was
+     * dropped; what was saved of the old server's video goes too, as when signing out.
+     */
+    public static void backupBrought(@NonNull final Context context, final boolean signedOut) {
+        final Context app = context.getApplicationContext();
+        apply(app);
+        if (signedOut) {
+            HomeMediaConfig.setKiosks(HomeMediaConfig.ALL_KIOSKS);
+            new Thread(SmartPlay::clearCache, "home-media-clear").start();
+        }
     }
 
     /** At start-up (from ServiceHelper.initService): give the extractor the saved sign-in. */
@@ -133,7 +158,8 @@ public final class HomeMedia {
                          final HomeMediaConfig.Account account) {
         final String id = HomeMediaConfig.serverIdOf(address);   // network: not on the UI thread
         final SharedPreferences.Editor e = prefs(app).edit().putString(K_TOKEN, account.token)
-                .putString(K_USER_ID, account.userId).putString(K_USER, account.userName);
+                .putString(K_USER_ID, account.userId).putString(K_USER, account.userName)
+                .remove(K_AGAIN);
         if (!id.isEmpty()) {
             e.putString(K_SERVER_ID, id);
         }

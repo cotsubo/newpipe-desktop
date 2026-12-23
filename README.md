@@ -28,6 +28,16 @@ What it does:
   you haven't heard lately first and those you just heard last (your watch history), and never
   one artist twice in a row when the playlist allows it. The same order as NewPipe Sync's on the
   phone. Settings → Smart shuffle off makes it plain random.
+- **Music player** (sidebar), as in NewPipe Sync (the same sorting and mixes): the songs in your
+  playlists and watch history, and Home Media's music when you are signed in, sorted by genre.
+  *Play your morning/evening mix* follows what you play at this time of day and what plays now, a
+  few songs of one genre and then one that sounds like it; *Made for you* has a mix of each genre
+  you like, Rediscover and Recently added, and Christmas, Easter and the other holidays in their
+  season (outside it their songs stay out of the mixes). Below: Played lately (a click plays that
+  song's radio), Genres, Your playlists, Your artists and Albums. A bar along the bottom plays on
+  while you use the rest of the app: shuffle, previous, next, repeat, volume, *Up next* (a click
+  on the song opens **Now playing**) and *Play with the picture*. A song's ⋮ menu changes its
+  genre. What you play and the genres you choose stay on this computer; the phone keeps its own.
 - **Home Media** (sidebar): the family's own movies, shows, courses and music on the Jellyfin
   server, as NewPipe Sync shows them on the phone (the same code): Movies (Recently added first,
   each series as one entry, Category and Sort), Continue watching, Saved videos, Courses, Shows,
@@ -160,8 +170,10 @@ sync/      phone sync code shared by the engine and NewPipe Sync, and its tests
 android/   NewPipe Sync: the sync's Android part, added to an official NewPipe release.
            The engine also compiles NewPipe Sync's Home Media and Internet Archive services
            (android/extractor/home, android/extractor/archive), its Saving to Home Media
-           rows (SaveProgress.java) and Find torrents' search engine (android/app/…/torrents:
-           Finder, Sources, Matching, Web, PirateBay): one copy of that code for both apps
+           rows (SaveProgress.java), Find torrents' search engine (android/app/…/torrents:
+           Finder, Sources, Matching, Web, PirateBay) and the music player's sorting and mixes
+           (android/app/…/music: MusicSong, MusicGenres, MusicSeasons, MusicPatterns, MusicMix):
+           one copy of that code for both apps
 docs/      the page the phone pairing code opens (GitHub Pages)
 packaging/ Debian package, macOS app/dmg and Windows installer build scripts, icons
 ```

@@ -17,7 +17,9 @@ function h(tag, attrs, ...kids) {
       if (k === 'class') el.className = v;
       else if (k === 'text') el.textContent = v;
       else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k === 'style' && typeof v === 'object') {
+        for (const [p, x] of Object.entries(v)) { if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x; }
+      }
       else if (k === 'value') el.value = v;
       else if (k === 'checked') el.checked = !!v;
       else if (k === 'src' && tag === 'img') el.setAttribute('src', img(v));
@@ -103,6 +105,18 @@ const ICONS = {
   tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
   stop: 'M6 6h12v12H6z',
   magnet: 'M3 7v6a9 9 0 0 0 18 0V7h-5v6a4 4 0 0 1-8 0V7H3zm13-4v3h5V3h-5zM3 3v3h5V3H3z',
+  music: 'M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z',
+  pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
+  previous: 'M6 6h2v12H6zm3.5 6l8.5 6V6z',
+  repeat: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
+  repeatOne: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z',
+  radio: 'M3.24 6.15C2.51 6.43 2 7.17 2 8v12c0 1.1.89 2 2 2h16c1.11 0 2-.9 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15zM7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm13-8h-2v-2h-2v2H4V8h16v4z',
+  volume: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z',
+  volumeOff: 'M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z',
+  left: 'M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z',
+  right: 'M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  album: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z',
+  video: 'M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM9.5 16.5v-9l7 4.5-7 4.5z',
   folder: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
 };
 
@@ -777,6 +791,7 @@ async function refreshNav() {
     link('#/feed', 'feed', "What's New"),
     ...GROUPS.map((g) => link('#/feed/' + g.uid, null, g.name, 'sub')),
     link('#/trending', 'trending', 'Trending'),
+    link('#/music', 'music', 'Music player'),
     link('#/home', 'movie', 'Home Media'),
     HM.signedIn ? link('#/saves', null, 'Saving to Home Media', 'sub') : null,
     link('#/torrents', 'magnet', 'Find torrents'),
@@ -805,12 +820,13 @@ function markNav() {
 
 const P = {
   player: null, ui: null, video: null, box: null, info: null, active: false,
-  audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0,
+  audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0, wanted: 0,
   // Home Media and Internet Archive: the file or HLS address playing (one of info.player.sources),
   // a quality picked from the menu, and Home Media's play session (for the server's reports)
   source: null, sourceId: null, homeQuality: null, playSession: '', reported: false, reportAt: 0,
 };
-const Q = { items: [], index: -1, name: '' };
+// music: the queue is songs from the music player (music.js), playing as 'sound' or with 'video'
+const Q = { items: [], index: -1, name: '', music: false };
 const playedThisSession = new Set();
 
 function sameVideo(a, b) {
@@ -854,8 +870,10 @@ async function ensurePlayer() {
   let rateTimer;
   v.addEventListener('ratechange', () => {
     clearTimeout(rateTimer);
+    if (Q.music) return;      // songs play at their own speed, whatever videos play at
     rateTimer = setTimeout(() => { if (v.playbackRate > 0 && v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); }, 500);
   });
+  wireMusic(v);
 }
 
 // The mini player button in the player's control bar, next to full screen.
@@ -878,6 +896,7 @@ function playerMsg(content) {
   const box = $('#shaka-box');
   $$('.player-msg', box).forEach((x) => x.remove());
   if (content) box.append(h('div', { class: 'player-msg' }, content));
+  musicMessage(content);
 }
 
 // Which picture format to load. The player keeps one format per resolution and has to be told
@@ -1017,6 +1036,8 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   P.viewed = false;
   P.retried = false;
   P.audioOnly = audioOnly && !!(info.player.dashAudio || info.player.audio);
+  // a song whose picture is turned on (or off) on the video page stays that way for the next ones
+  if (Q.music && info.streamType !== 'AUDIO_STREAM') Q.music = audioOnly ? 'sound' : 'video';
   P.sourceId = sourceId;
   P.source = null;
   P.playSession = Math.random().toString(16).slice(2) + Date.now().toString(16);
@@ -1041,7 +1062,7 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   if (seq !== P.loadSeq) return;
   playerMsg(null);
   applyQuality(info);
-  P.video.playbackRate = S.speed || 1;
+  P.video.playbackRate = Q.music ? 1 : S.speed || 1;
   addTracks(info, seq);
   setMediaSession(info);
   P.video.play().catch(() => { /* waits for a click */ });
@@ -1147,6 +1168,7 @@ function saveProgress(ms) {
 function onEnded() {
   if (P.info && P.info.duration > 0) saveProgress(P.info.duration * 1000);
   homeReport('stop');
+  if (Q.music && M.repeat === 'one') { P.video.currentTime = 0; P.video.play().catch(() => {}); return; }
   playNext(true);
 }
 
@@ -1159,9 +1181,11 @@ function seekTo(sec) {
 
 function setMediaSession(info) {
   if (!('mediaSession' in navigator)) return;
+  const song = Q.music && Q.items[Q.index] && sameVideo(Q.items[Q.index].url, info.url) ? Q.items[Q.index] : null;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: info.title, artist: info.uploader, album: SERVICE_NAMES[info.service] || 'NewPipe',
+      title: song ? songName(song) : info.title, artist: song ? songArtist(song) : info.uploader,
+      album: (song && song.song && song.song.album) || SERVICE_NAMES[info.service] || 'NewPipe',
       artwork: info.thumbnail ? [{ src: new URL(img(info.thumbnail), location.href).href, sizes: '1280x720', type: 'image/jpeg' }] : [],
     });
     const ms = navigator.mediaSession;
@@ -1197,13 +1221,20 @@ async function closePlayer() {
   P.loadSeq++;
   if (P.player) { try { await P.player.unload(); } catch { /* already empty */ } }
   if (P.box) { P.box.hidden = true; P.box.classList.remove('mini'); }
-  Q.items = []; Q.index = -1; Q.name = '';
+  emptyQueue();
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+  syncMusic();
 }
 
 // ---------------------------------------------------------------- queue
 
+function emptyQueue() { Q.items = []; Q.index = -1; Q.name = ''; Q.music = false; }
+
+// Whether the queue's next one plays as sound: as chosen for the music, else as this one does.
+const soundNext = () => (Q.music ? Q.music === 'sound' : P.audioOnly);
+
 function setQueue(items, current, name = '') {
+  Q.music = false;
   Q.items = items.slice();
   Q.index = current ? Q.items.indexOf(current) : 0;
   Q.name = name;
@@ -1213,7 +1244,7 @@ function syncQueue(url) {
   if (Q.index >= 0 && Q.items[Q.index] && sameVideo(Q.items[Q.index].url, url)) return;
   const i = Q.items.findIndex((x) => sameVideo(x.url, url));
   if (i >= 0) Q.index = i;
-  else { Q.items = []; Q.index = -1; Q.name = ''; }
+  else emptyQueue();
 }
 
 function enqueue(item, next) {
@@ -1257,6 +1288,13 @@ function queueMenu(i) {
 }
 
 function nextItem() {
+  if (Q.music) {
+    // the songs of the queue (while the internet is out, those on Home Media), then once more from
+    // the top when the queue repeats; never a related video
+    const after = Q.items.findIndex((x, i) => i > Q.index && playableNow(x));
+    const at = after >= 0 || M.repeat !== 'all' ? after : Q.items.findIndex(playableNow);
+    return at < 0 ? null : { item: Q.items[at], fromQueue: true, at };
+  }
   if (Q.index >= 0 && Q.index + 1 < Q.items.length) return { item: Q.items[Q.index + 1], fromQueue: true };
   if (S.autoplay && P.info) {
     const rel = P.info.related.find((r) => r.type === 'stream' && !isLive(r) && !playedThisSession.has(r.url));
@@ -1273,15 +1311,16 @@ let autoNext = null;
 async function playNext(auto, skipping) {
   const n = nextItem();
   if (!n) { if (!auto) toast('Nothing up next'); return; }
-  if (n.fromQueue) Q.index++;
-  else { Q.items = []; Q.index = -1; Q.name = ''; }
-  autoNext = auto ? n.item : null;
+  if (n.fromQueue) Q.index = n.at ?? Q.index + 1;
+  else emptyQueue();
+  autoNext = auto || Q.music ? n.item : null;
   if (location.hash.startsWith('#/watch')) {
+    if (Q.music) nextAudioOnly = soundNext();
     const href = watchHref(n.item.url);
     // a skipped video leaves no page behind for Back to return to
     if (skipping && location.hash !== href) { replacingEntry = true; location.replace(href); }
     else go(href);
-  } else await playInBackground(n.item, P.audioOnly, true);
+  } else await playInBackground(n.item, soundNext(), true);
 }
 
 function skipUnplayable(url, e) {
@@ -1289,6 +1328,7 @@ function skipUnplayable(url, e) {
   autoNext = null;
   if (!it || !(e.status === 403 || e.status === 404)) return false;
   playedThisSession.add(it.url); // so autoplay does not pick it again
+  if (Q.music && ++M.skipped >= Q.items.length) return false;     // a repeating queue ends here too
   if (!nextItem()) return false;
   toast(`Skipped “${it.title || 'a video'}”: ${e.message}`, 6000);
   playNext(true, true);
@@ -1300,8 +1340,8 @@ function playPrevious() {
   if (Q.index > 0) {
     Q.index--;
     const it = Q.items[Q.index];
-    if (location.hash.startsWith('#/watch')) go(watchHref(it.url));
-    else playInBackground(it, P.audioOnly, true);
+    if (location.hash.startsWith('#/watch')) { if (Q.music) nextAudioOnly = soundNext(); go(watchHref(it.url)); }
+    else playInBackground(it, soundNext(), true);
   }
 }
 
@@ -1310,12 +1350,14 @@ let nextAudioOnly = null;
 async function playInBackground(item, audioOnly, keepQueue) {
   if (location.hash.startsWith('#/watch')) {
     // on a video page: just switch to that video (as audio when asked)
-    if (!keepQueue) { Q.items = []; Q.index = -1; Q.name = ''; }
+    if (!keepQueue) emptyQueue();
     nextAudioOnly = audioOnly;
     go(watchHref(item.url));
     return;
   }
-  if (!keepQueue) { Q.items = [item]; Q.index = 0; Q.name = ''; }
+  if (!keepQueue) { emptyQueue(); Q.items = [item]; Q.index = 0; }
+  const wanted = ++P.wanted;
+  const current = () => wanted === P.wanted && P.active;     // (another one may be picked meanwhile)
   try {
     await ensurePlayer();
     undockPlayer();
@@ -1324,12 +1366,16 @@ async function playInBackground(item, audioOnly, keepQueue) {
     P.box.classList.add('mini');
     $('#mini-title').textContent = item.title || 'Loading…';
     playerMsg(h('div', { class: 'spinner' }));
+    syncMusic();
+    if (Q.music && P.video && !P.video.paused) P.video.pause();     // the song you left is over at once
     const info = await streamInfo(item.url);
-    const start = resumePoint(info);
+    if (!current()) return;
+    const start = Q.music ? 0 : resumePoint(info);                   // songs play from the start
     if (!info.progressMs) resumeToast(info, start);
     await startPlayback(info, { startAt: start, audioOnly });
+    syncMusic();
   } catch (e) {
-    if (skipUnplayable(item.url, e)) return;
+    if (!current() || skipUnplayable(item.url, e)) return;
     toast(e.message);
     playerMsg(h('div', { text: e.message }));
   }
@@ -1347,6 +1393,9 @@ const routes = [
   [/^#\/settings$/, (c) => viewSettings(c)],
   [/^#\/downloads$/, (c) => viewDownloads(c)],
   [/^#\/search$/, (c, m, q) => viewSearch(c, q.get('q') || '', q.get('f') || 'all', q.get('s') || 'youtube')],
+  [/^#\/music$/, (c) => viewMusic(c)],
+  [/^#\/music\/list$/, (c, m, q) => viewMusicList(c, q.get('kind') || 'all', q.get('key') || '')],
+  [/^#\/music\/playing$/, (c) => viewNowPlaying(c)],
   [/^#\/home(?:\/(.+))?$/, (c, m) => viewHome(c, m[1] ? decodeURIComponent(m[1]) : null)],
   [/^#\/archive(?:\/(.+))?$/, (c, m) => viewArchive(c, m[1] ? decodeURIComponent(m[1]) : null)],
   [/^#\/saves$/, (c) => viewSaves(c)],
@@ -1393,6 +1442,7 @@ async function render(opts = {}) {
   const q = new URLSearchParams(qs || '');
   if (path !== '#/watch') { undockPlayer(); lastBrowsePage = hash; }
   else if (P.box && P.box.parentElement !== document.body) document.body.append(P.box); // keep playing while the page is rebuilt
+  syncMusic();
   const view = $('#view');
   view.replaceChildren();
   $('#main').scrollTop = 0;
@@ -2302,7 +2352,7 @@ function playlistActions(items, name, more) {
     h('button', { class: 'btn primary', disabled: !streams.length, onclick: () => playFromList(streams, 0, name) }, icon('play', 'i sm'), 'Play all'),
     h('button', { class: 'btn', disabled: !streams.length, title: smart ? 'Songs you haven’t heard lately first, the ones you just heard last, and never one artist twice in a row' : null,
       onclick: (e) => shufflePlay(streams, name, more, e.currentTarget) }, icon('shuffle', 'i sm'), smart ? 'Smart shuffle' : 'Shuffle'),
-    h('button', { class: 'btn', disabled: !streams.length, onclick: () => { Q.items = streams.slice(); Q.index = 0; Q.name = name; playInBackground(streams[0], true, true); } }, icon('headphones', 'i sm'), 'Background'),
+    h('button', { class: 'btn', disabled: !streams.length, onclick: () => { setQueue(streams, streams[0], name); playInBackground(streams[0], true, true); } }, icon('headphones', 'i sm'), 'Background'),
   ];
 }
 
@@ -2587,6 +2637,7 @@ async function viewWatch(ctx, url, t) {
   const same = P.active && P.info && sameVideo(P.info.url, url);
   dockPlayer(slot);
   await ensurePlayer();
+  P.wanted++;
   let info = P.info;
   if (!same) {
     if (P.video && !P.video.paused) P.video.pause();
@@ -2607,7 +2658,7 @@ async function viewWatch(ctx, url, t) {
   drawWatchDetails(main, info);
   drawWatchSide(side, info);
   if (!same) {
-    const start = t ? parseTime(t) : resumePoint(info);
+    const start = t ? parseTime(t) : Q.music ? 0 : resumePoint(info);
     if (!t) resumeToast(info, start);
     const audioOnly = nextAudioOnly ?? !!S.audioOnly;
     nextAudioOnly = null;
@@ -2804,8 +2855,8 @@ function drawQueueList(box, keepScroll, onWatchPage) {
         if (a.closest('.uploader, .meta')) return; // the channel link
         e.preventDefault();
         Q.index = i;
-        if (location.hash.startsWith('#/watch')) go(watchHref(it.url));
-        else playInBackground(it, P.audioOnly, true);
+        if (location.hash.startsWith('#/watch')) { if (Q.music) nextAudioOnly = soundNext(); go(watchHref(it.url)); }
+        else playInBackground(it, soundNext(), true);
       });
     });
     $$('img', r).forEach((img) => { img.draggable = false; });
@@ -2860,7 +2911,8 @@ function minimizePlayer() {
 }
 
 function expandPlayer() {
-  if (P.info) go(watchHref(P.info.url));
+  if (musicBarOn()) go('#/music/playing');
+  else if (P.info) go(watchHref(P.info.url));
 }
 
 function updateMiniBar() {
@@ -2870,6 +2922,7 @@ function updateMiniBar() {
   btn.hidden = n < 2;
   $('.n', btn).textContent = n < 2 ? '' : `${Q.index + 1}/${n}`;
   if (n < 2) toggleMiniQueue(false);
+  syncMusic();
 }
 
 function toggleMiniQueue(show) {
@@ -3413,8 +3466,8 @@ function onKey(e) {
   const v = P.video;
   const onWatch = location.hash.startsWith('#/watch');
   switch (e.key) {
-    case ' ': if (!onWatch || t.tagName === 'BUTTON') return; v.paused ? v.play() : v.pause(); break;
-    case 'k': case 'K': v.paused ? v.play() : v.pause(); break;
+    case ' ': if ((!onWatch && !musicBarOn()) || t.closest('button, a')) return; togglePlay(); break;
+    case 'k': case 'K': togglePlay(); break;
     case 'j': case 'J': v.currentTime = Math.max(0, v.currentTime - 10); break;
     case 'l': case 'L': v.currentTime += 10; break;
     case 'ArrowLeft': if (!onWatch) return; v.currentTime = Math.max(0, v.currentTime - 5); break;
@@ -3478,6 +3531,7 @@ async function boot() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && Date.now() - NET.checkedAt > 60000) checkInternet();
   });
+  buildMusicBar();
   await refreshNav();
   watchFeed();
   if (!location.hash) history.replaceState(null, '', '#/feed');

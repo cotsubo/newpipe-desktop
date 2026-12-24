@@ -445,6 +445,18 @@ public final class RouteTest {
         check("then: plays", v.getInt("http") + " " + sound(v), "200 206");
         check("then: YouTube only past the VPN", vpn.asked, "[]");
         check("then: no more checks", home.count("generate_204"), 1);
+        final String quality = first(get(v.getObject("player").getString("hls")).body());
+        final String piece = first(get(quality).body());
+        final HttpResponse<byte[]> live = WINDOW.send(HttpRequest.newBuilder(URI.create(piece)).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        check("live: a piece of it", live.statusCode() + " " + java.util.Arrays.equals(live.body(), DATA) + " "
+                + live.headers().firstValue("content-type").orElse(null), "200 true audio/aac");
+        check("live: what the player is told of it", WINDOW.send(HttpRequest.newBuilder(URI.create(piece))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding())
+                .headers().firstValue("content-type").orElse(null), "audio/aac");
+        check("live: picture", Server.pieceType(new byte[]{0x47, 0x40, 0}), "video/mp2t");
+        check("live: sound without a tag", Server.pieceType(new byte[]{(byte) 0xff, (byte) 0xf1, 0x50}), "audio/aac");
+        check("live: something else", Server.pieceType(new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p'}), null);
         check("other sites: through the VPN", net.get("https://archive.org/details/x").responseCode() + " "
                 + home.connected.contains("archive.org") + " " + vpn.connected.contains("archive.org"), "200 false true");
 

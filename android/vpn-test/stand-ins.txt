@@ -1,0 +1,249 @@
+As much of Android and NewPipe as VpnRefusal.java touches, for run.sh.
+
+// file: android/os/Handler.java
+package android.os;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/** The main thread, on the test's own clock. */
+public class Handler {
+    public static long now = 1_000_000;
+    private record Job(long at, long number, Runnable what) { }
+    private static final List<Job> JOBS = new ArrayList<>();
+    private static long number;
+
+    public Handler(Looper looper) { }
+
+    public boolean post(Runnable what) { return postDelayed(what, 0); }
+
+    public boolean postDelayed(Runnable what, long ms) { return JOBS.add(new Job(now + ms, number++, what)); }
+
+    public void removeCallbacks(Runnable what) { JOBS.removeIf(j -> j.what == what); }
+
+    /** Lets this much time go by. */
+    public static void pass(long ms) {
+        final long end = now + ms;
+        while (true) {
+            final Job next = JOBS.stream().filter(j -> j.at <= end)
+                    .min(Comparator.comparingLong(Job::at).thenComparingLong(Job::number)).orElse(null);
+            if (next == null) {
+                now = end;
+                return;
+            }
+            JOBS.remove(next);
+            now = Math.max(now, next.at);
+            next.what.run();
+        }
+    }
+}
+// file: android/os/Looper.java
+package android.os;
+public class Looper { public static Looper getMainLooper() { return null; } }
+// file: android/os/SystemClock.java
+package android.os;
+public class SystemClock { public static long elapsedRealtime() { return Handler.now; } }
+// file: android/os/Build.java
+package android.os;
+public class Build {
+    public static class VERSION { public static int SDK_INT = 34; }
+    public static class VERSION_CODES { public static final int N = 24; }
+}
+// file: android/util/Log.java
+package android.util;
+public class Log { public static int i(String tag, String what) { return 0; } }
+// file: android/provider/Settings.java
+package android.provider;
+public class Settings {
+    public static final String ACTION_VPN_SETTINGS = "vpn settings", ACTION_WIRELESS_SETTINGS = "wireless settings";
+}
+// file: android/content/Intent.java
+package android.content;
+public class Intent {
+    public final String what;
+    public Intent(String what) { this.what = what; }
+}
+// file: android/content/ActivityNotFoundException.java
+package android.content;
+public class ActivityNotFoundException extends RuntimeException { }
+// file: android/content/pm/PackageManager.java
+package android.content.pm;
+import android.content.Intent;
+public class PackageManager {
+    public static boolean proton;
+    public Intent getLaunchIntentForPackage(String name) {
+        return proton && name.equals("ch.protonvpn.android") ? new Intent(name) : null;
+    }
+}
+// file: android/content/Context.java
+package android.content;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+public class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public static Intent opened;
+    public Object getSystemService(String name) { return new ConnectivityManager(); }
+    public PackageManager getPackageManager() { return new PackageManager(); }
+    public String getString(int id) { return "text " + id; }
+    public void startActivity(Intent what) { opened = what; }
+}
+// file: android/app/Activity.java
+package android.app;
+import android.view.View;
+public class Activity extends android.content.Context {
+    public final View holder = new View();
+    @SuppressWarnings("unchecked")
+    public <T extends View> T findViewById(int id) { return (T) holder; }
+}
+// file: android/view/View.java
+package android.view;
+public class View {
+    public static final int VISIBLE = 0;
+    public interface OnClickListener { void onClick(View v); }
+    public boolean shown = true;
+    public OnClickListener listener;
+    public boolean isShown() { return shown; }
+    public void setVisibility(int to) { shown = to == VISIBLE; }
+    public void setOnClickListener(OnClickListener to) { listener = to; }
+    public boolean performClick() { listener.onClick(this); return true; }
+}
+// file: android/widget/Button.java
+package android.widget;
+public class Button extends android.view.View {
+    public int text;
+    public android.content.Context getContext() { return org.schabi.newpipe.App.getInstance(); }
+    public void setText(int id) { text = id; }
+}
+// file: android/net/Network.java
+package android.net;
+/** A connection, with all there is to know about it. */
+public class Network {
+    public final String name;
+    public final NetworkCapabilities can = new NetworkCapabilities();
+    public final LinkProperties link = new LinkProperties();
+    public Network(String name) { this.name = name; }
+    @Override public String toString() { return name; }
+}
+// file: android/net/NetworkCapabilities.java
+package android.net;
+public class NetworkCapabilities {
+    public static final int TRANSPORT_VPN = 4, NET_CAPABILITY_VALIDATED = 16;
+    public boolean vpn, checked;
+    public boolean hasTransport(int which) { return which == TRANSPORT_VPN && vpn; }
+    public boolean hasCapability(int which) { return which == NET_CAPABILITY_VALIDATED && checked; }
+}
+// file: android/net/LinkProperties.java
+package android.net;
+import java.util.ArrayList;
+import java.util.List;
+public class LinkProperties {
+    public final List<RouteInfo> routes = new ArrayList<>();
+    public final List<LinkAddress> addresses = new ArrayList<>();
+    public List<RouteInfo> getRoutes() { return routes; }
+    public List<LinkAddress> getLinkAddresses() { return addresses; }
+}
+// file: android/net/RouteInfo.java
+package android.net;
+public class RouteInfo {
+    private final boolean all;
+    /** @param all the way to everything, or only to some addresses of its own */
+    public RouteInfo(boolean all) { this.all = all; }
+    public boolean matches(java.net.InetAddress to) { return all; }
+}
+// file: android/net/LinkAddress.java
+package android.net;
+import java.net.InetAddress;
+public class LinkAddress {
+    private final String address;
+    public LinkAddress(String address) { this.address = address; }
+    public InetAddress getAddress() {
+        try { return InetAddress.getByName(address); } catch (java.io.IOException e) { throw new RuntimeException(e); }
+    }
+}
+// file: android/net/ConnectivityManager.java
+package android.net;
+import java.util.ArrayList;
+import java.util.List;
+public class ConnectivityManager {
+    public static class NetworkCallback {
+        public void onAvailable(Network network) { }
+        public void onCapabilitiesChanged(Network network, NetworkCapabilities can) { }
+    }
+    public static Network active;
+    public static final List<NetworkCallback> WATCHING = new ArrayList<>();
+    public Network getActiveNetwork() { return active; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) { return network.can; }
+    public LinkProperties getLinkProperties(Network network) { return network.link; }
+    public void registerDefaultNetworkCallback(NetworkCallback by) { WATCHING.add(by); }
+    public void unregisterNetworkCallback(NetworkCallback by) { WATCHING.remove(by); }
+}
+// file: androidx/annotation/NonNull.java
+package androidx.annotation;
+public @interface NonNull { }
+// file: androidx/annotation/Nullable.java
+package androidx.annotation;
+public @interface Nullable { }
+// file: androidx/annotation/StringRes.java
+package androidx.annotation;
+public @interface StringRes { }
+// file: androidx/fragment/app/Fragment.java
+package androidx.fragment.app;
+public class Fragment {
+    public boolean resumed = true;
+    public int id;
+    public android.app.Activity activity = new android.app.Activity();
+    public final boolean isResumed() { return resumed; }
+    public final int getId() { return id; }
+    public final android.app.Activity getActivity() { return activity; }
+}
+// file: com/google/android/material/bottomsheet/BottomSheetBehavior.java
+package com.google.android.material.bottomsheet;
+import android.view.View;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+public class BottomSheetBehavior<V extends View> {
+    public static final int STATE_EXPANDED = 3, STATE_COLLAPSED = 4, STATE_HIDDEN = 5;
+    public abstract static class BottomSheetCallback {
+        public abstract void onStateChanged(View sheet, int state);
+        public abstract void onSlide(View sheet, float offset);
+    }
+    private static final Map<View, BottomSheetBehavior<?>> OF = new WeakHashMap<>();
+    private final Set<BottomSheetCallback> callbacks = new LinkedHashSet<>();
+    private int state = STATE_EXPANDED;
+    @SuppressWarnings("unchecked")
+    public static <V extends View> BottomSheetBehavior<V> from(V view) {
+        return (BottomSheetBehavior<V>) OF.computeIfAbsent(view, v -> new BottomSheetBehavior<V>());
+    }
+    public int getState() { return state; }
+    public void setState(int to) { state = to; callbacks.forEach(c -> c.onStateChanged(null, to)); }
+    public void addBottomSheetCallback(BottomSheetCallback by) { callbacks.add(by); }
+}
+// file: org/schabi/newpipe/App.java
+package org.schabi.newpipe;
+public class App extends android.content.Context {
+    private static final App INSTANCE = new App();
+    public static App getInstance() { return INSTANCE; }
+}
+// file: org/schabi/newpipe/R.java
+package org.schabi.newpipe;
+public class R {
+    public static class id { public static final int fragment_player_holder = 9; }
+    public static class string {
+        public static final int vpn_refused = 1, vpn_refused_proton = 2, vpn_open_proton = 3, vpn_open_settings = 4;
+    }
+}
+// file: org/schabi/newpipe/error/ErrorInfo.java
+package org.schabi.newpipe.error;
+public class ErrorInfo {
+    private final String trace;
+    private final int words;
+    public ErrorInfo(String trace, int words) { this.trace = trace; this.words = words; }
+    public String[] getStackTraces() { return new String[] {trace}; }
+    public CharSequence getMessage(android.content.Context context) { return context.getString(words); }
+}
+// file: org/schabi/newpipe/extractor/exceptions/SignInConfirmNotBotException.java
+package org.schabi.newpipe.extractor.exceptions;
+public class SignInConfirmNotBotException extends Exception { }

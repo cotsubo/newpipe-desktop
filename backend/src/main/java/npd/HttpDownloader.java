@@ -9,7 +9,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -18,7 +17,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
-/** The engine's network access, done the way NewPipe's own DownloaderImpl does it. */
+/**
+ * The engine's network access, done the way NewPipe's own DownloaderImpl does it. Everything the
+ * engine asks of the internet goes through {@link #send}, which knows the way out (Route).
+ */
 public final class HttpDownloader extends Downloader {
     public static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0";
@@ -29,15 +31,43 @@ public final class HttpDownloader extends Downloader {
 
     private static final int ATTEMPTS = 3;
 
-    private final HttpClient client = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .connectTimeout(Duration.ofSeconds(10))
-            .build();
+    private final Route route;
 
     private volatile String restrictedModeCookie;
 
-    public HttpClient client() {
-        return client;
+    /** Sends everything as the system does. */
+    public HttpDownloader() {
+        this(new Route(null));
+    }
+
+    HttpDownloader(final Route route) {
+        this.route = route;
+    }
+
+    Route route() {
+        return route;
+    }
+
+    /**
+     * Sends a request, YouTube's the way YouTube's go now. No second tries, but for one: when the
+     * way past a VPN turns out to be closed, it goes as everything else does.
+     */
+    <T> HttpResponse<T> send(final HttpRequest req, final HttpResponse.BodyHandler<T> answer)
+            throws IOException, InterruptedException {
+        final Route.Way way = route.way(req.uri());
+        try {
+            return send(way, req, answer);
+        } catch (final IOException e) {
+            if (!route.closed(way)) {
+                throw e;
+            }
+            return send(route.way(req.uri()), req, answer);
+        }
+    }
+
+    private <T> HttpResponse<T> send(final Route.Way way, final HttpRequest req, final HttpResponse.BodyHandler<T> answer)
+            throws IOException, InterruptedException {
+        return route.client(way).send(req, answer);
     }
 
     public void setRestrictedMode(final boolean on) {
@@ -74,11 +104,21 @@ public final class HttpDownloader extends Downloader {
         // A dropped or stale connection (common on VPNs) fails at once with "connection reset"
         // or never answers; try again like NewPipe's own HTTP client does.
         final HttpRequest req = b.build();
+        boolean otherWay = false;
         for (int attempt = 1; ; attempt++) {
+            final Route.Way way = route.way(req.uri());
             try {
-                return once(req, request);
+                return once(way, req, request);
+            } catch (final ReCaptchaException e) {
+                // too much from this address: a VPN's many people. (A video's lookup starts over
+                // the other way as a whole: see Server.lookUp.)
+                if (otherWay || route.inLookup() || !Route.isYouTube(req.uri()) || !route.refused(way)) {
+                    throw e;
+                }
+                otherWay = true;
             } catch (final IOException e) {
-                if (attempt >= ATTEMPTS || !Net.retryable(e)) {
+                // (a lookup starts over as a whole, as after a refusal)
+                if (attempt >= ATTEMPTS || (route.closed(way) ? route.inLookup() : !Net.retryable(e))) {
                     throw e;
                 }
                 Net.pause(attempt);
@@ -86,10 +126,11 @@ public final class HttpDownloader extends Downloader {
         }
     }
 
-    private Response once(final HttpRequest req, final Request request) throws IOException, ReCaptchaException {
+    private Response once(final Route.Way way, final HttpRequest req, final Request request)
+            throws IOException, ReCaptchaException {
         final HttpResponse<InputStream> r;
         try {
-            r = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            r = send(way, req, HttpResponse.BodyHandlers.ofInputStream());
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted", e);

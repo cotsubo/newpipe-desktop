@@ -42,7 +42,8 @@ import javax.annotation.Nullable;
  *     <li>the original file, sent as it is (seekable, and the one NewPipe can download), when
  *     the phone can play it;</li>
  *     <li>smaller H.264 copies made on the fly by the server (HLS): 1080p, 720p, 480p, 360p,
- *     only those smaller than the original.</li>
+ *     only those smaller than the original. For sound only, AAC at 128 kbit/s: of a song that is
+ *     AAC itself only when the copy is clearly smaller.</li>
  * </ul>
  * Each stream's id says how many bits per second it needs ("original-2400000",
  * "h264-720-1960000"), which NewPipe Sync's Smart Play uses to plan playback.
@@ -56,6 +57,8 @@ public class HomeStreamExtractor extends StreamExtractor {
             {"360p", 360, 640, 600_000},
     };
     static final int AUDIO_BPS = 160_000;
+    /** The converted sound-only copy. */
+    private static final int SOUND_BPS = 128_000;
     private static final Set<String> PHONE_VIDEO = Set.of("h264", "hevc", "av1", "vp9", "vp8");
     private static final Set<String> PHONE_AUDIO = Set.of(
             "aac", "mp3", "opus", "flac", "vorbis", "alac", "mp2");
@@ -247,9 +250,10 @@ public class HomeStreamExtractor extends StreamExtractor {
         }
         final List<AudioStream> list = new ArrayList<>();
         final JsonObject audio = defaultAudio();
+        boolean copy = audio != null;
         if (HomeItems.isAudio(item) && audio != null) {
-            final MediaFormat format = audioFormat(lower(source.getString("Container", "")),
-                    lower(audio.getString("Codec", "")));
+            final String codec = lower(audio.getString("Codec", ""));
+            final MediaFormat format = audioFormat(lower(source.getString("Container", "")), codec);
             if (format != null) {      // a song or audiobook file the phone plays as it is
                 list.add(new AudioStream.Builder()
                         .setId("original-" + Math.max(audio.getInt("BitRate", 0), 1))
@@ -259,18 +263,23 @@ public class HomeStreamExtractor extends StreamExtractor {
                         .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
                         .setAverageBitrate(audio.getInt("BitRate", 0) / 1000)
                         .build());
+                // NewPipe plays the one with more bits: a song saved from YouTube has 127 kbit/s,
+                // and the server would convert it to 128 each time, for nothing.
+                final int bps = audio.getInt("BitRate", 0);
+                copy = format != MediaFormat.M4A || !"aac".equals(codec)
+                        || bps <= 0 || SOUND_BPS < bps * 0.9;
             }
         }
-        if (audio != null) {           // sound only (background play), converted to AAC
+        if (copy) {                    // sound only (background play), converted to AAC
             list.add(new AudioStream.Builder()
-                    .setId("aac-128000")
+                    .setId("aac-" + SOUND_BPS)
                     .setContent(base + "/Audio/" + getIdQuiet() + "/master.m3u8?MediaSourceId="
                             + source.getString("Id") + "&AudioCodec=aac" + audioIndex(audio)
-                            + "&AudioBitrate=128000&TranscodingMaxAudioChannels=2"
+                            + "&AudioBitrate=" + SOUND_BPS + "&TranscodingMaxAudioChannels=2"
                             + "&SegmentContainer=ts" + common(), true)
                     .setMediaFormat(MediaFormat.M4A)
                     .setDeliveryMethod(DeliveryMethod.HLS)
-                    .setAverageBitrate(128)
+                    .setAverageBitrate(SOUND_BPS / 1000)
                     .build());
         }
         return list;

@@ -4,15 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/.*VERSION = "\(.*\)";/\1/p' backend/src/main/java/npd/Server.java)
-JDK=21
 MODULES=java.base,java.desktop,java.logging,java.net.http,java.scripting,java.sql,jdk.dynalink,jdk.httpserver,jdk.unsupported,jdk.crypto.ec
 WORK=build/mac
 rm -rf "$WORK"
 mkdir -p "$WORK/jdks" dist
 
 fetch_jdk() {  # $1 = aarch64 | x64
-  curl -fsSL --retry 4 -o "$WORK/jdks/$1.tar.gz" \
-    "https://api.adoptium.net/v3/binary/latest/$JDK/ga/mac/$1/jdk/hotspot/normal/eclipse"
+  bash packaging/fetch-jdk.sh mac "$1" "$WORK/jdks/$1.tar.gz"
   mkdir -p "$WORK/jdks/$1"
   tar -xzf "$WORK/jdks/$1.tar.gz" -C "$WORK/jdks/$1" --strip-components 1
 }

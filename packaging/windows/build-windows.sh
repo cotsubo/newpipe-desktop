@@ -5,7 +5,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/.*VERSION = "\(.*\)";/\1/p' backend/src/main/java/npd/Server.java)
-JDK=21
 MODULES=java.base,java.desktop,java.logging,java.net.http,java.scripting,java.sql,jdk.dynalink,jdk.httpserver,jdk.unsupported,jdk.crypto.ec
 WORK=build/windows
 APP=$WORK/app
@@ -26,8 +25,7 @@ rm -rf "$WORK"
 mkdir -p "$APP" "$WORK/jdk" dist
 
 # three downloads and builds that don't wait for each other
-( curl -fsSL --retry 4 -o "$WORK/jdk.zip" \
-    "https://api.adoptium.net/v3/binary/latest/$JDK/ga/windows/x64/jdk/hotspot/normal/eclipse"
+( bash packaging/fetch-jdk.sh windows x64 "$WORK/jdk.zip"
   # (Windows' own tar opens zip files; Git Bash has no unzip, and its own tar can't)
   /c/Windows/System32/tar.exe -xf "$WORK/jdk.zip" -C "$WORK/jdk"
   "$(echo "$WORK"/jdk/*/bin/jlink.exe)" --module-path "$(echo "$WORK"/jdk/*/jmods)" --add-modules "$MODULES" \

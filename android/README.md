@@ -326,7 +326,9 @@ Qualities: the **original** file, sent as it is, when the phone can play it (H.2
 with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS
 segments: this NewPipe's ExoPlayer 2.19 can't read Jellyfin's fragmented-MP4 segments) at 720p,
 480p and 360p (1080p too when the original is bigger or can't be played as it is). Background
-play uses a sound-only AAC stream.
+play of a film uses a sound-only AAC stream the server makes. A song plays as it is; of one that
+is AAC (all that are saved from YouTube) a converted copy is offered only when that is clearly
+smaller, since NewPipe plays the one with more bits and would take "128" over the song's own 127.
 
 **Smart Play** (Settings → Home media, on by default) downloads ahead of the player into a cache
 on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded (its reads

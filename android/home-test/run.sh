@@ -1,7 +1,8 @@
 #!/bin/bash
 # Which way Home Media reaches the family's server (android/extractor/home/.../HomeNetwork.java and
 # HomeMediaConfig.java, shared by the phone and the Mac), on a computer with made-up servers: the
-# home network first, no difference when the internet goes out, Tailscale when away.
+# home network first, no difference when the internet goes out, Tailscale when away. And what the
+# phone is offered of a song there (HomeStreamExtractor.java): the file itself, not a converted copy.
 #
 #   android/home-test/run.sh [engine jar]     (default: built by ./gradlew :backend:fatJar)
 set -euo pipefail
@@ -13,5 +14,7 @@ JAVAC=$(command -v javac || true)
 JAVA=${JAVAC%javac}java
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-"$JAVAC" -encoding UTF-8 -nowarn -cp "$JAR" -d "$WORK" "$HERE/HomeNetworkTest.java"
+"$JAVAC" -encoding UTF-8 -nowarn -cp "$JAR" -d "$WORK" "$HERE/HomeNetworkTest.java" \
+  "$HERE/HomeSongTest.java"
+"$JAVA" -cp "$WORK:$JAR" org.schabi.newpipe.extractor.services.home.HomeSongTest
 "$JAVA" -cp "$WORK:$JAR" org.schabi.newpipe.extractor.services.home.HomeNetworkTest

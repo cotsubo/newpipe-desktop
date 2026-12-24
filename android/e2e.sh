@@ -96,6 +96,8 @@ macsong() { # what the Mac's music player says of a song: macsong <video id> <ex
 
 log "install NewPipe Sync"
 adb install -r "$APK"
+# (Android asks when NewPipe opens, and now and then that question covered the music player below)
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 
 log "it can install its own updates (SelfUpdate: the permissions and the installer's receiver)"
 PKGINFO=$(adb shell dumpsys package "$PKG" | tr -d '\r')

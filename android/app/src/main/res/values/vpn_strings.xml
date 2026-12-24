@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- NewPipe Sync: YouTube refuses a VPN's address (vpn/VpnRefusal). Shown under a video: short -->
+    <string name="vpn_refused_proton" translatable="false">YouTube refuses your VPN\'s address, because many people share it.\n\nTo end this for good, leave NewPipe Sync out of the VPN. In Proton VPN: Settings → Split Tunneling → on, Mode → Exclude, + next to NewPipe Sync, Save. YouTube then sees your own address.\n\nAfter that, this page loads by itself.</string>
+    <string name="vpn_refused" translatable="false">YouTube refuses your VPN\'s address, because many people share it.\n\nTo end this for good, leave NewPipe Sync out of the VPN: look for split tunneling, or excluded apps, in your VPN\'s app. YouTube then sees your own address.\n\nAfter that, this page loads by itself.</string>
+    <string name="vpn_open_proton" translatable="false">Open Proton VPN</string>
+    <string name="vpn_open_settings" translatable="false">VPN settings</string>
+</resources>

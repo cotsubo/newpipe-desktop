@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A stand-in for a VPN's app (phone.sh builds it, also under Proton VPN's package name) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="npd.vpntest" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
+    <application android:label="Test VPN">
+        <activity android:name="npd.vpntest.Main" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name="npd.vpntest.Tunnel" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

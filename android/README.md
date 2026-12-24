@@ -418,6 +418,9 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `../sync/java/npd/sync/MusicLog.java` | the music player's log: how it is kept, and how a phone and the Mac come to hold the same (both apps run it) |
 | `../sync/test/run.sh` | checks that with made-up devices, then phone sync end to end: made-up phones running the phone's sync code against the Mac engine (CI runs it too) |
 | `../sync/test/old-peers.sh` | old and new together: the last released NewPipe Sync with this engine, this NewPipe Sync with the last released engine (CI runs it too) |
+| `app/src/main/…/vpn/` | what a page says and does when YouTube refuses the VPN's address |
+| `vpn-test/run.sh` | checks when such a page loads again by itself, how often, and when not (CI runs it too) |
+| `vpn-test/phone.sh` | checks that with the APK on an emulator and a stand-in VPN (`vpn-test/vpn/`; CI runs it) |
 | `app/src/main/…/menus/` | long-press menus that fit what is held |
 | `app/src/main/…/backup/` | NewPipe Sync's own data in Export and Import database, and the settings import's kinds of number |
 | `backup-test/run.sh`, `backup-test/phone.sh` | check that on a computer, and with the APK on an emulator: exported, wiped, imported (CI runs both) |
@@ -445,7 +448,9 @@ the page after the ones on screen (NewPipe hands it the first page's next page, 
 scrolling played those pages twice); adds Music to the menu and its three screens to the
 manifest, has `Player.updateMetadataWith` tell the music player what started (`PlayLog`),
 has `MediaSourceManager` look up the next three songs and `LoadController` load them (`QueueAhead`),
-and fits the long-press menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
+has `ErrorInfo` and `ErrorPanelHelper` explain a refused VPN (`VpnRefusal`; Proton VPN's package is
+named under `<queries>` in the manifest, so Android says whether it is there); fits the long-press
+menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
 mini player's long-press in `VideoDetailFragment`); has `ImportExportManager` add NewPipe Sync's
 entry to the export and give each imported setting its own kind of number, and
 `BackupRestoreSettingsFragment` ask what to export and what to bring, bring it on the way out of
@@ -645,6 +650,30 @@ The desktop app does the same in its engine (`backend/src/main/java/npd/Ahead.ja
 
 Test: `home-test/phone.sh` plays six songs from a stand-in server, sees four of them loaded and no
 fifth, takes the server away and skips through the three, each there to its end.
+
+## When YouTube refuses your VPN's address
+
+YouTube turns away the addresses that many people share, as a VPN's are ("Sign in to confirm
+you're not a bot"), whoever asks. On a computer NewPipe Desktop then uses the normal connection for
+YouTube (`backend/src/main/java/npd/Route.java`). Android keeps an app in a VPN unless the VPN's own
+app lets it out, and Proton VPN, for one, lets out only the apps you exclude there yourself. So a
+page that YouTube refused while a VPN carries the phone's traffic (`vpn/VpnRefusal.java`) says that
+it is the VPN's address and how to leave NewPipe Sync out of the VPN, once and for good (in Proton
+VPN: Settings → Split Tunneling → on, Mode → Exclude, + next to NewPipe Sync, Save); has a button to
+the VPN's app or Android's VPN settings; and loads again by itself when the phone's connection has
+changed (folded away at the bottom, it waits until it is opened). YouTube then sees the phone's own
+address. With Android's "Block connections without VPN" on, an app that is left out has no internet
+at all.
+
+Without a VPN it says what NewPipe says, and loads again too when the connection changes (from
+Wi-Fi to mobile data, say).
+
+Tests: `vpn-test/run.sh` runs `VpnRefusal.java` on a computer, with a small stand-in for Android and
+its own clock: once for each other connection, never on and on (Android calls some connections
+unchecked for ever), not in the background or folded away, also when the VPN goes on or off while a
+page loads. `vpn-test/phone.sh` is the APK on an emulator with a small stand-in for a VPN's app
+(`vpn-test/vpn/`, also under Proton VPN's package name). The refusal there is YouTube's own: it
+takes GitHub's machines for robots too.
 
 ## Long-press menus
 

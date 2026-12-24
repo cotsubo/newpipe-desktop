@@ -232,6 +232,7 @@ def main():
     #     (android/app/.../menus)
     add_music(np, edit)
     load_queue_ahead(np, edit)
+    explain_refused_vpn(np, edit)
     fit_menus(np, edit)
 
     # 14. one file moves a whole phone: Export and Import database also carry NewPipe Sync's own
@@ -1149,6 +1150,42 @@ def load_queue_ahead(np, edit):
          "        if (item == playQueue.getItem()) {\n"
          "            loadDebounced();    // NewPipe Sync: now the songs after it\n"
          "        }\n")
+
+
+def explain_refused_vpn(np, edit):
+    """A page that YouTube refused because of the VPN's address says so and what ends it, opens the
+    VPN's app, and loads again when the connection has changed (android/app/.../vpn/VpnRefusal)."""
+    java = "app/src/main/java/org/schabi/newpipe/error/"
+    edit(java + "ErrorInfo.kt",
+         "                throwable is SignInConfirmNotBotException ->\n"
+         "                    ErrorMessage(\n",
+         "                throwable is SignInConfirmNotBotException ->\n"
+         "                    // NewPipe Sync: it is the VPN's address\n"
+         "                    org.schabi.newpipe.vpn.VpnRefusal.words().takeIf { it != 0 }\n"
+         "                        ?.let { ErrorMessage(it) } ?: ErrorMessage(\n")
+    edit(java + "ErrorPanelHelper.kt",
+         "        if (errorInfo.openInBrowserUrl != null) {\n"
+         "            errorOpenInBrowserButton.isVisible = true\n",
+         "        // NewPipe Sync: the button for a VPN whose address YouTube refuses\n"
+         "        org.schabi.newpipe.vpn.VpnRefusal.shown(\n"
+         "            fragment,\n"
+         "            errorInfo,\n"
+         "            errorActionButton,\n"
+         "            errorRetryButton\n"
+         "        )\n\n"
+         "        if (errorInfo.openInBrowserUrl != null) {\n"
+         "            errorOpenInBrowserButton.isVisible = true\n")
+    edit(java + "ErrorPanelHelper.kt",
+         "    fun hide() {\n",
+         "    fun hide() {\n"
+         "        // NewPipe Sync: over which connection a page begins to load\n"
+         "        org.schabi.newpipe.vpn.VpnRefusal.loading(fragment)\n")
+    # (Android says whether an app is there only to those that name it)
+    edit("app/src/main/AndroidManifest.xml",
+         "    </queries>\n",
+         "        <!-- NewPipe Sync: its button when YouTube refuses the VPN's address -->\n"
+         "        <package android:name=\"ch.protonvpn.android\" />\n"
+         "    </queries>\n")
 
 
 def fit_menus(np, edit):

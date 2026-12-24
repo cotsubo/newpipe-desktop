@@ -7,9 +7,10 @@
 # The outage is real as far as the phone can tell: its firewall lets nothing past the "home
 # network" (10.0.2.0/24, where this machine is 10.0.2.2), so Android's own check finds no internet.
 # Checks: opened in an outage it goes over to Home Media by itself, finds the server on the Wi-Fi
-# (it is told no home address), and plays a film; it offers the way back when the internet
-# returns; and with mobile data on beside a Wi-Fi without internet, Home Media still goes over
-# the Wi-Fi. Needs adb with one emulator running whose image allows adb root, and python3.
+# (it is told no home address), and plays a film; of a queue of songs it loads the next three
+# (music/QueueAhead), which then play whole with the server gone; it offers the way back when the
+# internet returns; and with mobile data on beside a Wi-Fi without internet, Home Media still goes
+# over the Wi-Fi. Needs adb with one emulator running whose image allows adb root, and python3.
 set -euo pipefail
 APK=$1
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,7 +30,7 @@ fail() {
   echo "--- networks"; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | cut -c1-420 | head -12 || true
   echo "--- settings"; adb shell "ls -la $PREFS; grep -E 'service' $PREFS/home_media.xml $PREFS/${PKG}_preferences.xml*" | cut -c1-200 || true
   echo "--- the app was started"; starts || true
-  echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
+  echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|QueueAhead|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
   exit 1
 }
 screen() { # empty when it can't be read now (it keeps moving)
@@ -44,7 +45,7 @@ shows() { # shows <text> <seconds>: until the screen shows it
   done
   return 1
 }
-tap() { # what shows this text (or is described by it), once it is there
+tap() { # what shows this text (or is described by it; "Play *": begins so), once it is there
   local at
   for _ in $(seq 20); do
     at=$(screen | python3 -c '
@@ -52,7 +53,8 @@ import re, sys
 for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
     for k in ("text", "content-desc"):
         t = re.search(r" " + k + r"=\"([^\"]*)\"", n)
-        if t and t.group(1).strip().lower() == sys.argv[1].lower():
+        said, wanted = t.group(1).strip().lower() if t else "", sys.argv[1].lower()
+        if said and (said.startswith(wanted[:-1]) if wanted.endswith("*") else said == wanted):
             b = [int(v) for v in re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups()]
             print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
             sys.exit()' "$1")
@@ -147,6 +149,35 @@ await 40 playing || fail "the film doesn't play"
 served | grep -q "GET /Videos/.*stream +token" || fail "the film didn't come from the server"
 sleep 3
 adb exec-out screencap -p > "$OUT/film.png"
+
+log "of a queue of songs, the next three load"
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
+adb shell am start -W -n $PKG/org.schabi.newpipe.music.MusicActivity > /dev/null
+tap "Play *" || fail "the music player offers nothing to play"
+songs() { served | grep -oE "GET /Audio/[0-9a-f]+/stream" | sort -u | wc -l | tr -d ' '; }
+four() { [ "$(songs)" -ge 4 ]; }
+await 60 four || fail "$(songs) songs were loaded, not the one playing and the next three"
+sleep 8                                         # the last one to its end, and time for a fifth
+[ "$(songs)" = 4 ] || fail "$(songs) songs were loaded: more than the next three"
+if served | grep -q "GET /Audio/.*m3u8"; then fail "the server was asked to convert a song the phone plays as it is"; fi
+adb exec-out screencap -p > "$OUT/songs.png"
+log "… and play whole with the server gone"
+curl -fsS "http://127.0.0.1:$PORT/test/songs?on=0" > /dev/null
+session() { adb shell dumpsys media_session; }
+title() { session | grep -oE "description=Test Song [0-9]" | head -1; }
+whole() { # the song plays, is not the one before, and is here to its end (150 s)
+  local s; s=$(session)
+  [ "$(grep -oE "description=Test Song [0-9]" <<< "$s" | head -1)" != "$1" ] || return 1
+  grep -qE "state=(PLAYING\(3\)|3), position=[0-9]+, buffered position=1[45][0-9]{4}," <<< "$s"
+}
+for n in 1 2 3; do
+  WAS=$(title)
+  [ -n "$WAS" ] || fail "no song is playing"
+  adb shell cmd media_session dispatch next
+  await 15 whole "$WAS" || { session | grep -E "state=|description=" || true; fail "song $n after the first doesn't play without the server"; }
+  log "   … ${WAS#description=}, then $(title | cut -d= -f2)"
+done
+curl -fsS "http://127.0.0.1:$PORT/test/songs?on=1" > /dev/null
 
 log "the internet comes back"
 adb shell input keyevent KEYCODE_MEDIA_PAUSE

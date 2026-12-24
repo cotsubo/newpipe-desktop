@@ -231,6 +231,7 @@ def main():
     # 13. the music player (android/app/.../music), and long-press menus that fit what is held
     #     (android/app/.../menus)
     add_music(np, edit)
+    load_queue_ahead(np, edit)
     fit_menus(np, edit)
 
     # 14. one file moves a whole phone: Export and Import database also carry NewPipe Sync's own
@@ -1078,6 +1079,76 @@ def add_music(np, edit):
     with open(np / "app/proguard-rules.pro", "a", encoding="utf-8") as f:
         f.write("-keep class org.schabi.newpipe.music.** { *; }\n"
                 "-keep class org.schabi.newpipe.menus.** { *; }\n")
+
+
+def load_queue_ahead(np, edit):
+    """The song playing and the next three of any queue that plays as sound are loaded whole
+    (android/app/.../music/QueueAhead). ExoPlayer loads a queue in order by itself; NewPipe lets
+    it 50 seconds ahead and looks up one song ahead: here it gets more room, and more songs."""
+    java = "app/src/main/java/org/schabi/newpipe/player/"
+    load = java + "helper/LoadController.java"
+    edit(load,
+         "    private boolean preloadingEnabled = true;\n",
+         "    private boolean preloadingEnabled = true;\n"
+         "    // NewPipe Sync: whether what loads now has a picture (music/QueueAhead)\n"
+         "    private boolean pictures = true;\n")
+    edit(load,
+         "    @Override\n"
+         "    public boolean shouldContinueLoading(final long playbackPositionUs,\n",
+         "    @Override\n"
+         "    public void onTracksSelected(\n"
+         "            final com.google.android.exoplayer2.Timeline timeline,\n"
+         "            final com.google.android.exoplayer2.source.MediaPeriodId period,\n"
+         "            final com.google.android.exoplayer2.Renderer[] renderers,\n"
+         "            final com.google.android.exoplayer2.source.TrackGroupArray groups,\n"
+         "            final com.google.android.exoplayer2.trackselection.ExoTrackSelection[] chosen) {\n"
+         "        pictures = false;\n"
+         "        for (int i = 0; i < renderers.length; i++) {\n"
+         "            pictures |= chosen[i] != null && renderers[i].getTrackType()\n"
+         "                    == com.google.android.exoplayer2.C.TRACK_TYPE_VIDEO;\n"
+         "        }\n"
+         "        super.onTracksSelected(timeline, period, renderers, groups, chosen);\n"
+         "    }\n\n"
+         "    @Override\n"
+         "    public boolean shouldContinueLoading(final long playbackPositionUs,\n")
+    edit(load,
+         "        return super.shouldContinueLoading(\n"
+         "                playbackPositionUs, bufferedDurationUs, playbackSpeed);\n",
+         "        // NewPipe Sync: sound loads further, into the next songs of the queue\n"
+         "        return super.shouldContinueLoading(\n"
+         "                playbackPositionUs, bufferedDurationUs, playbackSpeed)\n"
+         "                || org.schabi.newpipe.music.QueueAhead.mayLoad(pictures,\n"
+         "                        getAllocator().getTotalBytesAllocated());\n")
+    queue = java + "playback/MediaSourceManager.java"
+    edit(queue,
+         "    private static final int MAXIMUM_LOADER_SIZE = WINDOW_SIZE * 2 + 1;\n",
+         "    // (NewPipe Sync: and the songs loaded ahead)\n"
+         "    private static final int MAXIMUM_LOADER_SIZE = WINDOW_SIZE * 2 + 1\n"
+         "            + org.schabi.newpipe.music.QueueAhead.SONGS;\n")
+    edit(queue,
+         "        for (final PlayQueueItem item : itemsToLoad.neighbors) {\n"
+         "            maybeLoadItem(item);\n"
+         "        }\n",
+         "        for (final PlayQueueItem item : itemsToLoad.neighbors) {\n"
+         "            maybeLoadItem(item);\n"
+         "        }\n"
+         "        // NewPipe Sync: the next songs too, once the one to play now has been looked up\n"
+         "        if (!isCorrectionNeeded(itemsToLoad.center)) {\n"
+         "            for (final PlayQueueItem item : org.schabi.newpipe.music.QueueAhead\n"
+         "                    .next(playbackListener, playQueue)) {\n"
+         "                maybeLoadItem(item);\n"
+         "            }\n"
+         "        }\n")
+    edit(queue,
+         "            playlist.update(itemIndex, mediaSource, removeMediaSourceHandler,\n"
+         "                    this::maybeSynchronizePlayer);\n"
+         "        }\n",
+         "            playlist.update(itemIndex, mediaSource, removeMediaSourceHandler,\n"
+         "                    this::maybeSynchronizePlayer);\n"
+         "        }\n"
+         "        if (item == playQueue.getItem()) {\n"
+         "            loadDebounced();    // NewPipe Sync: now the songs after it\n"
+         "        }\n")
 
 
 def fit_menus(np, edit):

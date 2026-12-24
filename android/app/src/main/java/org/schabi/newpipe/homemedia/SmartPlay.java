@@ -321,8 +321,10 @@ public final class SmartPlay {
         reportPlayback(exo);
         if (p == null || !HomeMedia.smartPlayOn(appContext)
                 || !p.isFor(currentItem(exo)) || p.uri.equals(userPlaysAnyway)) {
-            if (autoPaused && p == null) {
-                resume(exo);                        // nothing to wait for any more
+            if (autoPaused && (p == null || !p.isFor(currentItem(exo)))) {
+                // Nothing to wait for any more: the download goes on to another item only when
+                // this one is here whole (music/QueueAhead loads the next songs).
+                resume(exo);
             }
             return;
         }

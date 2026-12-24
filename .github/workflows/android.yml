@@ -90,7 +90,8 @@ jobs:
   # The APK on an Android emulator, signed with a throwaway key just for this. Three tests, side
   # by side: against the Mac engine (on this machine) it pairs and syncs both ways by itself,
   # the library and the music player's log (android/e2e.sh); when the internet goes out at home
-  # it goes over to Home Media and plays a film over the Wi-Fi (android/home-test/phone.sh); and
+  # it goes over to Home Media, plays a film over the Wi-Fi, and loads a queue's next three songs,
+  # which play on without the server (android/home-test/phone.sh); and
   # a phone in use is exported, wiped and imported again, with its settings and NewPipe Sync's
   # own data (android/backup-test/phone.sh).
   e2e:

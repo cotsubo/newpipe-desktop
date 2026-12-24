@@ -56,7 +56,10 @@ const CAPS = (() => {
   ].filter(Boolean).join(',');
 })();
 
-const streamInfo = (url, fresh) => api('stream', { url, caps: CAPS, fresh: fresh ? 1 : null });
+const streamInfo = (url, fresh) => api('stream', { url, caps: CAPS, fresh: fresh ? 1 : null }).then((info) => {
+  if (info.news) toast(info.news, 10000, { label: 'Settings', run: () => go('#/settings') });   // (once: Route.java)
+  return info;
+});
 
 // Material Design icons (Apache License 2.0)
 const ICONS = {
@@ -152,7 +155,7 @@ const go = (hash) => { if (location.hash === hash) render(); else location.hash 
 // ==================================================================== api
 
 class ApiError extends Error {
-  constructor(message, status, kind) { super(message); this.status = status; this.kind = kind; }
+  constructor(message, status, kind, route) { super(message); this.status = status; this.kind = kind; this.route = route; }
 }
 
 async function api(path, params, body) {
@@ -179,7 +182,7 @@ async function api(path, params, body) {
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
   if (!r.ok) {
     if (r.status >= 500 && !path.startsWith('home')) suspectOutage();
-    throw new ApiError((data && data.error) || `Request failed (${r.status})`, r.status, data && data.kind);
+    throw new ApiError((data && data.error) || `Request failed (${r.status})`, r.status, data && data.kind, data && data.route);
   }
   return data;
 }
@@ -436,8 +439,48 @@ function openExternal(url) {
   post('open', { url }).catch((e) => toast(e.message));
 }
 
+// YouTube refuses the connection, not the video (the engine's Route.java). With a VPN on, it is
+// the VPN's address that it refuses, and its requests can go around the VPN.
+const canGoAround = (route) => !!route && route.vpn && route.aroundVpn !== 'on';
+
+async function goAround(then) {
+  try { await post('route', { aroundVpn: 'on' }); } catch (e) { toast(e.message); return; }
+  toast('Whenever YouTube refuses your VPN’s address, NewPipe now uses your normal connection for YouTube.', 8000,
+    { label: 'Settings', run: () => go('#/settings') });
+  then();
+}
+
+const robotTitle = (e) => e.route && e.route.vpn && e.route.why !== 'both' ? 'YouTube refuses your VPN’s address' : 'YouTube refuses this connection';
+
+function robotCard(e, retry) {
+  const around = canGoAround(e.route);
+  const card = h('div', { class: 'error-card' },
+    h('h3', { text: robotTitle(e) }),
+    h('div', { class: 'muted', text: e.message }),
+    around ? h('div', { class: 'muted', style: { marginTop: '8px' }, text: 'YouTube and your internet provider then see what NewPipe loads from YouTube. Everything else stays in the VPN.' }) : null,
+    h('div', { class: 'error-acts' },
+      around ? h('button', { class: 'btn red', onclick: () => goAround(retry || render) }, 'Use my normal connection for YouTube') : null,
+      retry ? h('button', { class: 'btn', onclick: retry }, icon('refresh', 'i sm'), 'Try again') : null));
+  if (retry) retryOnReturn(card, retry);
+  return card;
+}
+
+// Try again when the window comes back to the front: the VPN or the network may be another by now.
+function retryOnReturn(card, retry) {
+  const since = Date.now();
+  const back = () => {
+    if (card.isConnected && (document.hidden || Date.now() - since < 5000)) return;
+    window.removeEventListener('focus', back);
+    document.removeEventListener('visibilitychange', back);
+    if (card.isConnected) retry();
+  };
+  window.addEventListener('focus', back);
+  document.addEventListener('visibilitychange', back);
+}
+
 function errorCard(e, retry) {
-  const title = e.status === 429 ? 'YouTube wants a break' : e.status === 403 ? 'Not available'
+  if (e.kind === 'RobotCheck') return robotCard(e, retry);
+  const title = e.status === 403 ? 'Not available'
     : e.status === 404 ? 'Not found' : e.status === 0 ? 'Engine stopped' : 'Something went wrong';
   return h('div', { class: 'error-card' }, h('h3', { text: title }), h('div', { class: 'muted', text: e.message || String(e) }),
     retry ? h('button', { class: 'btn', style: { marginTop: '14px' }, onclick: retry }, icon('refresh', 'i sm'), 'Try again') : null);
@@ -1120,6 +1163,7 @@ async function onPlayerError(err) {
     return;
   }
   // Stream addresses expire after a few hours: fetch fresh ones once and carry on.
+  let refused = null;
   if (P.info && !list && !P.retried && (err.code === 1001 || err.code === 1002 || err.code === 1003)) {
     P.retried = true;
     const at = P.video.currentTime;
@@ -1131,14 +1175,20 @@ async function onPlayerError(err) {
       playerMsg(null);
       P.video.play().catch(() => {});
       return;
-    } catch (e2) { console.warn('retry failed', e2); }
+    } catch (e2) {
+      console.warn('retry failed', e2);
+      if (e2.kind === 'RobotCheck') refused = e2;
+    }
   }
   const who = P.info && P.info.service === 'home' ? 'Your home media server' : P.info && P.info.service === 'archive' ? 'archive.org' : 'YouTube';
-  const msg = err.code === 1001 ? `${who} refused the video data (HTTP ${status || 'error'}).`
+  const msg = refused ? refused.message : err.code === 1001 ? `${who} refused the video data (HTTP ${status || 'error'}).`
     : err.code === 4032 || err.code === 3016 ? 'This video’s format cannot be played on this system.'
       : (err.message || `Playback failed (code ${err.code}).`);
+  // (videos can be looked up through this VPN, but not loaded)
+  const route = refused ? refused.route : who === 'YouTube' && err.code === 1001 ? await api('route').catch(() => null) : null;
   playerMsg([h('div', { text: msg }),
     h('div', { style: { display: 'flex', gap: '8px' } },
+      canGoAround(route) ? h('button', { class: 'btn red', onclick: () => goAround(() => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); }) }, 'Use my normal connection for YouTube') : null,
       h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); } }, 'Try again'),
       !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
 }
@@ -1377,7 +1427,8 @@ async function playInBackground(item, audioOnly, keepQueue) {
     syncMusic();
   } catch (e) {
     if (!current() || skipUnplayable(item.url, e)) return;
-    toast(e.message);
+    if (canGoAround(e.route)) toast(e.message, 15000, { label: 'Use my normal connection', run: () => goAround(() => playInBackground(item, audioOnly, true)) });
+    else toast(e.message);
     playerMsg(h('div', { text: e.message }));
   }
 }
@@ -2650,7 +2701,7 @@ async function viewWatch(ctx, url, t) {
       if (!ctx.alive()) return;
       P.active = false;
       if (skipUnplayable(url, e)) return;
-      playerMsg(h('div', { text: e.message }));
+      playerMsg(h('div', { text: e.kind === 'RobotCheck' ? robotTitle(e) : e.message }));
       throw e;
     }
     if (!ctx.alive()) return;
@@ -2938,8 +2989,25 @@ function toggleMiniQueue(show) {
 
 // ---------------------------------------------------------------- Settings
 
+// Settings: YouTube's requests around a VPN whose address it refuses, and which way they go now.
+function routeRow(row, st) {
+  const now = h('div', { class: 'd' });
+  const draw = (s) => {
+    now.textContent = s.around ? `Right now YouTube goes around your VPN, since ${new Date(s.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+      : s.vpn ? 'Right now YouTube goes through your VPN.' : 'Right now no VPN is on.';
+  };
+  const box = h('input', { type: 'checkbox', checked: st.aroundVpn === 'on', onchange: async () => {
+    try { draw(await post('route', { aroundVpn: box.checked ? 'on' : 'off' })); } catch (e) { box.checked = !box.checked; toast(e.message); }
+  } });
+  draw(st);
+  const el = row('Go around a VPN that YouTube refuses', 'YouTube doesn’t play videos to the addresses of many VPNs. NewPipe then uses your normal internet connection for YouTube, and for nothing else; YouTube and your internet provider see what it loads there. The VPN gets another try every few hours, and whenever your connection changes.', box);
+  el.firstElementChild.append(now);
+  return el;
+}
+
 async function viewSettings(ctx) {
   const st = await api('stats');
+  const way = await api('route');
   S = await api('settings');
   const row = (label, desc, control) => h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { text: label }), desc ? h('div', { class: 'd', text: desc }) : null), control);
   const toggle = (key) => h('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => setSetting(key, e.target.checked) });
@@ -3011,6 +3079,7 @@ async function viewSettings(ctx) {
       h('h2', { text: 'Content' }),
       row('Content country', 'Changes Trending and some search results.', select('country', COUNTRIES)),
       row('YouTube restricted mode', 'Hides videos that may be mature.', toggle('restricted')),
+      routeRow(row, way),
       row('Show comments', null, toggle('showComments'))),
     h('section', {},
       h('h2', { text: "What's New" }),

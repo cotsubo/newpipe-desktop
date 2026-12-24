@@ -49,7 +49,7 @@ public final class Main {
         System.setProperty("org.sqlite.tmpdir", nativeDir.toString());
 
         final Settings settings = new Settings(dataDir.resolve("settings.json"));
-        final HttpDownloader downloader = new HttpDownloader();
+        final HttpDownloader downloader = new HttpDownloader(new Route(dataDir.resolve("youtube-route.json")));
         downloader.setRestrictedMode(settings.bool("restricted"));
         NewPipe.init(downloader, new Localization("en", "US"), new ContentCountry("US"));
         Server.applyLocalization(settings);

@@ -26,8 +26,6 @@ import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
-import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
-import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.schabi.newpipe.extractor.kiosk.KioskInfo;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
@@ -287,11 +285,11 @@ final class Server {
         }
         int code = 500;
         String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-        if (e instanceof ReCaptchaException || e instanceof SignInConfirmNotBotException) {
+        final boolean robotCheck = downloader.route().toBlame(e);
+        if (robotCheck) {
             code = 429;
-            msg = "YouTube is asking this connection to prove it is not a robot. Wait a few"
-                    + " minutes and try again.";
-        } else if (e instanceof AgeRestrictedContentException) {
+            msg = downloader.route().words();
+        } else if (e instanceof AgeRestrictedContentException || msg.contains("Sign in to confirm your age")) {
             code = 403;
             msg = "This video is age-restricted, and YouTube only shows it to signed-in accounts.";
         } else if (e instanceof PrivateContentException) {
@@ -336,7 +334,10 @@ final class Server {
         }
         final JsonObject o = new JsonObject();
         o.put("error", msg);
-        o.put("kind", e.getClass().getSimpleName());
+        o.put("kind", robotCheck ? "RobotCheck" : e.getClass().getSimpleName());
+        if (robotCheck) {
+            o.put("route", downloader.route().status());
+        }
         try {
             sendJson(r.ex, code, o);
         } catch (final IOException ignored) {
@@ -424,6 +425,13 @@ final class Server {
                 ok(r, obj("ok", true));
             }
             case "/api/settings" -> settingsRoute(r);
+            case "/api/route" -> {
+                // which way YouTube's requests go; POST {aroundVpn: on | off}: may they go around a VPN
+                if ("POST".equals(r.ex.getRequestMethod())) {
+                    downloader.route().choose(r.json().getString("aroundVpn"));
+                }
+                ok(r, downloader.route().status());
+            }
             case "/api/suggest" -> suggest(r);
             case "/api/search" -> search(r);
             case "/api/search/more" -> searchMore(r);
@@ -994,14 +1002,32 @@ final class Server {
      * after its first minute (see {@link SessionCheck}).
      */
     private StreamInfo lookUp(final String url, final boolean skipCheck) throws Exception {
-        StreamInfo i = StreamInfo.getInfo(YT, url);
+        StreamInfo i = askYouTube(url);
         for (int n = 1; !skipCheck && n < SessionCheck.MAX_SESSIONS
-                && SessionCheck.restricted(i, downloader.client()); n++) {
+                && SessionCheck.restricted(i, downloader); n++) {
             System.err.println("YouTube gave " + i.getId() + " a one-minute session; looking it up again ("
                     + n + ")");
-            i = StreamInfo.getInfo(YT, url);
+            i = askYouTube(url);
         }
         return i;
+    }
+
+    /** One lookup; if YouTube refuses the connection it came over, another one the other way, if there is one (Route). */
+    private StreamInfo askYouTube(final String url) throws Exception {
+        final Route route = downloader.route();
+        for (int n = 1; ; n++) {
+            final Route.Way way = route.now();
+            try {
+                final StreamInfo i = route.through(way, () -> StreamInfo.getInfo(YT, url));
+                route.remember(way, i);
+                return i;
+            } catch (final Exception e) {
+                // (no answer: once more too, if that way was closed in the meantime)
+                if (n > 3 || !(Route.refusal(e) ? route.refused(way) : e instanceof IOException && !way.equals(route.now()))) {
+                    throw e;
+                }
+            }
+        }
     }
 
     private final Map<String, Object> refreshLocks = new java.util.concurrent.ConcurrentHashMap<>();
@@ -1143,6 +1169,7 @@ final class Server {
         o.put("progressMs", settings.bool("resumePlayback") ? db.progressOf(i.getUrl()) : 0);
         o.put("subscribed", db.isSubscribed(i.getUploaderUrl()));
         o.put("item", Items.stream(toItem(i)));
+        o.put("news", downloader.route().news());
         ok(r, o);
     }
 
@@ -1306,7 +1333,7 @@ final class Server {
         }
         b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
         try {
-            return downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+            return downloader.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
         } catch (final IOException e) {
             MacHome.forgetAddress();   // the network changed: look for the server again next time
             throw e;
@@ -1327,7 +1354,7 @@ final class Server {
         final double seconds = Math.max(1, Double.parseDouble(r.need("d")));
         long size = ahead.sizeOf("ia" + URI.create("https://archive.org/" + path).getPath());
         if (size <= 0) {
-            final HttpResponse<Void> head = downloader.client().send(HttpRequest.newBuilder(
+            final HttpResponse<Void> head = downloader.send(HttpRequest.newBuilder(
                             URI.create("https://archive.org/" + path)).timeout(Duration.ofSeconds(20))
                     .header("User-Agent", HttpDownloader.USER_AGENT)
                     .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
@@ -1376,7 +1403,7 @@ final class Server {
             b.header("Range", range);
         }
         b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
-        return downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+        return downloader.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 
     /** A Home Media video as Move to… needs it: what it is now, and the name to file a movie under. */
@@ -1694,8 +1721,8 @@ final class Server {
 
     /**
      * Video and audio for the player, by stream name. If YouTube refuses the address (it expired,
-     * or the session turned out to stop after a minute), look the video up again and retry once,
-     * so the player never sees the refusal.
+     * or the session turned out to stop after a minute), look the video up again and retry, so the
+     * player never sees the refusal; if it refuses the fresh address too, the same past a VPN.
      */
     private void media(final Req r) throws Exception {
         final String id = r.need("v");
@@ -1708,15 +1735,19 @@ final class Server {
 
     private HttpResponse<InputStream> youTube(final String id, final String key, final String range,
                                               final boolean head) throws Exception {
-        final long started = System.currentTimeMillis();
-        HttpResponse<InputStream> up = fetchMedia(mediaAddress(id, key, 0), range, head);
-        if (up.statusCode() == 403 || up.statusCode() == 410) {
+        String url = mediaAddress(id, key, 0);
+        for (int n = 1; ; n++) {
+            final long asked = System.currentTimeMillis();
+            final HttpResponse<InputStream> up = fetchMedia(url, range, head);
+            if (up.statusCode() != 403 && up.statusCode() != 410
+                    || n > 1 && (n > 3 || !downloader.route().mediaRefused(url))) {
+                return up;
+            }
             up.body().close();
             System.err.println("YouTube refused stream " + key + " of " + id + " (HTTP " + up.statusCode()
                     + "); getting fresh addresses");
-            up = fetchMedia(mediaAddress(id, key, started), range, head);
+            url = mediaAddress(id, key, asked);
         }
-        return up;
     }
 
     private HttpResponse<InputStream> fetchMedia(final String url, final String range, final boolean head)
@@ -1734,7 +1765,7 @@ final class Server {
         // Nothing has gone to the player yet, so a dropped connection can simply be tried again.
         for (int attempt = 1; up == null; attempt++) {
             try {
-                up = downloader.client().send(req, HttpResponse.BodyHandlers.ofInputStream());
+                up = downloader.send(req, HttpResponse.BodyHandlers.ofInputStream());
             } catch (final IOException e) {
                 if (attempt >= 3 || !Net.retryable(e)) {
                     throw e;

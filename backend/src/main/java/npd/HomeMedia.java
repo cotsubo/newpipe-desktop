@@ -373,7 +373,7 @@ final class HomeMedia {
         if (!token.isEmpty()) {
             try {
                 final String base = HomeMediaConfig.address();
-                downloader.client().send(HttpRequest.newBuilder(URI.create(base + "/Sessions/Logout"))
+                downloader.send(HttpRequest.newBuilder(URI.create(base + "/Sessions/Logout"))
                         .timeout(Duration.ofSeconds(5)).header("Authorization", authorization(token))
                         .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
             } catch (final Exception ignored) {
@@ -460,7 +460,7 @@ final class HomeMedia {
             final String base = address();
             final long size = 2_000_000;
             final long start = System.nanoTime();
-            final HttpResponse<InputStream> r = downloader.client().send(HttpRequest.newBuilder(
+            final HttpResponse<InputStream> r = downloader.send(HttpRequest.newBuilder(
                             URI.create(base + "/Playback/BitrateTest?size=" + size)).timeout(Duration.ofSeconds(20))
                     .header("Authorization", authorization(token())).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
             long got = 0;

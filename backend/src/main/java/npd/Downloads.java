@@ -398,7 +398,8 @@ final class Downloads {
                     return;
                 }
                 j.status = "failed";
-                j.error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                j.error = downloader.route().toBlame(e) ? downloader.route().words()
+                        : e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 save();
             }
             System.err.println("download " + j.title + " failed: " + e);
@@ -489,7 +490,7 @@ final class Downloads {
         if (have > 0) {
             b.header("Range", "bytes=" + have + "-");
         }
-        final HttpResponse<InputStream> r = downloader.client().send(b.GET().build(),
+        final HttpResponse<InputStream> r = downloader.send(b.GET().build(),
                 HttpResponse.BodyHandlers.ofInputStream());
         try (InputStream in = r.body()) {
             if (r.statusCode() == 416 && size > 0 && have >= size) {
@@ -772,6 +773,9 @@ final class Downloads {
             if (++refreshes > 3) {
                 throw new IOException("YouTube refused the download (HTTP " + code + ").");
             }
+            if (refreshes == 2) {
+                downloader.route().mediaRefused(old);   // a fresh address was refused as well: maybe the VPN's
+            }
             info = infos.get(j.url, true);
             final Stream again = find(info, what, j.track);
             if (again == null) {
@@ -809,7 +813,7 @@ final class Downloads {
         }
 
         private void whole() throws Exception {
-            final HttpResponse<InputStream> resp = downloader.client().send(HttpRequest.newBuilder(URI.create(url))
+            final HttpResponse<InputStream> resp = downloader.send(HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(40)).header("User-Agent", HttpDownloader.USER_AGENT).GET().build(),
                     HttpResponse.BodyHandlers.ofInputStream());
             if (resp.statusCode() != 200) {
@@ -838,7 +842,7 @@ final class Downloads {
         }
 
         private HttpResponse<InputStream> send(final String u, final long from, final long to) throws Exception {
-            return downloader.client().send(HttpRequest.newBuilder(URI.create(u))
+            return downloader.send(HttpRequest.newBuilder(URI.create(u))
                     .timeout(Duration.ofSeconds(40))
                     .header("User-Agent", HttpDownloader.USER_AGENT)
                     .header("Range", "bytes=" + from + "-" + to)

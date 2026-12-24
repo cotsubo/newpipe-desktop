@@ -9,7 +9,6 @@ import org.schabi.newpipe.extractor.stream.StreamType;
 
 import java.net.URI;
 import java.net.URLDecoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +35,7 @@ final class SessionCheck {
     }
 
     /** True if this lookup's streams will stop being served about a minute in. */
-    static boolean restricted(final StreamInfo info, final HttpClient client) {
+    static boolean restricted(final StreamInfo info, final HttpDownloader downloader) {
         if (info.getStreamType() == StreamType.LIVE_STREAM
                 || info.getStreamType() == StreamType.AUDIO_LIVE_STREAM
                 || info.getDuration() > 0 && info.getDuration() < 75) {
@@ -50,7 +49,7 @@ final class SessionCheck {
                 return true;
             }
         }
-        return probeRefused(info, client);
+        return probeRefused(info, downloader);
     }
 
     static boolean hasExperiment(final String url) {
@@ -75,7 +74,7 @@ final class SessionCheck {
     }
 
     /** Ask for one byte 90 seconds into the audio: a restricted session refuses it with 403. */
-    private static boolean probeRefused(final StreamInfo info, final HttpClient client) {
+    private static boolean probeRefused(final StreamInfo info, final HttpDownloader downloader) {
         for (final AudioStream a : info.getAudioStreams()) {
             final ItagItem i = a.getItagItem();
             if (i == null || a.getDeliveryMethod() != DeliveryMethod.PROGRESSIVE_HTTP
@@ -89,7 +88,7 @@ final class SessionCheck {
             final long atMs = Math.min(90_000, durationMs - 5_000);
             final long offset = i.getContentLength() * atMs / durationMs;
             try {
-                final HttpResponse<Void> r = client.send(HttpRequest.newBuilder(URI.create(a.getContent()))
+                final HttpResponse<Void> r = downloader.send(HttpRequest.newBuilder(URI.create(a.getContent()))
                         .timeout(Duration.ofSeconds(8))
                         .header("User-Agent", HttpDownloader.USER_AGENT)
                         .header("Range", "bytes=" + offset + "-" + offset)

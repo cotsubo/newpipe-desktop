@@ -16,6 +16,15 @@ What it does:
   corner and takes you back to the page you were on, so you can browse while it plays.
   Videos that YouTube dubbed into other languages play in English (or the language you
   choose in Settings), else in their original language.
+- **With a VPN on**: YouTube refuses to play videos to the addresses of many VPNs, because so many
+  people share them ("Sign in to confirm you're not a bot"). NewPipe then offers to use your
+  normal internet connection for YouTube, and for nothing else. Once you have said yes it changes
+  over by itself whenever YouTube refuses, and tries the VPN again every few hours and whenever
+  your connection changes. YouTube and your internet provider then see what NewPipe loads from
+  YouTube; everything else stays in the VPN. Settings → *Go around a VPN that YouTube refuses*
+  shows which way YouTube goes now, and turns it off. It needs Java 19 or newer (the Mac and
+  Windows apps bring theirs; Debian 13 has it), and a VPN whose kill switch is on lets nothing
+  past it: then leave NewPipe out of the VPN in the VPN's own app (split tunneling).
 - **Downloads**, as in NewPipe on Android: a video at any quality up to 4K (picture and sound
   are fetched apart and joined into one MP4 or WebM file), the sound alone (M4A or Opus), or
   captions (SRT or WebVTT). Downloads run three connections at a time, can be paused, and

@@ -98,7 +98,10 @@ adb install -r "$APK" > /dev/null
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
 adb shell svc wifi enable
 adb shell svc data disable
-await 60 validated WIFI || fail "the emulator's Wi-Fi has no internet to begin with"
+if ! await 60 validated WIFI; then       # it comes up without, now and then: join it anew
+  adb shell svc wifi disable; sleep 3; adb shell svc wifi enable
+  await 90 validated WIFI || fail "the emulator's Wi-Fi has no internet to begin with"
+fi
 adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2" || fail "the emulator's Wi-Fi isn't 10.0.2.x"
 
 log "sign in (no home address given: only one for when you are away)"

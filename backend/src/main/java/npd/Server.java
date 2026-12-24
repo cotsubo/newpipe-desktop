@@ -95,6 +95,8 @@ final class Server {
     private final BackupIO backups;
     private final PhoneSync phoneSync;
     private final Upstream upstream;
+    private final Ahead ahead;
+    private volatile Set<String> aheadCaps = Set.of();     // what the window plays (its CAPS)
     private final Internet internet = new Internet();
     private final HomeMedia home;
     private final HomeSaves saves;
@@ -157,6 +159,7 @@ final class Server {
         });
         this.phoneSync = new PhoneSync(db, settings, dataDir, backups, feed::startNew, music);
         this.upstream = new Upstream(dataDir);
+        this.ahead = new Ahead(dataDir.resolve("songs-ahead"), this::songAhead);
     }
 
     String start(final int preferredPort) throws IOException {
@@ -430,6 +433,7 @@ final class Server {
             case "/api/mp3.m3u8" -> archiveMp3(r);
             case "/api/subtitle.vtt" -> subtitle(r);
             case "/api/chapters.vtt" -> chaptersVtt(r);
+            case "/api/ahead" -> ahead(r);
             case "/proxy" -> proxy(r);
             case "/media" -> media(r);
             case "/api/comments" -> comments(r);
@@ -965,7 +969,7 @@ final class Server {
             // Home Media and the Internet Archive: no sessions to check
             final String key = streamUrl(url);
             final Cached<StreamInfo> c = streams.get(key);
-            if (!fresh && c != null && System.currentTimeMillis() - c.at() < 20 * 60_000) {
+            if (!fresh && c != null && (System.currentTimeMillis() - c.at() < 20 * 60_000 || ahead.whole(key))) {
                 return c.value();
             }
             if (svc == Services.HOME_MEDIA) {
@@ -977,7 +981,7 @@ final class Server {
         }
         final String key = streamUrl(url);
         final Cached<StreamInfo> c = streams.get(key);
-        if (!fresh && c != null && System.currentTimeMillis() - c.at() < INFO_TTL_MS) {
+        if (!fresh && c != null && (System.currentTimeMillis() - c.at() < INFO_TTL_MS || ahead.whole(key))) {
             return c.value();
         }
         final StreamInfo i = lookUp(key, !checkSession);
@@ -1284,24 +1288,29 @@ final class Server {
             send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
             return;
         }
-        final String raw = r.ex.getRequestURI().getRawQuery();
+        if (r.b("static") && r.p("MediaSourceId") != null && fromAhead(homeKey(path, r.p("MediaSourceId")), r)) {
+            return;
+        }
+        relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), r.ex.getRequestHeaders().getFirst("Range"),
+                "HEAD".equals(r.ex.getRequestMethod())), r);
+    }
+
+    private HttpResponse<InputStream> homeMedia(final String path, final String raw, final String range,
+                                                final boolean head) throws Exception {
         final String base = home.address();
         final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path + (raw == null ? "" : "?" + raw)))
                 .timeout(Duration.ofSeconds(60))
                 .header("Authorization", home.authorization(home.token()));
-        final String range = r.ex.getRequestHeaders().getFirst("Range");
         if (range != null) {
             b.header("Range", range);
         }
-        b.method("HEAD".equals(r.ex.getRequestMethod()) ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
-        final HttpResponse<InputStream> up;
+        b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
         try {
-            up = downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+            return downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
         } catch (final IOException e) {
             MacHome.forgetAddress();   // the network changed: look for the server again next time
             throw e;
         }
-        relay(up, r);
     }
 
     /**
@@ -1316,13 +1325,17 @@ final class Server {
             throw new IllegalArgumentException("not an archive.org file");
         }
         final double seconds = Math.max(1, Double.parseDouble(r.need("d")));
-        final HttpResponse<Void> head = downloader.client().send(HttpRequest.newBuilder(
-                        URI.create("https://archive.org/" + path)).timeout(Duration.ofSeconds(20))
-                .header("User-Agent", HttpDownloader.USER_AGENT)
-                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
-        final long size = head.headers().firstValueAsLong("content-length").orElse(-1);
-        if (head.statusCode() >= 400 || size <= 0) {
-            throw new IOException("archive.org didn't say how big the file is (HTTP " + head.statusCode() + ")");
+        long size = ahead.sizeOf("ia" + URI.create("https://archive.org/" + path).getPath());
+        if (size <= 0) {
+            final HttpResponse<Void> head = downloader.client().send(HttpRequest.newBuilder(
+                            URI.create("https://archive.org/" + path)).timeout(Duration.ofSeconds(20))
+                    .header("User-Agent", HttpDownloader.USER_AGENT)
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.discarding());
+            size = head.headers().firstValueAsLong("content-length").orElse(-1);
+            if (head.statusCode() >= 400 || size <= 0) {
+                throw new IOException("archive.org didn't say how big the file is (HTTP " + head.statusCode() + ")");
+            }
         }
         final long piece = 2L << 20;
         final StringBuilder m = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:")
@@ -1346,18 +1359,24 @@ final class Server {
             send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
             return;
         }
-        final String raw = r.ex.getRequestURI().getRawQuery();
+        if (fromAhead("ia" + path, r)) {
+            return;
+        }
         final String rawPath = r.ex.getRequestURI().getRawPath();
-        final String after = rawPath.substring(rawPath.indexOf("/ia/download/") + 3);
-        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("https://archive.org" + after
+        relay(archive(rawPath.substring(rawPath.indexOf("/ia/download/") + 3), r.ex.getRequestURI().getRawQuery(),
+                r.ex.getRequestHeaders().getFirst("Range"), "HEAD".equals(r.ex.getRequestMethod())), r);
+    }
+
+    private HttpResponse<InputStream> archive(final String rawPath, final String raw, final String range,
+                                              final boolean head) throws Exception {
+        final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("https://archive.org" + rawPath
                         + (raw == null ? "" : "?" + raw)))
                 .timeout(Duration.ofSeconds(60)).header("User-Agent", HttpDownloader.USER_AGENT);
-        final String range = r.ex.getRequestHeaders().getFirst("Range");
         if (range != null) {
             b.header("Range", range);
         }
-        b.method("HEAD".equals(r.ex.getRequestMethod()) ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
-        relay(downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream()), r);
+        b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
+        return downloader.client().send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
     }
 
     /** A Home Media video as Move to… needs it: what it is now, and the name to file a movie under. */
@@ -1479,8 +1498,130 @@ final class Server {
 
     private void manifest(final Req r) throws Exception {
         final StreamInfo i = info(r.need("url"), false);
+        // a song that was loaded ahead: only that sound, so the player reads what is here
+        final String mine = "yt/" + i.getId() + "/";
+        final String here = r.b("audio") ? ahead.wholeKey(mine) : null;
         send(r.ex, 200, "application/dash+xml",
-                Dash.build(i, mediaPrefix(i), r.b("audio")).getBytes(StandardCharsets.UTF_8));
+                Dash.build(i, mediaPrefix(i), r.b("audio"), here == null ? null : here.substring(mine.length()))
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    // ------------------------------------------------------------------ the next songs, loaded ahead
+
+    /**
+     * The queue's next songs (Ahead). POST {playing, next: [urls], like: the itag playing, caps}
+     * says what they are; the answer, and GET, how far they are.
+     */
+    private void ahead(final Req r) throws Exception {
+        if (!"POST".equals(r.ex.getRequestMethod())) {
+            ok(r, obj("songs", ahead.state(), "here", ahead.here()));
+            return;
+        }
+        final JsonObject j = r.json();
+        final List<String> next = new ArrayList<>();
+        if (j.getArray("next") != null) {
+            for (final Object u : j.getArray("next")) {
+                next.add(aheadUrl(String.valueOf(u)));
+            }
+        }
+        final String playing = j.getString("playing", "");
+        aheadCaps = Set.copyOf(List.of(j.getString("caps", "").split(",")));
+        ok(r, obj("songs", ahead.want(playing.isEmpty() ? "" : aheadUrl(playing), next, j.getString("like")),
+                "here", ahead.here()));
+    }
+
+    /** One name for a song, however its link was written. */
+    private String aheadUrl(final String url) {
+        try {
+            return streamUrl(url);
+        } catch (final Exception e) {
+            return url;                // finding it says what is wrong
+        }
+    }
+
+    private Ahead.Song songAhead(final String url, final String like) throws Exception {
+        final StreamingService svc = Services.forUrl(url);
+        final StreamInfo i = info(url, false);
+        if (i.getStreamType() == StreamType.LIVE_STREAM || i.getStreamType() == StreamType.AUDIO_LIVE_STREAM) {
+            return null;
+        }
+        if (svc == YT) {
+            final AudioStream a = Downloads.soundLike(i, like, settings.str("audioLanguage"));
+            return a == null ? null : song("yt/" + i.getId() + "/" + Dash.key(a),
+                    range -> youTube(i.getId(), Dash.key(a), range, false));
+        }
+        if (svc == Services.HOME_MEDIA) {
+            final JsonObject sound = home.player(i.getId(), aheadCaps).getObject("audio");
+            final String at = sound == null ? "" : sound.getString("url", "");
+            if (!"original".equals(sound == null ? null : sound.getString("kind")) || !at.startsWith("hm/Audio/")) {
+                return null;           // converted by the server while it plays
+            }
+            final int q = at.indexOf('?');
+            final java.util.regex.Matcher m = HOME_SOURCE.matcher(at);
+            final String path = at.substring(2, q);
+            return m.find() ? song(homeKey(path, URLDecoder.decode(m.group(1), StandardCharsets.UTF_8)),
+                    range -> homeMedia(path, at.substring(q + 1), range, false)) : null;
+        }
+        for (final AudioStream a : i.getAudioStreams()) {
+            if (a.isUrl() && a.getContent() != null && a.getContent().startsWith("https://archive.org/download/")) {
+                final URI u = URI.create(a.getContent());
+                return song("ia" + u.getPath(), range -> archive(u.getRawPath(), u.getRawQuery(), range, false));
+            }
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern HOME_SOURCE =
+            java.util.regex.Pattern.compile("[?&]MediaSourceId=([^&]+)");
+
+    private static String homeKey(final String path, final String source) {
+        return "hm" + path.toLowerCase(Locale.ROOT) + "/" + source.toLowerCase(Locale.ROOT);
+    }
+
+    private interface Opener {
+        HttpResponse<InputStream> open(String range) throws Exception;
+    }
+
+    private static Ahead.Song song(final String key, final Opener opener) {
+        return new Ahead.Song() {
+            @Override
+            public String key() {
+                return key;
+            }
+
+            @Override
+            public HttpResponse<InputStream> open(final String range) throws Exception {
+                return opener.open(range);
+            }
+        };
+    }
+
+    /** Answers from a song that was loaded ahead; false: this part of it isn't here. */
+    private boolean fromAhead(final String key, final Req r) throws IOException {
+        final Ahead.Slice s = ahead.slice(key, r.ex.getRequestHeaders().getFirst("Range"));
+        if (s == null) {
+            return false;
+        }
+        final Headers h = r.ex.getResponseHeaders();
+        if (s.mime() != null) {
+            h.set("Content-Type", s.mime());
+        }
+        h.set("Accept-Ranges", "bytes");
+        h.set("Cache-Control", "no-store");
+        if (s.ranged()) {
+            h.set("Content-Range", "bytes " + s.from() + "-" + s.to() + "/" + s.size());
+        }
+        final int code = s.ranged() ? 206 : 200;
+        if ("HEAD".equals(r.ex.getRequestMethod())) {
+            h.set("Content-Length", String.valueOf(s.length()));
+            r.ex.sendResponseHeaders(code, -1);
+            return true;
+        }
+        r.ex.sendResponseHeaders(code, s.length());
+        try (OutputStream o = r.ex.getResponseBody()) {
+            s.copy(o);
+        }
+        return true;
     }
 
     private void chaptersVtt(final Req r) throws Exception {
@@ -1547,7 +1688,8 @@ final class Server {
 
     /** Pass bytes from a YouTube address through, with the range the player asked for. */
     private void proxy(final Req r) throws Exception {
-        relay(fetchMedia(r.need("u"), r), r);
+        relay(fetchMedia(r.need("u"), r.ex.getRequestHeaders().getFirst("Range"),
+                "HEAD".equals(r.ex.getRequestMethod())), r);
     }
 
     /**
@@ -1558,27 +1700,34 @@ final class Server {
     private void media(final Req r) throws Exception {
         final String id = r.need("v");
         final String key = r.need("s");
+        if (!fromAhead("yt/" + id + "/" + key, r)) {
+            relay(youTube(id, key, r.ex.getRequestHeaders().getFirst("Range"),
+                    "HEAD".equals(r.ex.getRequestMethod())), r);
+        }
+    }
+
+    private HttpResponse<InputStream> youTube(final String id, final String key, final String range,
+                                              final boolean head) throws Exception {
         final long started = System.currentTimeMillis();
-        HttpResponse<InputStream> up = fetchMedia(mediaAddress(id, key, 0), r);
+        HttpResponse<InputStream> up = fetchMedia(mediaAddress(id, key, 0), range, head);
         if (up.statusCode() == 403 || up.statusCode() == 410) {
             up.body().close();
             System.err.println("YouTube refused stream " + key + " of " + id + " (HTTP " + up.statusCode()
                     + "); getting fresh addresses");
-            up = fetchMedia(mediaAddress(id, key, started), r);
+            up = fetchMedia(mediaAddress(id, key, started), range, head);
         }
-        relay(up, r);
+        return up;
     }
 
-    private HttpResponse<InputStream> fetchMedia(final String url, final Req r) throws Exception {
+    private HttpResponse<InputStream> fetchMedia(final String url, final String range, final boolean head)
+            throws Exception {
         checkHost(url);
         final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(40))
                 .header("User-Agent", HttpDownloader.USER_AGENT);
-        final String range = r.ex.getRequestHeaders().getFirst("Range");
         if (range != null) {
             b.header("Range", range);
         }
-        final boolean head = "HEAD".equals(r.ex.getRequestMethod());
         b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
         final HttpRequest req = b.build();
         HttpResponse<InputStream> up = null;
@@ -2020,6 +2169,7 @@ final class Server {
         upstream.stop();
         phoneSync.shutdown();
         downloads.shutdown();
+        ahead.shutdown();
         feed.cancelAndWait();
         if (http != null) {
             http.stop(0);

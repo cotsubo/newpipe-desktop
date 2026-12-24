@@ -1111,7 +1111,27 @@ final class Downloads {
 
     /** The audio track to download: as in Settings (English by default), else the original. */
     private String defaultTrack(final StreamInfo info) {
-        final String lang = settings.str("audioLanguage");
+        return trackFor(info, settings.str("audioLanguage"));
+    }
+
+    /**
+     * The sound to load ahead of a video in the queue: in the language of Settings, in the format
+     * that plays now ({@code itag}: this window's player can play it), else M4A, which plays
+     * everywhere.
+     */
+    static AudioStream soundLike(final StreamInfo info, final String itag, final String lang) {
+        final String track = trackFor(info, lang);
+        for (final AudioStream a : info.getAudioStreams()) {
+            if (Dash.usable(a) && downloadable(a) && String.valueOf(a.getItag()).equals(itag)
+                    && (track == null || a.getAudioTrackId() == null || track.equals(a.getAudioTrackId()))) {
+                return a;
+            }
+        }
+        final AudioStream a = bestAudio(info, "m4a", track);
+        return a != null && Dash.usable(a) ? a : null;
+    }
+
+    private static String trackFor(final StreamInfo info, final String lang) {
         AudioStream pick = null;
         int rank = Integer.MAX_VALUE;
         for (final AudioStream a : info.getAudioStreams()) {

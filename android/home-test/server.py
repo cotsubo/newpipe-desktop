@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-A stand-in for the family's Jellyfin server, with one film, to see Home Media work through an
-internet outage without the real server: for the emulator test (phone.sh) and for the Mac's
-window. It also plays "the internet" for the devices' own checks (GET /generate_204), which
-/test/internet?on=0 takes away.
+A stand-in for the family's Jellyfin server, with one film and six songs, to see Home Media work
+through an internet outage without the real server: for the emulator tests (phone.sh, songs.sh)
+and for the Mac's window. It also plays "the internet" for the devices' own checks
+(GET /generate_204), which /test/internet?on=0 takes away; /test/songs?on=0 takes away the
+songs' files (it hangs up), as when the connection drops while a queue plays.
 
     python3 android/home-test/server.py PORT [--discovery]
 
@@ -21,11 +22,14 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = pathlib.Path(__file__).resolve().parent
 FILM = (HERE / "film.mp4").read_bytes()
+SONG = (HERE / "song.m4a").read_bytes()     # 150 seconds of a made-up tune
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 FILM_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TITLE = "Snowed In"
 SECONDS = 40
-STATE = {"internet": True}
+SONG_SECONDS = 150
+SONGS = {f"{n:x}" * 32: f"Test Song {n}" for n in range(1, 7)}
+STATE = {"internet": True, "songs": True}
 LOG = []
 
 
@@ -50,6 +54,23 @@ def film():
             "Path": "/srv/media/movies/Snowed In.mp4", "RunTimeTicks": SECONDS * 10_000_000,
             "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264", "Width": 640,
                               "Height": 360, "BitRate": 100_000}]}],
+    }
+
+
+def song(item):
+    return {
+        "Id": item, "Name": SONGS[item], "SortName": SONGS[item].lower(), "Type": "Audio",
+        "MediaType": "Audio", "IsFolder": False, "ProductionYear": 2026, "Genres": ["Folk"],
+        "Artists": ["The Stand-ins"], "AlbumArtist": "The Stand-ins", "Album": "Made Up",
+        "AlbumId": "ab" * 16, "IndexNumber": int(item[0], 16),
+        "RunTimeTicks": SONG_SECONDS * 10_000_000, "DateCreated": "2026-12-01T00:00:00.0000000Z",
+        "ImageTags": {"Primary": "p"}, "UserData": {"PlaybackPositionTicks": 0, "PlayCount": 0},
+        "MediaSources": [{
+            "Id": item, "Container": "m4a", "Size": len(SONG),
+            "Path": f"/srv/media/music/{SONGS[item]}.m4a",
+            "RunTimeTicks": SONG_SECONDS * 10_000_000,
+            "MediaStreams": [{"Type": "Audio", "Index": 0, "Codec": "aac", "BitRate": 127_000,
+                              "Channels": 1, "SampleRate": 22_050}]}],
     }
 
 
@@ -84,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/test/internet":
             STATE["internet"] = q.get("on") == "1"
             return self.send(200, STATE)
+        if p == "/test/songs":
+            STATE["songs"] = q.get("on") == "1"
+            return self.send(200, STATE)
         if p == "/test/log":
             return self.send(200, "\n".join(LOG).encode(), "text/plain")
         signed = "Token=" in (self.headers.get("Authorization") or "") or "apikey" in q
@@ -96,32 +120,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, png(), "image/png")
         if not signed:
             return self.send(401, {})
+        m = re.fullmatch(r"/Audio/(\w+)/stream", p)
+        if m and m[1] in SONGS:
+            if not STATE["songs"]:
+                self.close_connection = True      # hangs up without an answer
+                return
+            return self.file(SONG, "audio/mp4")
         if re.fullmatch(r"/(Videos|Audio)/\w+/stream", p):
-            return self.film()
+            return self.file(FILM, "video/mp4")
         if p == f"/Items/{FILM_ID}":
             return self.send(200, film())
+        if p.startswith("/Items/") and p[7:] in SONGS:
+            return self.send(200, song(p[7:]))
         if p == "/Playback/BitrateTest":
             return self.send(200, bytes(int(q.get("size", 1000))), "application/octet-stream")
         if p == "/Items":
             types = q.get("includeitemtypes", "Movie")
             term = q.get("searchterm", "").lower()
             items = [film()] if "Movie" in types and term in TITLE.lower() else []
+            if "Audio" in types.split(","):
+                items += [song(s) for s in SONGS if term in SONGS[s].lower()]
             return self.send(200, {"Items": items if q.get("limit") != "0" else [],
                                    "TotalRecordCount": len(items)})
         if p.startswith("/Sessions/"):
             return self.send(204)
         return self.send(200, {"Items": [], "TotalRecordCount": 0, "CustomPrefs": {}})
 
-    def film(self):
+    def file(self, data, kind):
         m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
         if not m:
-            return self.send(200, FILM, "video/mp4", [("Accept-Ranges", "bytes")])
+            return self.send(200, data, kind, [("Accept-Ranges", "bytes")])
         a = int(m[1])
-        b = min(int(m[2] or len(FILM) - 1), len(FILM) - 1)
-        if a >= len(FILM):
-            return self.send(416, b"", "video/mp4", [("Content-Range", f"bytes */{len(FILM)}")])
-        return self.send(206, FILM[a:b + 1], "video/mp4", [
-            ("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {a}-{b}/{len(FILM)}")])
+        b = min(int(m[2] or len(data) - 1), len(data) - 1)
+        if a >= len(data):
+            return self.send(416, b"", kind, [("Content-Range", f"bytes */{len(data)}")])
+        return self.send(206, data[a:b + 1], kind, [
+            ("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {a}-{b}/{len(data)}")])
 
     do_GET = do_HEAD = do_POST = answer
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks the desktop engine's own Home Media logic (what its player is offered of an item), its own
 # part of Find torrents (sources, rules, what it refuses) and of the music player (your songs from
-# the library, what it keeps, what its pages show), without a server or the network.
+# the library, what it keeps, what its pages show), and that the queue's next songs load ahead,
+# without the internet.
 # Needs the engine jar: ./gradlew :backend:fatJar
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -10,10 +11,10 @@ JAR=backend/build/dist/newpipe-desktop.jar
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 javac -nowarn -d "$OUT" -cp "$JAR" backend/test/npd/HomeMediaTest.java backend/test/npd/TorrentsTest.java \
-  backend/test/npd/MusicLibraryTest.java
+  backend/test/npd/MusicLibraryTest.java backend/test/npd/AheadTest.java
 # (at the same time: they share nothing)
 PIDS=()
-for T in HomeMediaTest TorrentsTest MusicLibraryTest; do
+for T in HomeMediaTest TorrentsTest MusicLibraryTest AheadTest; do
   java -cp "$OUT:$JAR" "npd.$T" > "$OUT/$T.log" 2>&1 &
   PIDS+=($!)
 done

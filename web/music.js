@@ -69,8 +69,8 @@ async function playWithPicture(it) {
   go(watchHref(it.url));
 }
 
-// While the internet is out only Home Media's songs can play.
-const playableNow = (it) => !NET.home || serviceOf(it.url) === 'home';
+// While the internet is out only Home Media's songs can play, and those loaded ahead.
+const playableNow = (it) => !NET.home || serviceOf(it.url) === 'home' || A.ready.has(it.url);
 
 // What a Play button on a cover plays: a playlist in runs of its genres, the others as they are.
 async function playList(kind, key, name, how = 'own', video = false) {
@@ -131,6 +131,52 @@ function togglePlay() {
   if (P.video.paused) P.video.play().catch(() => {}); else P.video.pause();
 }
 
+// ---------------------------------------------------------------- the next songs, loaded ahead
+
+// While something plays as sound, the engine (npd.Ahead) downloads the queue's next songs whole, so
+// that each starts at once and plays through a connection that drops. Any queue played as sound,
+// not only the music player's; with the picture on there is far more to load, and nothing is.
+const AHEAD = 3;
+const A = {
+  said: '',            // what the engine was told last
+  ready: new Set(),    // the songs that are here
+  like: '',            // the sound format that plays (YouTube's itag): the next ones in the same
+  timer: null,
+};
+
+const playsSound = () => !!P.active && !!P.info && (Q.music ? Q.music === 'sound' : P.audioOnly || P.info.streamType === 'AUDIO_STREAM');
+
+function nextSongs() {
+  if (!playsSound() || Q.index < 0) return [];
+  const rest = Q.items.slice(Q.index + 1);
+  if (Q.music && M.repeat === 'all') rest.push(...Q.items.slice(0, Q.index));
+  return rest.filter((x) => !isLive(x) && playableNow(x)).slice(0, AHEAD);
+}
+
+// Called whenever the song or the queue may have changed; tells the engine once it has.
+function loadAhead(wait = 1200) {
+  clearTimeout(A.timer);
+  A.timer = setTimeout(tellAhead, wait);
+}
+
+async function tellAhead() {
+  const songs = nextSongs();
+  const playing = P.active && P.info ? P.info.url : '';
+  // the song that starts now goes first: the next ones wait until it plays
+  if (songs.length && P.video && P.video.readyState < 3) { loadAhead(); return; }
+  const v = P.player && playsSound() ? P.player.getVariantTracks().find((x) => x.active) : null;
+  const itag = v && /^\d+(?=a)/.exec(v.originalAudioId || '');
+  if (itag) A.like = itag[0];
+  const said = [playing, ...songs.map((x) => x.url)].join('\n');
+  let r;
+  try {
+    r = said !== A.said ? await post('ahead', { playing, next: songs.map((x) => x.url), like: A.like, caps: CAPS }) : await api('ahead');
+  } catch { loadAhead(10000); return; }
+  A.said = said;
+  A.ready = new Set(r.here);
+  if (r.songs.some((x) => !x.ready && !x.nothing)) loadAhead(4000);
+}
+
 // ---------------------------------------------------------------- the bar at the bottom
 
 // The bar is there while songs play as sound, on every page but the video page (whose player shows
@@ -180,6 +226,7 @@ const setIcon = (button, name, title) => {
 // Brings everything that shows the music in step with the player: the bar, the song marked in the
 // lists, Now Playing. Called whenever the song, the queue or the page changes.
 function syncMusic() {
+  loadAhead();
   const on = musicBarOn();
   const bar = $('#music-bar');
   if (!bar) return;
@@ -247,8 +294,9 @@ function drawMusicTime(at) {
 function wireMusic(v) {
   for (const e of ['play', 'pause', 'playing', 'ended', 'volumechange']) v.addEventListener(e, () => { if (musicBarOn()) syncMusicPlaying(); });
   for (const e of ['timeupdate', 'durationchange', 'seeked']) v.addEventListener(e, () => { if (musicBarOn() && !M.seeking) drawMusicTime(); });
-  v.addEventListener('playing', () => { M.skipped = 0; });
-  // Look the next song up while this one ends, so that it starts without a pause.
+  v.addEventListener('playing', () => { M.skipped = 0; loadAhead(); });
+  // Look the next song up while this one ends, so that it starts without a pause. (With the picture
+  // on, that is all; as sound it is here already: see loadAhead.)
   v.addEventListener('timeupdate', () => {
     if (!Q.music || M.repeat === 'one' || !(v.duration > 0) || v.duration - v.currentTime > 25) return;
     const n = nextItem();

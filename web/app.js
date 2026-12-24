@@ -943,7 +943,8 @@ function configurePlayer() {
     preferredDecodingAttributes: P.audioOnly || (P.info && (P.info.player.live || P.info.streamType === 'AUDIO_STREAM'))
       ? [] : ['smooth', 'powerEfficient'],
     streaming: {
-      bufferingGoal: 60, rebufferingGoal: 2, bufferBehind: 30,
+      // (sound is small: a whole song fits; the ones after it are loaded by the engine, music.js)
+      bufferingGoal: P.audioOnly ? 300 : 60, rebufferingGoal: 2, bufferBehind: 30,
       // Home Media's converted copies are HLS: the system's own player handles those best
       // (not for an archive.org MP3: WebKit's own player can't, so it goes through Media Source)
       // (Windows: its web engine is Chromium, where Media Source is the surer way)
@@ -2816,6 +2817,7 @@ function drawWatchSide(side, info) {
 // Videos can be dragged, or moved with the arrows, to change what plays next. keepScroll: the
 // list stays where it was scrolled to (after a move); otherwise it shows the playing video.
 function drawQueue(keepScroll) {
+  loadAhead();
   drawQueueList($('#queue-box'), keepScroll, true);
   const panel = $('#mini-queue');
   if (panel && !panel.hidden) drawQueueList(panel, keepScroll, false);

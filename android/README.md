@@ -8,6 +8,8 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
   a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
+- **The next three songs of a queue load ahead**, so they play on when the connection drops
+  (below).
 - **Music player** (☰ → Music player): a music player in the style of Spotify, with mixes made for you
   for right now and for the season, your songs sorted into genres, and Now Playing (below).
 - Long-press menus that fit what you hold (no "Show channel details" on a movie; below).
@@ -367,8 +369,8 @@ it, and Tailscale is one: with Tailscale *and* mobile data on during an outage, 
 off (the app says so).
 
 Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer) and
-`home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall; GitHub runs
-both).
+`home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall, with a film and
+a queue of songs; GitHub runs both).
 
 Testing on this laptop's emulator (no phone needed): an Android SDK with an emulator image in
 `~/.local/opt/android-sdk` (AVD `npsync`), started with `-dns-server 100.100.100.100` so it
@@ -411,6 +413,7 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |
+| `app/src/main/…/music/QueueAhead.java` | loads a queue's next three songs ahead |
 | `music-test/run.sh` | checks the music player's sorting and mixes on a computer (CI runs it too) |
 | `../sync/java/npd/sync/MusicLog.java` | the music player's log: how it is kept, and how a phone and the Mac come to hold the same (both apps run it) |
 | `../sync/test/run.sh` | checks that with made-up devices, then phone sync end to end: made-up phones running the phone's sync code against the Mac engine (CI runs it too) |
@@ -441,6 +444,7 @@ manifest; adds Smart shuffle (below) to `playlist_control.xml` (a second row of 
 the page after the ones on screen (NewPipe hands it the first page's next page, so Play all after
 scrolling played those pages twice); adds Music to the menu and its three screens to the
 manifest, has `Player.updateMetadataWith` tell the music player what started (`PlayLog`),
+has `MediaSourceManager` look up the next three songs and `LoadController` load them (`QueueAhead`),
 and fits the long-press menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
 mini player's long-press in `VideoDetailFragment`); has `ImportExportManager` add NewPipe Sync's
 entry to the export and give each imported setting its own kind of number, and
@@ -620,6 +624,27 @@ Tests: `android/music-test/run.sh` (also in CI) checks the sorting (artists, tit
 what isn't music, playlists, your choices, one entry per song), the holiday dates, and that mixes
 have no song twice, no jump between unlike genres, no lone song of a genre, no Christmas out of
 season, the season's share, and follow Sunday-morning and weekday-night listening.
+
+## The next three songs, loaded ahead
+
+Whatever queue plays as sound (the music player, a playlist in the background, an album from Home
+Media), the song playing and the next three are loaded whole, so each starts at once and plays to
+its end when the connection drops. NewPipe itself loads 50 seconds, and looks up one song ahead.
+
+ExoPlayer already loads a queue in order, the song playing first, as far as its `LoadControl`
+lets it. So there is no downloader here, only two edits (`music/QueueAhead.java`, wired in by
+`apply.py`): `LoadController` lets sound load on until the player holds 48 MB (or a fifth of the
+memory Android gives the app, if that is less), and `MediaSourceManager` looks up three songs
+instead of one, once the song to play now has been looked up; a queue that comes in pages gets its
+next page in time. The songs are in memory: closing the player lets go of them. Of an hour-long
+talk the next part is loaded, and more as it goes on. With a picture nothing changes: three
+videos would be hundreds of megabytes. On mobile data, songs loaded and then skipped have used
+their few megabytes.
+
+The desktop app does the same in its engine (`backend/src/main/java/npd/Ahead.java`), with files.
+
+Test: `home-test/phone.sh` plays six songs from a stand-in server, sees four of them loaded and no
+fifth, takes the server away and skips through the three, each there to its end.
 
 ## Long-press menus
 

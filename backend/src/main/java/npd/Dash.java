@@ -79,6 +79,12 @@ final class Dash {
      * @param audioOnly leave out the picture (NewPipe's background / audio-only play)
      */
     static String build(final StreamInfo info, final String mediaPrefix, final boolean audioOnly) {
+        return build(info, mediaPrefix, audioOnly, null);
+    }
+
+    /** @param only the one sound stream to list (its {@link #key}: it was loaded ahead), or null for all */
+    static String build(final StreamInfo info, final String mediaPrefix, final boolean audioOnly,
+                        final String only) {
         long durationMs = 0;
         final List<Stream> all = new ArrayList<>(info.getAudioStreams());
         if (!audioOnly) {
@@ -107,8 +113,9 @@ final class Dash {
         final List<AudioStream> audios = new ArrayList<>(info.getAudioStreams());
         audios.sort(java.util.Comparator.comparingInt(a ->
                 a.getAudioTrackType() == null || a.getAudioTrackType() == AudioTrackType.ORIGINAL ? 0 : 1));
+        final boolean there = only != null && audios.stream().anyMatch(a -> usable(a) && key(a).equals(only));
         for (final AudioStream a : audios) {
-            if (usable(a)) {
+            if (usable(a) && (!there || key(a).equals(only))) {
                 final String track = a.getAudioTrackId() == null ? "" : a.getAudioTrackId();
                 sets.computeIfAbsent("a|" + mime(a.getFormat(), true) + "|" + track,
                         k -> new ArrayList<>()).add(a);

@@ -23,7 +23,12 @@ What it does:
   folder unless you choose another one in Settings.
 - **Queue**: play a whole playlist, shuffle it, or add videos to play next. Move queued
   videos up and down (arrows or drag) to change what comes next, on the video page or from
-  the mini player.
+  the mini player. While a queue plays as sound (the music player, background play), its **next
+  three songs are downloaded ahead**, so each starts at once and plays to its end through a
+  connection that drops, from YouTube, Home Media or the Internet Archive. They are kept in the
+  app's own folder while it runs (at most about 300 MB, the songs played last too, for going
+  back) and removed when it closes. Of anything over 60 MB only the first 16 MB; with the
+  picture on nothing is loaded ahead.
 - **Smart shuffle** (a playlist's Shuffle button): every song once before any repeats, the ones
   you haven't heard lately first and those you just heard last (your watch history), and never
   one artist twice in a row when the playlist allows it. The same order as NewPipe Sync's on the

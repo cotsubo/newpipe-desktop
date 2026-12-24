@@ -1492,11 +1492,39 @@ public final class MusicGenres {
     //////////////////////////////////////////////////////////////////////////*/
 
     /**
+     * A Home Media song you have played or put in a playlist is in the list twice: from the
+     * server, with its artist, album and genres, and from here, where it is by "Artist · Album".
+     * The second learns what the first knows, so that they are recognised as one song.
+     */
+    private static void shareWhatTheServerKnows(final List<MusicSong> songs) {
+        final Map<String, MusicSong> fromServer = new HashMap<>();
+        for (final MusicSong s : songs) {
+            if (!s.albumArtist.isEmpty()) {
+                fromServer.putIfAbsent(s.id(), s);
+            }
+        }
+        if (fromServer.isEmpty()) {
+            return;
+        }
+        for (final MusicSong s : songs) {
+            final MusicSong known = s.albumArtist.isEmpty() ? fromServer.get(s.id()) : null;
+            if (known != null) {
+                s.albumArtist = known.albumArtist;
+                s.album = known.album;
+                s.serverGenres.addAll(known.serverGenres);
+                s.audioOnly = known.audioOnly;
+                s.year = known.year;
+            }
+        }
+    }
+
+    /**
      * Decides, for every song: whether it is music, its genre, a holiday song's other genre,
      * how sure that is, and who sings it under what name. Songs are judged together: an artist's
      * other songs and the playlists a song is in count too.
      */
     public static void classify(final List<MusicSong> songs) {
+        shareWhatTheServerKnows(songs);
         final int n = songs.size();
         final int g = ALL.size();
         final double[][] ev = new double[n][g];
@@ -1975,10 +2003,11 @@ public final class MusicGenres {
             final MusicSong keep = e.getValue();
             final List<MusicSong> all = versions.get(e.getKey());
             if (all.size() > 1) {
-                int plays = 0;
+                // (the same address twice is the same plays, counted here and by the server)
+                final Map<String, Integer> plays = new HashMap<>();
                 long last = 0;
                 for (final MusicSong v : all) {
-                    plays += Math.max(0, v.plays);
+                    plays.merge(v.id(), Math.max(0, v.plays), Math::max);
                     last = Math.max(last, v.lastPlayed);
                     for (final String p : v.playlists) {
                         if (!keep.playlists.contains(p)) {
@@ -1986,7 +2015,7 @@ public final class MusicGenres {
                         }
                     }
                 }
-                keep.plays = plays;
+                keep.plays = plays.values().stream().mapToInt(Integer::intValue).sum();
                 keep.lastPlayed = last;
             }
             out.add(keep);

@@ -212,6 +212,29 @@ public final class MusicTest {
         check(distinct.size() == 1, "one song, uploaded three times: " + distinct);
         check(distinct.get(0) == topic && topic.plays == 5 && topic.lastPlayed == 1000,
                 "the version in your playlist stands for all, plays added up");
+
+        // a song on Home Media that has played: in the server's list, and in the history, which
+        // knows only "Artist · Album"
+        final MusicSong server = new MusicSong(5, "home/1", "Shenandoah", "The Stand-ins · Rivers");
+        server.albumArtist = "The Stand-ins";
+        server.album = "Rivers";
+        server.serverGenres.add("Folk");
+        server.audioOnly = true;
+        server.plays = 3;
+        final MusicSong played = new MusicSong(5, "home/1", "Shenandoah", "The Stand-ins · Rivers");
+        played.audioOnly = true;
+        played.plays = 2;
+        played.lastPlayed = 7;
+        played.playlists.add("Rivers and hills");
+        final List<MusicSong> both = new ArrayList<>(List.of(played, server));
+        MusicGenres.classify(both);
+        final List<MusicSong> once = MusicGenres.distinct(both);
+        check(once.size() == 1, "a played Home Media song is there once: " + once);
+        check(once.get(0).artist.equals("The Stand-ins") && once.get(0).album.equals("Rivers")
+                && once.get(0).genre.equals("folk") && once.get(0).playlists.size() == 1
+                && once.get(0).lastPlayed == 7, "with what both know of it");
+        check(once.get(0).plays == 3, "the same plays aren't counted twice: "
+                + once.get(0).plays);
     }
 
     private static void seasons() {

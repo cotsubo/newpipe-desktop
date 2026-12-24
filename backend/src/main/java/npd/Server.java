@@ -47,6 +47,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -1698,7 +1699,8 @@ final class Server {
 
     private String rewriteHls(final String abs) {
         final String enc = URLEncoder.encode(abs, StandardCharsets.UTF_8);
-        if (abs.contains("/api/manifest/hls_") || abs.contains(".m3u8")) {
+        // (a piece of a live stream names its playlist too: …/playlist/index.m3u8/sq/9566/…/file/seg.ts)
+        if (abs.split("[?#]", 2)[0].endsWith(".m3u8")) {
             return "/" + token + "/api/hls.m3u8?u=" + enc;
         }
         return proxyPath() + enc;
@@ -1713,10 +1715,34 @@ final class Server {
         }
     }
 
-    /** Pass bytes from a YouTube address through, with the range the player asked for. */
+    /**
+     * Pass bytes from a YouTube address through, with the range the player asked for. YouTube
+     * calls the pieces of a live stream "application/octet-stream", the bare AAC of its sound
+     * too; the player asks (HEAD) what they are, so this looks at how one starts.
+     */
     private void proxy(final Req r) throws Exception {
-        relay(fetchMedia(r.need("u"), r.ex.getRequestHeaders().getFirst("Range"),
-                "HEAD".equals(r.ex.getRequestMethod())), r);
+        final boolean head = "HEAD".equals(r.ex.getRequestMethod());
+        final String range = r.ex.getRequestHeaders().getFirst("Range");
+        final HttpResponse<InputStream> up = fetchMedia(r.need("u"), range, head);
+        if (up.statusCode() >= 300 || range != null && !range.startsWith("bytes=0-")
+                || !"application/octet-stream".equals(up.headers().firstValue("content-type").orElse(""))) {
+            relay(up, r);
+            return;
+        }
+        final PushbackInputStream in = new PushbackInputStream(head
+                ? fetchMedia(r.need("u"), "bytes=0-15", false).body() : up.body(), 16);
+        final byte[] start = in.readNBytes(16);
+        in.unread(start);
+        relay(up, in, pieceType(start), r);
+    }
+
+    /** What a piece of a live stream is, by its first bytes; null: neither of these. */
+    static String pieceType(final byte[] b) {
+        if (b.length > 0 && b[0] == 'G') {
+            return "video/mp2t";
+        }
+        final boolean id3 = b.length > 2 && b[0] == 'I' && b[1] == 'D' && b[2] == '3';
+        return id3 || b.length > 1 && (b[0] & 0xff) == 0xff && (b[1] & 0xf6) == 0xf0 ? "audio/aac" : null;
     }
 
     /**
@@ -1777,10 +1803,18 @@ final class Server {
     }
 
     private void relay(final HttpResponse<InputStream> up, final Req r) throws IOException {
+        relay(up, up.body(), null, r);
+    }
+
+    private void relay(final HttpResponse<InputStream> up, final InputStream body, final String type, final Req r)
+            throws IOException {
         final boolean head = "HEAD".equals(r.ex.getRequestMethod());
         final Headers h = r.ex.getResponseHeaders();
         for (final String name : new String[]{"content-type", "content-range", "accept-ranges", "last-modified"}) {
             up.headers().firstValue(name).ifPresent(v -> h.set(name, v));
+        }
+        if (type != null) {
+            h.set("content-type", type);
         }
         // archive.org answers a range without saying it takes ranges; Apple's player then won't
         // stream the file (an MP3 sits loading)
@@ -1789,7 +1823,7 @@ final class Server {
         }
         h.set("Cache-Control", "no-store");
         final long len = up.headers().firstValueAsLong("content-length").orElse(-1);
-        try (InputStream in = up.body()) {
+        try (InputStream in = body) {
             if (head) {
                 if (len >= 0) {
                     h.set("Content-Length", String.valueOf(len));

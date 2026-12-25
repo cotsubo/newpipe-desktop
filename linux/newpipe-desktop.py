@@ -22,7 +22,7 @@ from gi.repository import Gtk  # noqa: E402  (first, so everything below is the 
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
 APP_ID = "io.github.npdesktop.NewPipe"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 SHARE = os.environ.get("NPD_SHARE") or os.path.dirname(os.path.realpath(__file__))
 JAR = os.environ.get("NPD_JAR") or os.path.join(SHARE, "newpipe-desktop.jar")
 DATA = os.environ.get("NPD_DATA") or os.path.join(

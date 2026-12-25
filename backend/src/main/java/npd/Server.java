@@ -121,7 +121,7 @@ final class Server {
     private final Map<String, Cached<StreamInfo>> streams = lru(48);
     private final Map<String, Cached<StreamInfo>> alone = lru(48);     // see playInfo
     private final PlayFirst first = new PlayFirst();
-    private final SongStart starting = new SongStart();
+    private final SongStart starting = new SongStart(first);
     private final AtomicInteger starts = new AtomicInteger();
     private final Map<String, Cached<ChannelInfo>> channels = lru(32);
     private final Map<String, Object> pages = lru(2000);
@@ -228,6 +228,7 @@ final class Server {
         final String path;
         final Map<String, String> q = new HashMap<>();
         private byte[] body;
+        int start;                       // the how manieth, of what is to play now
 
         Req(final HttpExchange ex, final String path) {
             this.ex = ex;
@@ -350,6 +351,8 @@ final class Server {
             code = 504;
             msg = "YouTube is taking too long to answer. Check your connection (a VPN can slow it"
                     + " down) and try again.";
+        } else if (e instanceof SongStart.Left) {
+            code = 410;
         } else if (e instanceof IOException) {
             code = 502;
             msg = "Network problem: " + msg;
@@ -472,14 +475,15 @@ final class Server {
                 // start=now: something that is to play at once, start=next: a song looked up early
                 final boolean now = "now".equals(r.p("start")) && !ahead.whole(aheadUrl(r.need("url")));
                 if (now) {
-                    starts.incrementAndGet();
+                    r.start = starts.incrementAndGet();
                     first.starts();
+                    starting.leave(HomeMedia.itemId(r.need("url")));
                     ahead.hold(PlayFirst.LONGEST);
                 }
                 try {
                     stream(r);
                 } catch (final Exception e) {
-                    if (now) {
+                    if (now && r.start == starts.get()) {
                         itPlays();          // it won't
                     }
                     throw e;
@@ -1294,7 +1298,7 @@ final class Server {
         final FutureTask<JsonObject> files = quick ? new FutureTask<>(() -> {
             final JsonObject p = home.player(HomeMedia.itemId(r.need("url")), caps);
             final Ahead.Song song = "now".equals(r.p("start")) ? homeSong(p) : null;
-            if (song != null && !ahead.whole(streamUrl(r.need("url")))) {
+            if (song != null && r.start == starts.get() && !ahead.whole(streamUrl(r.need("url")))) {
                 starting.begin(song);
             }
             return p;

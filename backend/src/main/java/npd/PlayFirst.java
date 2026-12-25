@@ -75,6 +75,11 @@ final class PlayFirst {
         notifyAll();
     }
 
+    /** Whether something was started that doesn't play yet. */
+    synchronized boolean starting() {
+        return starting && System.nanoTime() < until;
+    }
+
     /** A picture, as soon as it may come: {@code question} is made up when its turn has come. */
     Picture picture(final Callable<HttpRequest> question, final Network network) throws Exception {
         while (true) {

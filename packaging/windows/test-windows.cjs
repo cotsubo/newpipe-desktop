@@ -271,6 +271,18 @@ async function main() {
     song.plays && song.skips && firstSound >= 0 && firstPicture > firstSound, { ...song, firstSound, firstPicture });
   check("the pictures come after it, from this computer's other name", song.picture && song.from === 'localhost', song.from);
   check('a list longer than a hundred goes on to its end', song.more && song.songs === 150, song.songs);
+  const skipped = await p.run(`(async () => {
+    ${tools}
+    const said = new Set();
+    const ear = new MutationObserver(() => { const x = ($('.player-msg')?.innerText || '').trim(); if (x) said.add(x); });
+    ear.observe(document.body, { subtree: true, childList: true, attributes: true });
+    Q.index = 20;                                           // (the next three are here already)
+    for (const ms of [0, 200, 10, 40, 3, 90, 20, 150, 60, 5, 120, 30]) { playNext(false); await wait(ms); }
+    const plays = await until(() => P.info.title === 'Song 32' && P.video.currentTime > 0.3 && !P.video.paused);
+    ear.disconnect();
+    return { plays, title: P.info.title, said: [...said] };
+  })()`).catch((e) => ({ error: e.message }));
+  check('who skips through songs hears the last one, and no word of the others', skipped.plays && !skipped.said.length, skipped);
   screenshot('newpipe-windows-home-media.png');
   await p.run("closePlayer().then(() => post('home/signout', {}))").catch(() => {});
   family.close();

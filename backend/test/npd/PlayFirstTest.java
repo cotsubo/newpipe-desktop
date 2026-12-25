@@ -52,14 +52,21 @@ public final class PlayFirstTest {
     private static final String SERVER_ID = "0123456789abcdef0123456789abcdef";
     private static final String SONG = "a".repeat(32);
     private static final String OTHER = "b".repeat(32);
+    private static final String NEXT = "9".repeat(32);
     private static final String GONE = "c".repeat(32);
     private static final int MDAT = 3_000_000;
     private static final int INDEX = 160_000;
-    private static final byte[] FILE = file(MDAT, INDEX);
+    private static final int TABLES = 30_000;                      // of the index, the rest is a picture
+    private static final byte[] FILE = file(MDAT, "mvhd", 108, "trak", TABLES, "udta", INDEX - 8 - 108 - TABLES);
+    /** What the player gets of it: nothing where the picture is. */
+    private static final byte[] SERVED = without(FILE, INDEX - 8 - 108 - TABLES);
     /** Where the engine begins to fetch the index: a little before it, as players do. */
     private static final int INDEX_AT = (36 + MDAT) / 32768 * 32768;
+    /** As far as the tables of such a file may go. */
+    private static final int INDEX_END = 36 + MDAT + FILE.length / 80 + 4096 - 1;
     private static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
     private static final AtomicLong SENT = new AtomicLong();       // of songs
+    private static volatile byte[] MADE;
     private static volatile boolean noRanges;
     private static volatile int slowMs;                            // for every 16 KB of a song
     private static volatile CountDownLatch indexGate = new CountDownLatch(0);
@@ -94,8 +101,12 @@ public final class PlayFirstTest {
         return false;
     }
 
-    /** An M4A as YouTube's come: its index ("moov") after its sound ("mdat"). */
-    private static byte[] file(final int sound, final int index) {
+    /** An M4A as YouTube's come: its index ("moov") after its sound ("mdat"); {@code in} it: names and sizes. */
+    private static byte[] file(final int sound, final Object... in) {
+        int index = 8;
+        for (int i = 1; i < in.length; i += 2) {
+            index += (int) in[i];
+        }
         final byte[] b = new byte[28 + 8 + sound + index];
         for (int i = 0; i < b.length; i++) {
             b[i] = (byte) (i * 31 + (i >> 9));
@@ -103,7 +114,21 @@ public final class PlayFirstTest {
         box(b, 0, 28, "ftyp");
         box(b, 28, 8, "free");
         box(b, 36, sound, "mdat");
-        box(b, 36 + sound, index, "moov");
+        int at = 36 + sound;
+        box(b, at, index, "moov");
+        at += 8;
+        for (int i = 0; i < in.length; i += 2) {
+            box(b, at, (int) in[i + 1], (String) in[i]);
+            at += (int) in[i + 1];
+        }
+        return b;
+    }
+
+    /** The same file with an empty box in place of its last {@code length} bytes. */
+    private static byte[] without(final byte[] file, final int length) {
+        final byte[] b = Arrays.copyOf(file, file.length);
+        Arrays.fill(b, b.length - length, b.length, (byte) 0);
+        box(b, b.length - length, length, "free");
         return b;
     }
 
@@ -150,13 +175,19 @@ public final class PlayFirstTest {
             pause(20_000);
             return;
         }
-        if (path.equals("/Audio/" + SONG + "/stream")) {
-            sound(ex, range);
+        if (path.equals("/made")) {
+            final String[] p = range.substring(6).split("-", 2);
+            final int from = Integer.parseInt(p[0]);
+            final byte[] b = Arrays.copyOfRange(MADE, from, Math.min(MADE.length, Integer.parseInt(p[1]) + 1));
+            ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + (from + b.length - 1) + "/" + MADE.length);
+            send(ex, 206, "audio/mp4", b);
+        } else if (List.of(SONG, OTHER, NEXT).stream().anyMatch(id -> path.equals("/Audio/" + id + "/stream"))) {
+            sound(ex, range, path.contains(SONG));
         } else if (path.contains("/Images/")) {
             picture(ex);
         } else if (path.equals("/System/Info/Public")) {
             json(ex, "{\"Id\":\"" + SERVER_ID + "\",\"ProductName\":\"Jellyfin Server\"}");
-        } else if (path.equals("/Items/" + SONG) || path.equals("/Items/" + OTHER)) {
+        } else if (List.of(SONG, OTHER, NEXT).stream().anyMatch(id -> path.equals("/Items/" + id))) {
             json(ex, JsonWriter.string(song(path.substring(7))));
         } else if (path.equals("/Items/" + GONE)) {
             send(ex, 404, "text/plain", new byte[0]);
@@ -167,36 +198,38 @@ public final class PlayFirstTest {
         }
     }
 
-    private static void sound(final HttpExchange ex, final String range) throws IOException {
+    /** {@code first}: the song that is started here, over whatever connection a check wants for it. */
+    private static void sound(final HttpExchange ex, final String range, final boolean first) throws IOException {
         int from = 0;
         int to = FILE.length - 1;
         if (range != null && !noRanges) {
             final String[] p = range.substring(6).split("-", 2);
             from = Integer.parseInt(p[0]);
-            to = (int) Math.min(p[1].isEmpty() ? to : Math.min(to, Integer.parseInt(p[1])), from + (long) most - 1);
+            to = (int) Math.min(p[1].isEmpty() ? to : Math.min(to, Integer.parseInt(p[1])),
+                    first ? from + (long) most - 1 : Integer.MAX_VALUE);
             ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + FILE.length);
         }
         ex.getResponseHeaders().set("Content-Type", "audio/mp4");
         ex.sendResponseHeaders(range == null || noRanges ? 200 : 206, to - from + 1);
         for (int at = from; at <= to; at += 16 * 1024) {
             final int n = Math.min(16 * 1024, to - at + 1);
-            if (at > breaksOffAt && BREAKS.getAndDecrement() > 0) {
+            if (first && at > breaksOffAt && BREAKS.getAndDecrement() > 0) {
                 return;                  // hangs up
             }
-            if (at > stallsAt) {
+            if (first && at > stallsAt) {
                 stallsAt = Integer.MAX_VALUE;
                 pause(20_000);
             }
             try {
-                if (from == INDEX_AT) {
+                if (first && from == INDEX_AT) {
                     indexGate.await();
                 }
             } catch (final InterruptedException e) {
                 throw new IOException(e);
             }
-            pause(slowMs);
+            pause(first ? slowMs : 0);
             ex.getResponseBody().write(FILE, at, n);
-            SENT.addAndGet(n);
+            SENT.addAndGet(first ? n : 0);
         }
     }
 
@@ -254,6 +287,11 @@ public final class PlayFirstTest {
         return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
     }
 
+    /** Of a song's file, as the window has it. */
+    private static String link(final String id) {
+        return "hm/Audio/" + id + "/stream?static=true&MediaSourceId=" + id;
+    }
+
     private static JsonObject stream(final String id, final String start) throws Exception {
         return JsonParser.object().from(new String(get("api/stream?url=" + URLEncoder.encode(url(id), StandardCharsets.UTF_8)
                 + (start == null ? "" : "&start=" + start), null).body(), StandardCharsets.UTF_8));
@@ -279,8 +317,9 @@ public final class PlayFirstTest {
         }
     }
 
+    /** As it is on the server, or without its picture. */
     private static boolean same(final byte[] got, final int from, final int to) {
-        return Arrays.equals(got, Arrays.copyOfRange(FILE, from, to + 1));
+        return Arrays.equals(got, Arrays.copyOfRange(FILE, from, to + 1)) || Arrays.equals(got, Arrays.copyOfRange(SERVED, from, to + 1));
     }
 
     // ------------------------------------------------------------------ the checks
@@ -310,11 +349,12 @@ public final class PlayFirstTest {
         check("nothing more of it is fetched before the index is here", asked("/Audio/").size() == 2, asked("/Audio/"));
         indexGate.countDown();
         r = get(at, "bytes=" + index / 16384 * 16384 + "-" + (FILE.length - 1));
-        check("its end, from a little before the index", r.statusCode() == 206 && same(r.body(), index / 16384 * 16384, FILE.length - 1), r.statusCode());
+        check("its end, from a little before the index", r.statusCode() == 206
+                && Arrays.equals(r.body(), Arrays.copyOfRange(SERVED, index / 16384 * 16384, FILE.length)), r.statusCode());
         check("... without another question", asked("bytes=" + index / 16384 * 16384).isEmpty(), asked("/Audio/"));
         check("the start, then the index, are fetched before all else", asked("/Audio/").subList(0, 2).equals(List.of(
-                "/Audio/" + SONG + "/stream bytes=0-65535", "/Audio/" + SONG + "/stream bytes=" + INDEX_AT + "-" + (FILE.length - 1))), asked("/Audio/"));
-        check("little is fetched for nothing", SENT.get() < 65_536 + INDEX + 32_768 + 3 * 128 * 1024, SENT.get());
+                "/Audio/" + SONG + "/stream bytes=0-65535", "/Audio/" + SONG + "/stream bytes=" + INDEX_AT + "-" + INDEX_END)), asked("/Audio/"));
+        check("little is fetched for nothing, and not the picture in it", SENT.get() < 65_536 + INDEX_END - INDEX_AT + 3 * 128 * 1024, SENT.get());
 
         check("a picture waits", !picture.isDone() && asked("/Images/").isEmpty(), ASKED);
         started();
@@ -369,7 +409,7 @@ public final class PlayFirstTest {
         ASKED.clear();
         stream(OTHER, "next");
         check("a song looked up early holds nothing up", picture().get().statusCode() == 200, "");
-        check("… and isn't fetched", asked("/Audio/" + OTHER).isEmpty(), ASKED);
+        check("… and isn't fetched", asked("/Audio/").isEmpty(), ASKED);
         final JsonObject gone = stream(GONE, "now");
         check("a song that isn't there says so", gone.has("error"), gone);
         final long start = System.nanoTime();
@@ -377,7 +417,7 @@ public final class PlayFirstTest {
         check("… and holds nothing up", System.nanoTime() - start < 3_000_000_000L, "");
 
         stream(SONG, "now");
-        final String at = "hm/Audio/" + SONG + "/stream?static=true&MediaSourceId=" + SONG;
+        final String at = link(SONG);
         get(at, "bytes=0-1");
         noRanges = true;
         String end = "whole";
@@ -402,7 +442,7 @@ public final class PlayFirstTest {
         AskAgain.patienceMs = new long[]{300, 600, 5000};
         anotherSong();
         final String file = "/Audio/" + SONG + "/stream bytes=";
-        HANGS.addAll(List.of("/Items/" + SONG, file + "0-65535", file + INDEX_AT + "-" + (FILE.length - 1), file + "65536-196607"));
+        HANGS.addAll(List.of("/Items/" + SONG, file + "0-65535", file + INDEX_AT + "-" + INDEX_END, file + "65536-196607"));
         final long start = System.nanoTime();
         final JsonObject s = stream(SONG, "now");
         final HttpResponse<byte[]> r = get(s.getObject("player").getObject("audio").getString("url"), "bytes=0-");
@@ -467,7 +507,7 @@ public final class PlayFirstTest {
         check("the index is on its way", until(() -> asked("/Audio/").size() == 2), asked("/Audio/"));
         stream(SONG, "now");
         indexGate.countDown();
-        final HttpResponse<byte[]> r = get("hm/Audio/" + SONG + "/stream?static=true&MediaSourceId=" + SONG, "bytes=" + INDEX_AT + "-");
+        final HttpResponse<byte[]> r = get(link(SONG), "bytes=" + INDEX_AT + "-");
         check("a second click on the same song", same(r.body(), INDEX_AT, FILE.length - 1), r.body().length);
         check("... fetches nothing again", asked("/Audio/").size() == 2, asked("/Audio/"));
         AskAgain.patienceMs = patience;
@@ -489,8 +529,130 @@ public final class PlayFirstTest {
     private static void anotherSong() throws Exception {
         ASKED.clear();
         stream(OTHER, "now");
-        check("another song", until(() -> !asked("/Audio/" + OTHER).isEmpty()), ASKED);
+        check("another song", get(link(OTHER), "bytes=" + INDEX_AT + "-").statusCode() == 206, ASKED);
         ASKED.clear();
+    }
+
+    /** It plays, over a slow connection: what waits comes when the song can do without it. */
+    private static void store() throws Exception {
+        anotherSong();
+        slowMs = 25;                                   // 3 MB in 5 seconds
+        SENT.set(0);
+        stream(SONG, "now");
+        final CompletableFuture<HttpResponse<byte[]>> all = HTTP.sendAsync(HttpRequest.newBuilder(URI.create(base + link(SONG)))
+                .header("Range", "bytes=0-").build(), HttpResponse.BodyHandlers.ofByteArray());
+        final CompletableFuture<HttpResponse<byte[]>> picture = picture();
+        final AtomicLong atPicture = new AtomicLong();
+        final AtomicLong atNext = new AtomicLong();
+        check("the start of the song is here", until(() -> asked("/Audio/" + SONG).size() >= 3), ASKED);
+        started();
+        HTTP.send(HttpRequest.newBuilder(URI.create(base + "api/ahead")).POST(HttpRequest.BodyPublishers.ofString(
+                "{\"playing\":\"" + url(SONG) + "\",\"next\":[\"" + url(NEXT) + "\"]}")).build(), HttpResponse.BodyHandlers.discarding());
+        check("a picture comes", until(() -> !asked("/Images/").isEmpty() && atPicture.compareAndSet(0, SENT.get())), ASKED);
+        check("… when the song has some in store", atPicture.get() > SongStart.STORE && atPicture.get() < 2 * SongStart.STORE, atPicture);
+        check("the next song comes", until(() -> !asked("/Audio/" + NEXT).isEmpty() && atNext.compareAndSet(0, SENT.get())), ASKED);
+        check("… when all of this one is here", atNext.get() > MDAT && all.get(5, TimeUnit.SECONDS).body().length == FILE.length, atNext);
+        check("… and it is right", Arrays.equals(all.get().body(), SERVED) && picture.get().statusCode() == 200, "");
+        slowMs = 0;
+        HTTP.send(HttpRequest.newBuilder(URI.create(base + "api/ahead")).POST(HttpRequest.BodyPublishers.ofString(
+                "{\"playing\":\"" + url(SONG) + "\",\"next\":[]}")).build(), HttpResponse.BodyHandlers.discarding());
+    }
+
+    /** A player that has enough for now: it leaves the connection to the others, and is no longer waited for. */
+    private static void enough() throws Exception {
+        final SongStart s = new SongStart();
+        final Ahead.Song song = made(FILE, Collections.synchronizedList(new ArrayList<>()));
+        s.begin(song);
+        final Semaphore takes = new Semaphore(3);
+        final Thread player = new Thread(() -> {
+            try {
+                s.answer("made", "bytes=0-", (part, size, mime) -> new java.io.OutputStream() {
+                    @Override
+                    public void write(final int b) {
+                        throw new IllegalStateException();
+                    }
+
+                    @Override
+                    public void write(final byte[] b, final int off, final int len) throws IOException {
+                        try {
+                            takes.acquire();
+                        } catch (final InterruptedException e) {
+                            throw new IOException(e);
+                        }
+                    }
+                });
+            } catch (final Exception e) {
+                // the end
+            }
+        });
+        player.setDaemon(true);
+        player.start();
+        check("the player has taken some", until(() -> takes.availablePermits() == 0), takes);
+        final long start = System.nanoTime();
+        check("it waits for more, it seems", s.hungry(Long.MAX_VALUE), "");
+        check("… no, it has enough", until(() -> !s.hungry(Long.MAX_VALUE)), "");
+        final long ms = (System.nanoTime() - start) / 1_000_000;
+        check("… said after a second", ms > 500 && ms < 2000, ms);
+        takes.release(1000);
+        check("it goes on to the end", until(() -> !player.isAlive()), "");
+        check("… and is whole", !s.hungry(Long.MAX_VALUE), "");
+    }
+
+    /** The picture in a song's index is left out where it can be, and nothing else ever is. */
+    private static void pictureInside() throws Exception {
+        final byte[] tail = new byte[1000];
+        box(tail, 0, 1000, "free");
+        final byte[] plain = file(500_000, "mvhd", 108, "trak", 9000, "udta", 90_000);
+        final byte[] moreAfter = Arrays.copyOf(plain, plain.length + 1000);
+        System.arraycopy(tail, 0, moreAfter, plain.length, 1000);
+        final byte[] noBoxes = file(500_000, "mvhd", 108, "trak", 99_000);
+        box(noBoxes, 36 + 500_000 + 8, 3, "\0\0\0\0");
+        final byte[] tooBig = file(500_000, "mvhd", 108, "trak", 99_000);
+        box(tooBig, 36 + 500_000 + 8 + 108, 0x7fffffff, "trak");
+        reads("a picture at the end", plain, without(plain, 90_000), 1);
+        final byte[] long1 = file(500_000, "mvhd", 108, "trak", 70_000, "trak", 60_000, "udta", 90_000);
+        reads("tables longer than usual", long1, without(long1, 90_000), 3);
+        final byte[] small = file(500_000, "mvhd", 108, "trak", 9000, "udta", 300);
+        reads("only a title", small, small, 1);
+        final byte[] none = file(500_000, "mvhd", 108, "trak", 99_000);
+        reads("neither", none, none, 2);
+        final byte[] before = file(500_000, "mvhd", 108, "udta", 90_000, "trak", 9000);
+        reads("a picture before the tables", before, before, 3);
+        reads("something after the index", moreAfter, moreAfter, 2);
+        reads("an index that isn't one", noBoxes, noBoxes, 2);
+        reads("one with a wrong length", tooBig, tooBig, 2);
+    }
+
+    /** Reads {@code file} as a player does; {@code questions}: how many its index takes, at most. */
+    private static void reads(final String what, final byte[] file, final byte[] wanted, final int questions) throws Exception {
+        final List<String> ranges = Collections.synchronizedList(new ArrayList<>());
+        final SongStart s = new SongStart();
+        s.begin(made(file, ranges));
+        final int index = 36 + 500_000;
+        final java.io.ByteArrayOutputStream end = new java.io.ByteArrayOutputStream();
+        check(what + ": it is answered", s.answer("made", "bytes=" + index + "-", (part, size, mime) -> end), "");
+        check(what + ": the index", Arrays.equals(end.toByteArray(), Arrays.copyOfRange(wanted, index, wanted.length)), end.size());
+        check(what + ": questions", ranges.size() <= 1 + questions, ranges);
+        final java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+        s.answer("made", "bytes=0-", (part, size, mime) -> all);
+        check(what + ": all of it", Arrays.equals(all.toByteArray(), wanted), all.size());
+    }
+
+    private static Ahead.Song made(final byte[] file, final List<String> ranges) {
+        return new Ahead.Song() {
+            @Override
+            public String key() {
+                return "made";
+            }
+
+            @Override
+            public HttpResponse<InputStream> open(final String range) throws Exception {
+                ranges.add(range);
+                MADE = file;
+                return HTTP.send(HttpRequest.newBuilder(URI.create(home + "/made")).header("Range", range).build(),
+                        HttpResponse.BodyHandlers.ofInputStream());
+            }
+        };
     }
 
     private static void askAgain() throws Exception {
@@ -679,12 +841,15 @@ public final class PlayFirstTest {
         base = engine.start(0);
         try {
             index();
+            pictureInside();
+            enough();
             waiting();
             dropped();
             askAgain();
             song();
             onTheirWay();
             slowly();
+            store();
             hanging();
             others();
         } catch (final Exception e) {

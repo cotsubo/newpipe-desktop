@@ -62,7 +62,16 @@ function familyServer(asked) {
   for (let i = 0; i < b.length; i += b.readUInt32BE(i)) boxes[b.toString('latin1', i + 4, i + 8)] = [i, i + b.readUInt32BE(i)];
   const moov = Buffer.from(b.subarray(...boxes.moov)), chunks = moov.indexOf('stco');
   for (let i = 0, at = chunks + 12; i < moov.readUInt32BE(chunks + 8); i++, at += 4) moov.writeUInt32BE(moov.readUInt32BE(at) - moov.length, at);
-  const song = Buffer.concat([b.subarray(0, boxes.moov[0]), b.subarray(boxes.moov[1]), moov]);
+  // ... and the cover at the end of that
+  const box = (type, ...inside) => {
+    const d = Buffer.concat(inside), h = Buffer.alloc(8);
+    h.writeUInt32BE(d.length + 8);
+    h.write(type, 4, 'latin1');
+    return Buffer.concat([h, d]);
+  };
+  const cover = box('udta', box('meta', Buffer.alloc(4), box('ilst', box('covr', box('data', Buffer.from([0, 0, 0, 13, 0, 0, 0, 0]), Buffer.alloc(90000, 7))))));
+  moov.writeUInt32BE(moov.length + cover.length);
+  const song = Buffer.concat([b.subarray(0, boxes.moov[0]), b.subarray(boxes.moov[1]), moov, cover]);
   const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
   const item = (i) => {
     const Id = (i + 1).toString(16).padStart(32, '0');

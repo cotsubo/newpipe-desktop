@@ -82,6 +82,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
@@ -121,6 +122,7 @@ final class Server {
     private final Map<String, Cached<StreamInfo>> alone = lru(48);     // see playInfo
     private final PlayFirst first = new PlayFirst();
     private final SongStart starting = new SongStart();
+    private final AtomicInteger starts = new AtomicInteger();
     private final Map<String, Cached<ChannelInfo>> channels = lru(32);
     private final Map<String, Object> pages = lru(2000);
 
@@ -470,6 +472,7 @@ final class Server {
                 // start=now: something that is to play at once, start=next: a song looked up early
                 final boolean now = "now".equals(r.p("start")) && !ahead.whole(aheadUrl(r.need("url")));
                 if (now) {
+                    starts.incrementAndGet();
                     first.starts();
                     ahead.hold(PlayFirst.LONGEST);
                 }
@@ -1020,10 +1023,35 @@ final class Server {
         return Services.forUrl(url).getStreamLHFactory().fromUrl(url).getUrl();
     }
 
-    /** What was started plays, or won't: what waited for it may go on; {@link PlayFirst}. */
+    /**
+     * What was started plays, or won't: what waited for it may go on ({@link PlayFirst}). The pictures as
+     * soon as the song has some in store, the next songs when all of it is here: over a slow connection
+     * they would take from it what it needs to go on.
+     */
     private void itPlays() {
-        first.plays();
-        ahead.hold(0);
+        final int start = starts.get();
+        final long until = System.nanoTime() + PlayFirst.LONGEST * 1_000_000;
+        final Thread t = new Thread(() -> {
+            try {
+                while (starting.hungry(SongStart.STORE) && start == starts.get() && System.nanoTime() < until) {
+                    Thread.sleep(100);
+                }
+                if (start == starts.get()) {
+                    first.plays();
+                }
+                while (starting.hungry(Long.MAX_VALUE) && start == starts.get()) {
+                    ahead.hold(2000);
+                    Thread.sleep(100);
+                }
+                if (start == starts.get()) {
+                    ahead.hold(0);
+                }
+            } catch (final InterruptedException e) {
+                // the end
+            }
+        }, "it-plays");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**

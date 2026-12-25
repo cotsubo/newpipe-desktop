@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.regex.Matcher;
@@ -22,12 +23,19 @@ import java.util.regex.Pattern;
  *
  * <p>A connection that hangs or breaks off is not the player's business: it would say that the
  * song's format can't be played. What is missing is asked for again, from where it stopped.</p>
+ *
+ * <p>Many songs carry their cover in their index: a picture, often three quarters of it, that would
+ * be loaded before the first sound. It is left out ({@link #index}).</p>
  */
 final class SongStart {
     static final int HEAD = 64 * 1024;
     private static final long LONGEST_INDEX = 4L << 20;       // (an audiobook's can be huge)
     private static final long FIRST_PIECE = 128 * 1024;
     private static final long PIECE = 1L << 20;
+    /** What a song that plays has in hand before the pictures come: some 25 seconds of most. */
+    static final long STORE = 384 * 1024;
+    /** Without a word from the player for so long (nanoseconds), it has enough for now. */
+    private static final long PAUSE = 1_000_000_000L;
     /** Players ask for the index from a little before it: at a multiple of this at the latest. */
     private static final long STEP = 32 * 1024;
     static volatile long stallMs = 6_000;                     // (less in PlayFirstTest)
@@ -46,6 +54,10 @@ final class SongStart {
         final FutureTask<Part> head;
         final FutureTask<Part> index;
         final long begun = System.nanoTime();
+        private long size = Long.MAX_VALUE;
+        private long sent;                     // of its beginning, to the player
+        private int waiting;                   // answers that wait for the connection
+        private long waited = begun;           // the last time one did
 
         File(final Ahead.Song song) {
             this.song = song;
@@ -54,8 +66,24 @@ final class SongStart {
                 final Part h = head.get();
                 final long at = indexAt(h.data(), h.size());
                 return at < h.data().length || h.size() - at > LONGEST_INDEX ? null
-                        : part(song, Math.max(h.data().length, at - at % STEP), h.size() - 1);
+                        : index(song, Math.max(h.data().length, at - at % STEP), at, h.size());
             });
+        }
+
+        synchronized void waits(final boolean yes) {
+            waiting += yes ? 1 : -1;
+            waited = System.nanoTime();
+        }
+
+        synchronized void sent(final long from, final long to, final long of) {
+            size = of;
+            if (from <= sent) {
+                sent = Math.max(sent, to);
+            }
+        }
+
+        synchronized boolean hungry(final long enough) {
+            return sent < Math.min(enough, size) && (waiting > 0 || System.nanoTime() - waited < PAUSE);
         }
 
         boolean failed() {
@@ -112,6 +140,15 @@ final class SongStart {
         t.start();
     }
 
+    /**
+     * Whether the connection doesn't bring this song as fast as the player takes it, and there is less
+     * than {@code enough} of it yet. (Not, when the player has taken what it wants for now.)
+     */
+    boolean hungry(final long enough) {
+        final File f = file;
+        return f != null && f.hungry(enough);
+    }
+
     private synchronized void forget(final File f) {
         if (file == f) {
             file = null;
@@ -135,32 +172,33 @@ final class SongStart {
         if (r == null) {
             return false;
         }
-        final OutputStream out = to.begin(r, head.size(), head.mime());
-        long at = write(head, r.from(), r.to(), out);
-        long piece = FIRST_PIECE;
-        while (at <= r.to()) {
-            out.flush();
-            Part index = null;
-            try {
-                index = f.index.get();              // before any more of the rest
-            } catch (final ExecutionException e) {
-                // then it is fetched like the rest
-            }
-            if (index != null && at >= index.from()) {
-                at = write(index, at, r.to(), out);
-                continue;
-            }
-            final long last = Math.min(Math.min(r.to(), at + piece - 1), index == null ? Long.MAX_VALUE : index.from() - 1);
-            try {
-                pass(f.song, at, last, out);
-            } catch (final Exception e) {
-                if (!(e instanceof Gone)) {
-                    forget(f);                      // the player asks again: then without all this
+        final Player out = new Player(f, to.begin(r, head.size(), head.mime()), r.from(), head.size());
+        try {
+            long at = write(head, r.from(), r.to(), out);
+            long piece = FIRST_PIECE;
+            while (at <= r.to()) {
+                Part index = null;
+                try {
+                    index = f.index.get();              // before any more of the rest
+                } catch (final ExecutionException e) {
+                    // then it is fetched like the rest
                 }
-                throw e;
+                if (index != null && at >= index.from()) {
+                    at = write(index, at, r.to(), out);
+                    continue;
+                }
+                final long last = Math.min(Math.min(r.to(), at + piece - 1), index == null ? Long.MAX_VALUE : index.from() - 1);
+                pass(f.song, at, last, out);
+                at = last + 1;
+                piece = Math.min(PIECE, piece * 2);
             }
-            at = last + 1;
-            piece = Math.min(PIECE, piece * 2);
+        } catch (final Exception e) {
+            if (!(e instanceof Gone)) {
+                forget(f);                      // the player asks again: then without all this
+            }
+            throw e;
+        } finally {
+            f.waits(false);
         }
         out.close();         // (only when it is whole: see Server.relay)
         return true;
@@ -180,7 +218,7 @@ final class SongStart {
         long at = 0;
         while (at + 16 <= head.length) {
             final int i = (int) at;
-            final String type = new String(head, i + 4, 4, StandardCharsets.ISO_8859_1);
+            final String type = type(head, i);
             long length = number(head, i, 4);
             if (length == 1) {
                 length = number(head, i + 8, 8);
@@ -194,6 +232,51 @@ final class SongStart {
             }
         }
         return 0;
+    }
+
+    /**
+     * The index at {@code at}, from {@code from} on, without what a player has no use for: title, artist
+     * and cover ("udta") come last in it. In their place stands an empty box ("free") of the same
+     * size, so that everything else is where it was. (The window has the picture from the server.)
+     */
+    private static Part index(final Ahead.Song song, final long from, final long at, final long size) throws Exception {
+        final byte[] b = new byte[(int) (size - from)];
+        final int moov = (int) (at - from);
+        // the rest of it grows with the song: four bytes for each of its some 370 (at 128 kbit/s)
+        int have = more(song, from, b, 0, moov + size / 80 + 4096);
+        long box = number(b, moov, 4) == b.length - moov ? moov + 8 : b.length;
+        while (box + 8 <= b.length) {
+            have = more(song, from, b, have, box + 8);
+            final int i = (int) box;
+            final long length = number(b, i, 4);
+            if (length < 8) {
+                break;
+            }
+            box += length;
+            if (box == b.length && box > have && "udta".equals(type(b, i))) {
+                Arrays.fill(b, i + 8, b.length, (byte) 0);
+                System.arraycopy("free".getBytes(StandardCharsets.ISO_8859_1), 0, b, i + 4, 4);
+                have = b.length;
+            }
+        }
+        more(song, from, b, have, b.length);
+        return new Part(from, b, size, null);
+    }
+
+    /** Of what starts at {@code from}, {@code have} bytes are in {@code b}: fetches what is missing up to {@code to}. */
+    private static int more(final Ahead.Song song, final long from, final byte[] b, final int have, final long to)
+            throws Exception {
+        final int end = (int) Math.min(b.length, to);
+        if (end <= have) {
+            return have;
+        }
+        final byte[] more = part(song, from + have, from + end - 1).data();
+        System.arraycopy(more, 0, b, have, end - have);
+        return end;
+    }
+
+    private static String type(final byte[] b, final int box) {
+        return new String(b, box + 4, 4, StandardCharsets.ISO_8859_1);
     }
 
     private static long number(final byte[] b, final int at, final int length) {
@@ -286,6 +369,47 @@ final class SongStart {
         }
     }
 
+    /** Where the player reads an answer: how far it has got, and that it waits when nothing comes. */
+    private static final class Player extends OutputStream {
+        private final File file;
+        private final OutputStream out;
+        private final long size;
+        private long at;
+
+        Player(final File file, final OutputStream out, final long at, final long size) {
+            this.file = file;
+            this.out = out;
+            this.at = at;
+            this.size = size;
+            file.waits(true);
+        }
+
+        @Override
+        public void write(final int b) throws IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(final byte[] b, final int off, final int len) throws IOException {
+            file.waits(false);              // (it takes its time when it has enough)
+            try {
+                out.write(b, off, len);
+                out.flush();
+            } catch (final IOException e) {
+                throw new Gone(e);
+            } finally {
+                file.waits(true);
+            }
+            file.sent(at, at + len, size);
+            at += len;
+        }
+
+        @Override
+        public void close() throws IOException {
+            out.close();
+        }
+    }
+
     private static final class Counted extends OutputStream {
         private final OutputStream out;
         private long count;
@@ -301,11 +425,7 @@ final class SongStart {
 
         @Override
         public void write(final byte[] b, final int off, final int len) throws IOException {
-            try {
-                out.write(b, off, len);
-            } catch (final IOException e) {
-                throw new Gone(e);
-            }
+            out.write(b, off, len);
             count += len;
         }
     }

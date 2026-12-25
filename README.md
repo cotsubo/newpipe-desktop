@@ -67,9 +67,10 @@ What it does:
   "Next" (the next lesson, episode or song), background play and the queue work as for any video.
   The server is told where you are, so Continue watching, the TV and the phone pick up where you
   stopped, and a film you stopped part-way elsewhere picks up there. Download saves the original
-  file. What you start comes first: a song's sound (or a film) is loaded before anything else, and
-  the pictures, the *Up next* list and the songs after it wait until it plays (half a minute at
-  most), so it starts in a few seconds over a slow connection too. Sign in once in Settings →
+  file. What you start comes first: a song's sound (or a film) is loaded before anything else,
+  without the cover that is saved inside the song's file, and the pictures, the *Up next* list
+  and the songs after it wait until it plays (half a minute at most), so it starts in a few
+  seconds over a slow connection too. Sign in once in Settings →
   **Home Media** (a code you approve in a Jellyfin app, or user name and password); the Mac finds
   the server on the home Wi-Fi by itself (it has no Tailscale): the address that worked last, then
   Jellyfin's discovery, then a look round the home network for the family server's id.

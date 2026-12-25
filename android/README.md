@@ -519,6 +519,7 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `../sync/test/old-peers.sh` | old and new together: the last released NewPipe Sync with this engine, this NewPipe Sync with the last released engine (CI runs it too) |
 | `app/src/main/…/vpn/` | what a page says and does when YouTube refuses the VPN's address |
 | `vpn-test/run.sh` | checks when such a page loads again by itself, how often, and when not (CI runs it too) |
+| `vpn-test/answers.sh` | checks what the phone's extractor makes of YouTube's answers to an address it refuses (CI runs it too) |
 | `vpn-test/phone.sh` | checks that with the APK on an emulator and a stand-in VPN (`vpn-test/vpn/`; CI runs it) |
 | `app/src/main/…/menus/` | long-press menus that fit what is held |
 | `app/src/main/…/backup/` | NewPipe Sync's own data in Export and Import database, and the settings import's kinds of number |
@@ -787,10 +788,18 @@ at all.
 Without a VPN it says what NewPipe says, and loads again too when the connection changes (from
 Wi-Fi to mobile data, say).
 
+YouTube has more than one way to turn an address away. Of 64 of GitHub's machines (2026-12-25) 60
+got the robot check. Two got Google's page instead of data ("We're sorry... your computer or network
+may be sending automated queries", HTTP 403), and two were told "This content isn't available" of
+nearly every video. `extractor/refused-addresses.patch` makes the robot check's error of both; on a
+computer that is `Route.java`'s part. Since a video may really not be available, one that is there
+for everybody is asked for as well then: if it plays, YouTube's own words stay.
+
 Tests: `vpn-test/run.sh` runs `VpnRefusal.java` on a computer, with a small stand-in for Android and
 its own clock: once for each other connection, never on and on (Android calls some connections
 unchecked for ever), not in the background or folded away, also when the VPN goes on or off while a
-page loads. `vpn-test/phone.sh` is the APK on an emulator with a small stand-in for a VPN's app
+page loads. `vpn-test/answers.sh` gives the phone's extractor all of those answers, from a made-up
+YouTube. `vpn-test/phone.sh` is the APK on an emulator with a small stand-in for a VPN's app
 (`vpn-test/vpn/`, also under Proton VPN's package name). The refusal there is YouTube's own: it
 takes GitHub's machines for robots too.
 

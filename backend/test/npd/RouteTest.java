@@ -80,7 +80,8 @@ public final class RouteTest {
         final List<String> asked = Collections.synchronizedList(new ArrayList<>());
         final List<String> connected = Collections.synchronizedList(new ArrayList<>());
         final int port;                      // of its proxy, which stands for the way
-        volatile String player = "OK";       // OK, BOT, SIGN_IN, AGE, LATER, 429
+        volatile String player = "OK";       // OK, BOT, SIGN_IN, AGE, LATER, NOT_AVAILABLE, 429, SORRY, SILENT
+        volatile String notAvailable;        // it says so of this video only
         volatile boolean tooMany;            // everything else: 429
         volatile boolean noSearch;           // … its search
         volatile boolean noData;             // looks videos up, but refuses their data
@@ -184,8 +185,13 @@ public final class RouteTest {
                 id.find();
                 if (player.equals("429")) {
                     ex.sendResponseHeaders(429, -1);
+                } else if (player.equals("SORRY")) {
+                    sorry(ex);
+                } else if (player.equals("SILENT") && !id.group(1).equals(notAvailable)) {
+                    return;                                   // (the connection ends without an answer)
                 } else {
-                    json(ex, player.equals("OK") ? video(id.group(1)) : refusal());
+                    json(ex, id.group(1).equals(notAvailable) ? refusal("NOT_AVAILABLE")
+                            : player.equals("OK") ? video(id.group(1)) : refusal(player));
                 }
             } else if (tooMany || noSearch && u.getPath().equals("/results")) {
                 ex.sendResponseHeaders(429, -1);
@@ -249,11 +255,12 @@ public final class RouteTest {
             }
         }
 
-        private String refusal() {
-            final String[] r = switch (player) {
+        private static String refusal(final String how) {
+            final String[] r = switch (how) {
                 case "BOT" -> new String[]{"LOGIN_REQUIRED", "Sign in to confirm you\u2019re not a bot"};
                 case "SIGN_IN" -> new String[]{"LOGIN_REQUIRED", "Please sign in"};
                 case "AGE" -> new String[]{"LOGIN_REQUIRED", "Sign in to confirm your age"};
+                case "NOT_AVAILABLE" -> new String[]{"UNPLAYABLE", "This content isn't available."};
                 default -> new String[]{"UNPLAYABLE", "This content isn\u2019t available, try again later."};
             };
             return "{\"responseContext\":{},\"playabilityStatus\":{\"status\":\"" + r[0] + "\",\"reason\":\"" + r[1] + "\"}}";
@@ -311,7 +318,7 @@ public final class RouteTest {
             connected.clear();
             player = "OK";
             tooMany = noSearch = noData = closed = silent = breaksOff = false;
-            sendsTo = null;
+            sendsTo = notAvailable = null;
             gate = null;
         }
     }
@@ -323,6 +330,17 @@ public final class RouteTest {
         try (OutputStream o = ex.getResponseBody()) {
             o.write(b);
         }
+    }
+
+    /** As YouTube's player answered some of GitHub's machines on 2026-12-25 (shortened). */
+    private static void sorry(final HttpExchange ex) throws IOException {
+        final byte[] b = ("<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"/><title>Sorry..."
+                + "</title></head><body><h1>We're sorry...</h1><p>... but your computer or network may be sending automated"
+                + " queries. To protect our users, we can't process your request right now.</p></body></html>")
+                .getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8");
+        ex.sendResponseHeaders(403, b.length);
+        ex.getResponseBody().write(b);
     }
 
     private static Thread daemon(final Runnable r) {
@@ -635,13 +653,49 @@ public final class RouteTest {
         check("turned round: plays through the VPN", play(next()).getInt("http") + " " + route.now().own(), "200 false");
 
         // ---- the other ways YouTube says it
-        for (final String how : List.of("SIGN_IN", "LATER", "429")) {
+        for (final String how : List.of("SIGN_IN", "LATER", "429", "SORRY", "NOT_AVAILABLE")) {
             vpn.reset();
             home.reset();
             vpn.player = how;
             me.state = "vpn, " + how;
             check(how + ": plays past the VPN", play(next()).getInt("http") + " " + route.now().own(), "200 true");
+            // (that it isn't available may be about the video, so another one is asked for as well)
+            check(how + ": asked", vpn.lookups() + " " + home.lookups(), how.equals("NOT_AVAILABLE") ? "2 1" : "1 1");
         }
+        // ---- one video that isn't available is only that: YouTube's own words, and all else stays as it is
+        vpn.reset();
+        home.reset();
+        me.state = "vpn, one video isn't available";
+        final String isGone = next();
+        vpn.notAvailable = home.notAvailable = isGone;
+        v = play(isGone);
+        check("one not available: YouTube's words", v.getInt("http") + " " + v.getString("error"), "404 This content isn't available.");
+        check("one not available: nothing past the VPN", home.connected + " " + route.now().own(), "[] false");
+        check("one not available: the next one plays", play(next()).getInt("http") + " " + route.now().own(), "200 false");
+        vpn.player = "BOT";
+        check("one not available: refused, others play past the VPN", play(next()).getInt("http") + " " + route.now().own(), "200 true");
+        v = play(isGone);
+        check("one not available, past the VPN: YouTube's words", v.getInt("http") + " " + v.getString("error"),
+                "404 This content isn't available.");
+        check("one not available, past the VPN: the next one plays", play(next()).getInt("http") + " " + route.now().own(), "200 true");
+        // … also when the question whether others play gets no answer
+        vpn.reset();
+        home.reset();
+        me.state = "vpn, one video isn't available, and then nothing";
+        vpn.player = "SILENT";
+        vpn.notAvailable = home.notAvailable = next();
+        v = play(vpn.notAvailable);
+        check("one not available, then nothing: YouTube's words", v.getInt("http") + " " + v.getString("error"),
+                "404 This content isn't available.");
+        check("one not available, then nothing: not past the VPN", home.connected + " " + route.now().own(), "[] false");
+        // ---- refused in one way through the VPN, in the other past it
+        vpn.reset();
+        home.reset();
+        vpn.player = "SORRY";
+        home.player = "NOT_AVAILABLE";
+        me.state = "vpn, refused everywhere, differently";
+        v = play(next());
+        check("both, differently: refused", v.getInt("http") + " " + v.getObject("route").getString("why"), "429 both");
         vpn.reset();
         home.reset();
         vpn.player = home.player = "AGE";
@@ -829,6 +883,12 @@ public final class RouteTest {
         check("no VPN: refused", v.getInt("http") + " " + v.getObject("route").getString("why"), "429 none");
         check("no VPN: not blamed on one", v.getString("error").contains("your VPN"), false);
         check("no VPN: nothing else tried", home.connected, "[]");
+        for (final String how : List.of("SORRY", "NOT_AVAILABLE")) {
+            vpn.player = how;
+            v = play(next());
+            check("no VPN, " + how + ": said so", v.getInt("http") + " " + v.getObject("route").getString("why") + " "
+                    + v.getString("error").contains("YouTube refuses the internet connection you’re on"), "429 none true");
+        }
         vpn.player = "LATER";
         v = play(next());
         check("no VPN: YouTube's own words", v.getInt("http") + " " + v.getString("error"),
@@ -851,6 +911,14 @@ public final class RouteTest {
         check("private", Route.refusal(new ContentNotAvailableException("Got error LOGIN_REQUIRED: \"Private video\"")), false);
         check("a page, not an age", Route.refusal(new ContentNotAvailableException("Got error LOGIN_REQUIRED: \"Sign in to see this page\"")), true);
         check("gone", Route.refusal(new ContentNotAvailableException("Got error ERROR: \"This video is unavailable\"")), false);
+        check("gone: clear", Route.unclear(new ContentNotAvailableException("Got error ERROR: \"This video is unavailable\"")), false);
+        final var html = java.net.http.HttpHeaders.of(java.util.Map.of("content-type", List.of("text/html; charset=UTF-8")), (a, b) -> true);
+        final var json = java.net.http.HttpHeaders.of(java.util.Map.of("content-type", List.of("application/json; charset=UTF-8")), (a, b) -> true);
+        final URI api = URI.create("https://youtubei.googleapis.com/youtubei/v1/player?id=x");
+        check("sorry", Route.sorry(api, 403, html), true);
+        check("sorry: not an error of its own", Route.sorry(api, 403, json) + " " + Route.sorry(api, 500, html), "false false");
+        check("sorry: not a page of the site", Route.sorry(URI.create("https://www.youtube.com/watch?v=x"), 403, html), false);
+        check("sorry: not another site", Route.sorry(URI.create("https://archive.org/youtubei/x"), 403, html), false);
 
         // ---- a piece of a live stream that stops right after its headers
         vpn.reset();

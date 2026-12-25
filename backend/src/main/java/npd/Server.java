@@ -29,6 +29,7 @@ import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.schabi.newpipe.extractor.kiosk.KioskInfo;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
@@ -93,6 +94,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class Server {
     static final String VERSION = "1.9.0";
     private static final StreamingService YT = ServiceList.YouTube;
+    /** "Me at the zoo": there for everybody, but not for an address that YouTube refuses. (Some famous ones are even there.) */
+    static final String KNOWN_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
     private static final long LIVE_FRESH_MS = 10 * 60_000;    // a live stream's that are this young haven't run out
     // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"
@@ -1198,12 +1201,24 @@ final class Server {
                 final StreamInfo i = route.through(way, () -> StreamInfo.getInfo(YT, url));
                 route.remember(way, i);
                 return i;
-            } catch (final Exception e) {
+            } catch (final Exception said) {
+                final Exception e = Route.unclear(said) && refusesAll(way)
+                        ? new SignInConfirmNotBotException(said.getMessage()) : said;
                 // (no answer: once more too, if that way was closed in the meantime)
                 if (n > 3 || !(Route.refusal(e) ? route.refused(way) : e instanceof IOException && !way.equals(route.now()))) {
                     throw e;
                 }
             }
+        }
+    }
+
+    /** Whether YouTube refuses this way, and not only the one video: then it refuses {@link #KNOWN_VIDEO}, too. */
+    private boolean refusesAll(final Route.Way way) {
+        try {
+            downloader.route().through(way, () -> StreamInfo.getInfo(YT, KNOWN_VIDEO));
+            return false;
+        } catch (final Exception e) {
+            return Route.refusal(e) || Route.unclear(e);
         }
     }
 

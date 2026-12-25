@@ -391,5 +391,6 @@ log "   … $(player | grep -o "enough.*" | tail -1)"
 adb shell cmd netpolicy set metered-network "$WIFI" false || true
 
 in_time
-if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 echo "FILM TEST PASSED"

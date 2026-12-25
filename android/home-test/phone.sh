@@ -241,6 +241,7 @@ shows "Snowed In" 60 || fail "Home Media isn't reached over the Wi-Fi beside mob
 [ "$(served | wc -l)" -gt "$COUNT" ] || fail "the server wasn't asked"
 if grep -qF "The internet is out" <<< "$(screen)"; then fail "it says the internet is out"; fi
 
-if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 echo "the app was started:"; starts || true
 echo "OUTAGE TEST PASSED"

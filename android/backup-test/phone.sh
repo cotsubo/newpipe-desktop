@@ -375,5 +375,6 @@ else
   echo "(no sqlite3 on this emulator image: didn't check that the library stays)"
 fi
 
-if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 echo "MOVE TEST PASSED"

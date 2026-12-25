@@ -1388,10 +1388,10 @@ final class Server {
             t.start();
         }
         final StreamInfo i = quick ? playInfo(r.need("url")) : info(r.need("url"), r.b("fresh"));
-        final Cached<StreamInfo> lean = quick ? alone.get(streamUrl(r.need("url"))) : null;
+        final Cached<StreamInfo> whole = streams.get(streamUrl(r.need("url")));
         final String enc = URLEncoder.encode(i.getUrl(), StandardCharsets.UTF_8);
         final JsonObject o = new JsonObject();
-        o.put("lean", lean != null && lean.value() == i);     // "related" is still to come
+        o.put("lean", quick && (whole == null || whole.value() != i));     // "related" is still to come
         o.put("service", Services.name(svc));
         o.put("url", i.getUrl());
         o.put("id", i.getId());

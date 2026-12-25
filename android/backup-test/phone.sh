@@ -144,7 +144,8 @@ first_start() { # the app opened once and closed: its settings files are there
 }
 
 log "install NewPipe Sync"
-adb root > /dev/null; sleep 2; adb wait-for-device
+for _ in 1 2 3 4 5; do adb root > /dev/null 2>&1 && break; sleep 2; done       # (just started, it may not listen yet)
+sleep 2; adb wait-for-device
 [ "$(adb shell id -u | tr -d '\r')" = 0 ] || fail "this emulator image doesn't allow adb root"
 adb shell "rm -f /sdcard/Download/NewPipeData-*.zip"
 adb install -r "$APK" > /dev/null

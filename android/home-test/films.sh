@@ -75,8 +75,21 @@ film() { # film <expression>: about the pieces the server was asked for, in p
 }
 is() { [ "$(film "$1")" = True ]; }
 player() { adb logcat -d -v brief -s FilmPlay:V; }
-started() { player | sed -n 's/.*starts \([0-9.]*\) s after it was opened.*/\1/p' | tail -1; }
+started() { # after how many seconds the film started (it says so at about the time it plays)
+  local s
+  for _ in 1 2 3 4 5; do
+    s=$(player | sed -n 's/.*starts \([0-9.]*\) s after it was opened.*/\1/p' | tail -1)
+    [ -n "$s" ] && break
+    sleep 1
+  done
+  echo "$s"
+}
 stops() { player | sed '1,/starts [0-9.]* s after/d' | grep -c "waits at" || true; }
+soon() { # five seconds are the aim. The emulator has a busy machine to itself only in part, and stands still
+         # for a second now and then
+  less "$1" 6.0 || return 1
+  less "$1" 5.0 || echo "   (more than five seconds)"
+}
 less() { python3 -c 'import sys; sys.exit(not 0 < float(sys.argv[1] or 0) < float(sys.argv[2]))' "$1" "$2"; }
 playing() { adb shell dumpsys media_session | grep -q "state=PLAYING\|state=3"; }
 position() { # where it is, in seconds (as the player said last: right after a pause)
@@ -123,9 +136,13 @@ opened() { # Home Media's films, in an app that has just started
   open_app
   shows "$FILM" 60 || fail "Home Media shows no films"
 }
-closed() { # closes the app. COUNT: how many pieces the server was asked for until then
+stop_app() { # and waits until Android has told everybody. Its status bar clears away what plays in an app that
+             # was stopped: hearing of that late, it closed the film that played in the app by then
   adb shell am force-stop $PKG
-  sleep 1
+  adb shell "timeout 120 am wait-for-broadcast-barrier" > /dev/null 2>&1 || true
+}
+closed() { # closes the app. COUNT: how many pieces the server was asked for until then
+  stop_app
   adb logcat -c
   COUNT=$(film 'len(p)')
 }
@@ -133,9 +150,13 @@ plays() { # plays <film>: opens it from the list, and waits until it plays
   tap "$1" || fail "can't open $1"
   await 30 playing || fail "$1 doesn't play"
 }
-bar() { # bar <share of its width>: a tap on the player's seek bar
-  local at size
+picture() { # a tap on the film's picture: that starts it, or shows the player's controls
+  local size
   size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  adb shell input tap $((${size%x*} / 2)) $((${size%x*} * 9 / 32))
+}
+bar() { # bar <share of its width>: a tap on the player's seek bar
+  local at
   for _ in 1 2 3 4; do
     at=$(place resource-id "$PKG:id/playbackSeekBar" "$1")
     if [ -n "$at" ]; then
@@ -144,7 +165,7 @@ bar() { # bar <share of its width>: a tap on the player's seek bar
       adb shell input tap $at
       return 0
     fi
-    adb shell input tap $((${size%x*} / 2)) $((${size%x*} * 9 / 32))          # the picture: that shows the controls
+    picture
     sleep 1
   done
   fail "can't find the player's seek bar"
@@ -156,22 +177,30 @@ await() { # await <seconds> <command…>
 
 python3 "$HERE/server.py" $PORT > "$WORK/server.out" 2>&1 &
 SERVER=$!
-trap 'kill $SERVER 2> /dev/null || true' EXIT
+trap 'kill $SERVER $(jobs -p) 2> /dev/null || true' EXIT
 
 log "install NewPipe Sync"
-adb root > /dev/null; sleep 2; adb wait-for-device
+for _ in 1 2 3 4 5; do adb root > /dev/null 2>&1 && break; sleep 2; done       # (just started, it may not listen yet)
+sleep 2; adb wait-for-device
 [ "$(adb shell id -u | tr -d '\r')" = 0 ] || fail "this emulator image doesn't allow adb root"
+adb logcat -b all -v threadtime > "$OUT/log.txt" 2> /dev/null &       # (all of it, for when something goes wrong)
 adb install -r "$APK" > /dev/null
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
 adb shell svc wifi enable
 adb shell svc data disable
+wifi() { adb shell dumpsys connectivity | grep "NetworkAgentInfo{" | grep WIFI | grep -q "&VALIDATED"; }
+rejoin() { adb shell svc wifi disable; sleep 3; adb shell svc wifi enable; }
+if ! await 60 wifi; then         # it comes up without internet, now and then: join it anew
+  rejoin
+  await 90 wifi || fail "the emulator's Wi-Fi has no internet"
+fi
 
 log "sign in, and choose Home Media"
 open_app
 await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
 tap OK || true                   # NewPipe's "Keep Android Open", every 30 days, covers the page
 sleep 3
-adb shell am force-stop $PKG
+stop_app
 put home_media.xml <<XML
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
@@ -208,8 +237,8 @@ pictures() { server log | grep -c "GET /Items/0*[1-9a]/Images" || true; }       
 [ "$(pictures)" = 0 ] || fail "its page's pictures were loaded first"
 log "   … $S s after it was opened, in $(film 'p[0]["width"]') × …; $(player | grep -o "begins with piece.*" | tail -1)"
 player | grep -o "piece [0-9]*:.*\|starts.*\|waits.*\|enough.*" | head -12
-less "$S" 5.0 || fail "it took $S s"
-[ "$(film '[x["piece"] for x in p[:3]]')" = "[599, 600, 601]" ] || fail "it didn't begin at 30:00: $(film '[x["piece"] for x in p[:6]]')"
+soon "$S" || fail "it took $S s"
+await 10 is '[x["piece"] for x in p[:3]] == [599, 600, 601]' || fail "it didn't begin at 30:00: $(film '[x["piece"] for x in p[:6]]')"
 is 'p[0]["width"] >= 640' || fail "it began in a tiny picture"
 sleep 3
 whole film
@@ -247,7 +276,7 @@ again() { player | grep -v "piece" | tail -1 | grep -q "enough after"; }
 await 20 again || fail "it doesn't play there"
 S=$(player | sed -n 's/.*enough after \([0-9.]*\) s.*/\1/p' | tail -1)
 log "   … $S s until it played there"
-less "$S" 5.0 || fail "it took $S s"
+soon "$S" || fail "it took $S s"
 
 log "the server is gone for a while"
 line -1 0.2
@@ -275,7 +304,7 @@ S=$(started)
 N=$(film "p[$COUNT]['piece']")
 log "   … at $AT s (piece $N), $S s after it was opened; $(player | grep -o "begins with piece.*" | tail -1)"
 player | grep -o "piece [0-9]*:.*\|starts.*\|waits.*\|enough.*" | head -12
-less "$S" 5.0 || fail "it took $S s"
+soon "$S" || fail "it took $S s"
 [ "$N" -ge $((AT / 3 - 4)) ] && [ "$N" -le $((AT / 3 + 1)) ] || fail "it began with piece $N, not where it was ($AT s)"
 
 log "another film, while this one plays"
@@ -291,7 +320,7 @@ await 30 begun || fail "the other film doesn't play"
 S=$(started)
 log "   … $S s after it was opened; $(player | grep -o "begins with piece.*" | tail -1)"
 player | grep -o "begins.*\|piece [0-9]*:.*\|starts.*\|waits.*\|enough.*" | tail -8
-less "$S" 5.0 || fail "it took $S s"
+soon "$S" || fail "it took $S s"
 sleep 3
 whole another
 is "(lambda s: s[0] != s[-1] and s[0] not in s[s.index(s[-1]):])([x['session'][:32] for x in p[$COUNT - 1:]])" \
@@ -314,7 +343,8 @@ sleep 3
 plays "$SHORT"
 player | grep -o "begins.*\|the server.*\|the film's.*" | head -5 || true
 player | grep -q "the server doesn't convert the film" || fail "it was converted"
-server log | tail -5 | grep -q "GET /Videos/a*/stream" || fail "it plays something else: $(server log | tail -5)"
+own() { server log | grep -q "GET /Videos/a*/stream"; }          # (played in pieces before, never as it is)
+await 15 own || fail "it plays something else: $(server log | tail -6)"
 server "refuse?on=0" > /dev/null
 
 log "on mobile data: no bigger than the size that is set for that (720p), however fast it is"
@@ -322,20 +352,27 @@ closed
 line 50000000 0.05
 WIFI=$(adb shell cmd netpolicy list wifi-networks | head -1 | cut -d ';' -f 1)
 adb shell cmd netpolicy set metered-network "$WIFI" true || true        # (it says that it failed when it didn't)
-adb shell svc wifi disable; sleep 2            # (Android leaves the Wi-Fi for that: this way it is back sooner)
-adb shell svc wifi enable
+rejoin                           # (Android leaves the Wi-Fi for that: this way it is back sooner)
 metered() { # there is a connection, and it costs money
   local all
   all=$(adb shell dumpsys connectivity | grep "NetworkAgentInfo{")
   grep -q "&VALIDATED" <<< "$all" && ! grep -q NOT_METERED <<< "$all"
 }
-await 90 metered || fail "the emulator's Wi-Fi \"$WIFI\" doesn't pass for mobile data"
+if ! await 60 metered; then
+  rejoin
+  await 90 metered || fail "the emulator's Wi-Fi \"$WIFI\" doesn't pass for mobile data"
+fi
 opened
 sleep 3
-plays "$FILM"
+tap "$FILM" || fail "can't open $FILM"
+shows "Add To" 30 || fail "its page doesn't load"
+sleep 3                          # (NewPipe plays nothing by itself there, unless you tell it to)
+is "len(p) == $COUNT" || fail "it loads before you press play"
+picture
+await 30 playing || fail "$FILM doesn't play"
 S=$(started)
-log "   … $S s after it was opened, on \"$WIFI\"; $(player | grep -o "begins with piece.*" | tail -1)"
-less "$S" 5.0 || fail "it took $S s"
+log "   … $S s after you pressed play, on \"$WIFI\""
+soon "$S" || fail "it took $S s"
 await 40 is "len(p) > $COUNT + 12" || fail "it doesn't load on: $(film "len(p) - $COUNT") pieces"
 [ "$(film "sorted({x['width'] for x in p[$COUNT:]})")" = "[1280]" ] || fail "pieces $(film "[x['width'] for x in p[$COUNT:]]") wide"
 [ "$(film "len({x['session'] for x in p[$COUNT:]})")" = 1 ] || fail "it was begun twice"

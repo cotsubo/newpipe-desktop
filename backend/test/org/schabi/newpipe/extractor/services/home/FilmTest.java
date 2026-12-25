@@ -39,6 +39,7 @@ public final class FilmTest {
         players();
         ending();
         slower();
+        again(args.length > 0);
         pages();
         sound();
         films(args.length > 0);
@@ -369,6 +370,19 @@ public final class FilmTest {
         read(speed.measure(line.stream(500_000, null)), line, 0);
         check("it gets slower: known after 5 seconds", speed.bps() < 2_000_000 && line.t - 20 < 5.1, true);
         check("  (4 Mbit/s before: " + Math.round(before) + " s)", before > 9 && before < 11, true);
+
+        // it gets much faster, while a film loads small pieces: they take a moment each, and in a tenth of a
+        // second comes now a lot and now little
+        for (final double swings : new double[]{0, 0.9}) {
+            line = new Line(t -> t < 30 ? 500_000 : 5_000_000 * (1 + swings * ((int) (t * 10) % 3 - 1)));
+            speed = new HomeSpeed(line::nanos);
+            while (line.t < 38) {
+                read(speed.measure(line.stream(100_000, null)), line, 0);
+                line.t += 0.4;
+            }
+            near("it gets ten times as fast: known after 8 seconds" + (swings > 0 ? ", also when it comes and goes" : ""),
+                    speed.bps(), 5_000_000);
+        }
 
         // a film's first piece is asked for early: part of it is here when the player reads it
         for (final long before1 : new long[]{0, 1_000_000}) {
@@ -879,6 +893,39 @@ public final class FilmTest {
         }
     }
 
+    /**
+     * The connection was slow for a while, and up to two minutes of a small picture are loaded: how soon a good one
+     * is on the screen again, and that this isn't at the price of stops.
+     */
+    private static void again(final boolean table) throws Exception {
+        final HomeFilm film = film(1920, 1080, 23.976025, "hevc", 5_200_000, 5940);
+        for (final double[] c : new double[][]{{2, 480, 60}, {3, 720, 55}, {4, 480, 30}, {10, 720, 30}, {50, 1080, 25}}) {
+            for (final int slow : new int[]{60, 240}) {
+                final double back = 60 + slow;
+                final Played p = play(film, t -> t > 60 && t < back ? 400_000 : c[0] * 1e6, -1, 1, 0.05, pictures -> 10);
+                final double sharp = p.sharpAfter(back, (int) c[1]);
+                if (table) {
+                    System.out.printf(Locale.ROOT, "%s Mbit/s after %d s of 0.4: 480p again after %.0f s, 720p %s, 1080p %s%n", c[0], slow,
+                            p.sharpAfter(back, 480), after(p.sharpAfter(back, 720)), after(p.sharpAfter(back, 1080)));
+                }
+                check(c[0] + " Mbit/s, " + slow + " s of 0.4: " + (int) c[1] + "p is back within " + c[2] + " s (" + round(sharp) + "), "
+                        + p.stops + " stops", sharp < c[2] && p.stops == 0, true);
+            }
+            // … and a moment later there is none at all: that may stop it, but not for long
+            for (final int moment : new int[]{10, 20, 30, 50}) {
+                final double gone = 120 + moment;
+                final Played p = play(film, t -> t > 60 && t < 120 ? 400_000 : t > gone && t < gone + 30 ? 1 : c[0] * 1e6, -1, 1, 0.05,
+                        pictures -> 10);
+                check(c[0] + " Mbit/s, back for " + moment + " s and then gone for 30: " + p.stops + " stops, " + round(p.stopped) + " s",
+                        p.stopped < 12, true);
+            }
+        }
+    }
+
+    private static String after(final double seconds) {
+        return seconds > 9999 ? "not" : Math.round(seconds) + " s";
+    }
+
     // ------------------------------------------------------------------ the sound, where the quality changes
 
     /** The pictures on the app's pages: how many of them may be on their way at once. */
@@ -1143,6 +1190,18 @@ public final class FilmTest {
         int changes;
         double picture;
         final StringBuilder first = new StringBuilder();
+        final List<double[]> shown = new ArrayList<>();     // from when on it was how big
+
+        /** How many seconds after that time it shows so many lines, and no fewer any more. */
+        double sharpAfter(final double time, final int least) {
+            double since = time;
+            for (int i = 0; i < shown.size(); i++) {
+                if (shown.get(i)[1] < least) {
+                    since = i + 1 < shown.size() ? shown.get(i + 1)[0] : Double.MAX_VALUE;
+                }
+            }
+            return Math.max(0, since - time);
+        }
     }
 
     /** So many bytes of a piece at most (as measured on the way to the family's server). */
@@ -1191,7 +1250,11 @@ public final class FilmTest {
                     p.stops++;
                     p.lastStop = line.t - begin;
                 } else {
-                    p.lines += passed * film.qualities().get(loaded.get(0)).lines;
+                    final int shows = film.qualities().get(loaded.get(0)).lines;
+                    if (p.shown.isEmpty() || p.shown.get(p.shown.size() - 1)[1] != shows) {
+                        p.shown.add(new double[]{line.t, shows});
+                    }
+                    p.lines += passed * shows;
                     p.playing += passed;
                     at[0] += passed;
                     if (at[0] >= 3) {

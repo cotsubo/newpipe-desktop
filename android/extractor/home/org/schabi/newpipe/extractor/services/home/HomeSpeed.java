@@ -24,12 +24,15 @@ public final class HomeSpeed {
     /** How long a test may take, and the beginning of it that shows a connection starting up. */
     private static final double TEST_SECONDS = 2.5;
     private static final double TEST_START = 0.7;
+    /** So many times what comes on the whole, for a few seconds, is another connection. */
+    private static final double MUCH = 1.5;
     private static final long MS = 1_000_000L;
 
     private final LongSupplier clock;                    // nanoseconds
     private final Average fast = new Average(3);
     private final Average slow = new Average(12);
-    private final Average faster = new Average(12);      // while all is far above the rest
+    private final Average moment = new Average(0.5);     // the last half second or so
+    private final Average faster = new Average(12);      // while that is far above the rest
     private long fasterSince;
     private boolean any;
     private long measuredAt;
@@ -84,9 +87,10 @@ public final class HomeSpeed {
             seconds = -half * Math.log(1 - all * share) / Math.log(2);
         }
 
+        /** The same speed from now on, over as many seconds. (That one may fade more slowly.) */
         void is(final Average other) {
-            sum = other.sum;
             seconds = other.seconds;
+            sum = other.get(0) * (1 - Math.pow(0.5, seconds / half));
         }
 
         void clear() {
@@ -130,13 +134,18 @@ public final class HomeSpeed {
 
     /** Another network, or another way to the server: what was measured is about the old one. */
     public synchronized void forget() {
+        clear();
+        any = false;
+        before = 0;
+    }
+
+    private void clear() {
         fast.clear();
         slow.clear();
+        moment.clear();
         faster.clear();
-        any = false;
         bytes = 0;
         nanos = 0;
-        before = 0;
     }
 
     /**
@@ -145,11 +154,7 @@ public final class HomeSpeed {
      */
     public synchronized void only(final double bps) {
         if (any && bps > 0 && bps < bps()) {
-            fast.clear();
-            slow.clear();
-            faster.clear();
-            bytes = 0;
-            nanos = 0;
+            clear();
             count(bps, 1);
         }
     }
@@ -300,17 +305,18 @@ public final class HomeSpeed {
             final double share = Math.max(0.05, Math.pow(0.5, ago / 15));
             fast.fade(share);
             slow.fade(share);
+            moment.clear();
         }
         // A film's pieces take a moment each when the connection got much better, so the averages
-        // would take minutes to say so. A few seconds of nothing slower are as good as another
-        // connection.
+        // would take minutes to say so. A few seconds of clearly more are as good as another
+        // connection. (More on the whole, that is: each piece begins to come slowly, and what
+        // comes in a tenth of a second is now a lot and now little.)
         final long now = clock.getAsLong();
-        if (!any || bps < slow.get(0) * 2) {
+        moment.add(bps, seconds);
+        if (!any || moment.get(0) < slow.get(0) * MUCH) {
             faster.clear();
-        } else if (faster.seconds == 0) {
-            fasterSince = now;
-        }
-        if (any && bps >= slow.get(0) * 2) {
+        } else {
+            fasterSince = faster.seconds == 0 ? now : fasterSince;
             faster.add(bps, seconds);
         }
         fast.add(bps, seconds);
@@ -377,11 +383,8 @@ public final class HomeSpeed {
         final double took = (all ? now - start : now - going) / 1e9;
         if (took > 0 && (came >= 100_000 || came >= 16_000 && took > 0.5)) {
             synchronized (this) {
-                fast.clear();
-                slow.clear();
+                clear();
                 count(came * 8 / took, Math.max(took, 0.5));
-                bytes = 0;
-                nanos = 0;
             }
         }
     }

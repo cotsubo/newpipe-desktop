@@ -8,12 +8,12 @@
 # Checks: opening Home Media measures the connection; the film plays in "Auto", within five
 # seconds after it was opened, where you had stopped it on another device; it doesn't wait for its
 # subtitles, and the pictures on its page wait for it; it gets smaller when the connection gets
-# slower, instead of stopping, and better when that gets faster; a jump to a place that isn't loaded
-# takes no longer than a start; with the server gone it waits, and goes on by itself; opened again
-# it goes on where it was; another film, opened while this one plays, starts as fast, and has the
-# connection for itself; what the server converts is stopped when the film is; a film that it won't
-# convert plays as it is; on mobile data a film gets no bigger than the size you play there; and it
-# plays to its end.
+# slower, instead of stopping, and better when that gets faster, soon and not only after all that was
+# loaded of the small picture; a jump to a place that isn't loaded takes no longer than a start; with
+# the server gone it waits, and goes on by itself; opened again it goes on where it was; another
+# film, opened while this one plays, starts as fast, and has the connection for itself; what the
+# server converts is stopped when the film is; a film that it won't convert plays as it is; on
+# mobile data a film gets no bigger than the size you play there; and it plays to its end.
 # Needs adb with one emulator running whose image allows adb root, and python3.
 set -euo pipefail
 APK=$1
@@ -257,10 +257,15 @@ sleep 25
 log "   … now $(film 'p[-1]["width"]') wide"
 
 log "it gets faster: a better picture"
+N=$(film 'len(p)')
 line 12000000 0.1
 await 60 is 'p[-1]["width"] >= 1280' || fail "it stays small: $(film 'p[-1]["width"]') wide"
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
-sleep 12
+SMALL=$(film 'max(x["piece"] for x in p if x["width"] <= 640)')
+BETTER=$(film "next(x['piece'] for x in p[$N:] if x['width'] > 640)")
+log "   … the small picture was loaded up to piece $SMALL, a better one comes from $BETTER on"
+[ "$BETTER" -lt "$SMALL" ] || fail "you have to look at all that was loaded of the small picture"
+sleep 18                         # (12 seconds of the small one stay)
 whole better
 log "   … $(film 'sum(a["session"] != b["session"] for a, b in zip(p, p[1:]))') changes of the size by now"
 in_time

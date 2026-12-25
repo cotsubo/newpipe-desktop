@@ -74,16 +74,16 @@ public class HomeKioskExtractor extends KioskExtractor<InfoItem> {
         final JsonObject json = HomeMediaConfig.getJson(page.getUrl());
         final MultiInfoItemsCollector collector = new MultiInfoItemsCollector(getServiceId());
         HomeItems.collect(collector, HomeMediaConfig.items(json), null);
-        return new InfoItemsPage<>(collector, nextPage(page.getUrl(), json));
+        return new InfoItemsPage<>(collector, nextPage(page.getUrl(), json, PAGE_SIZE));
     }
 
     /** The page after {@code url}, or null when {@code json} was the last one. */
-    static Page nextPage(final String url, final JsonObject json) {
+    static Page nextPage(final String url, final JsonObject json, final int pageSize) {
         final Matcher m = START.matcher(url);
         if (!m.find()) {
             return null;
         }
-        final int next = Integer.parseInt(m.group(1)) + PAGE_SIZE;
+        final int next = Integer.parseInt(m.group(1)) + pageSize;
         if (next >= json.getLong("TotalRecordCount", 0)) {
             return null;
         }

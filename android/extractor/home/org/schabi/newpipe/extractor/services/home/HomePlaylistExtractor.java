@@ -143,15 +143,27 @@ public class HomePlaylistExtractor extends PlaylistExtractor {
         }
         final StreamInfoItemsCollector collector = new StreamInfoItemsCollector(getServiceId());
         HomeItems.collectStreams(collector, items, courseName());
-        final Page next = HomeKioskExtractor.nextPage(page.getUrl(), json);
+        final Page next = HomeKioskExtractor.nextPage(page.getUrl(), json, PAGE_SIZE);
         return new InfoItemsPage<>(collector, next);
     }
 
-    /** Lessons show the course's name under their title; songs and episodes show their own. */
-    private String courseName() {
-        final String type = parent.getString("Type", "");
-        return "CollectionFolder".equals(type) || "Folder".equals(type)
-                || "UserView".equals(type) ? parent.getString("Name", "") : null;
+    /**
+     * Lessons show the course's name under their title; songs and episodes show their own.
+     * NewPipe asks a new extractor, which has read nothing yet, for every page after the first:
+     * that one goes by what was remembered when the list was opened, and reads the list itself
+     * only when nothing was (the app was restarted in between).
+     */
+    private String courseName() throws IOException, ExtractionException {
+        if (parent == null && HomeLibrary.listType(getId()) == null) {
+            fetchPage();
+        }
+        final String type = parent == null ? HomeLibrary.listType(getId())
+                : parent.getString("Type", "");
+        if (!"CollectionFolder".equals(type) && !"Folder".equals(type)
+                && !"UserView".equals(type)) {
+            return null;
+        }
+        return parent == null ? HomeMediaConfig.parentName(getId()) : parent.getString("Name", "");
     }
 
     private String childrenQuery(final int start) {

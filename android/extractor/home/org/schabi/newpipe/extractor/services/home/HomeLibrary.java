@@ -189,6 +189,11 @@ public final class HomeLibrary {
         }
     }
 
+    /** What the server calls this list ("Playlist", "Folder"), once its page was opened, or null. */
+    static String listType(final String listId) {
+        return Utils.isNullOrEmpty(listId) ? null : LIST_TYPES.get(listId.toLowerCase());
+    }
+
     /**
      * Whether the list at this link is one a video can be taken out of: a playlist or a movie
      * series (not a course, show or album: those are folders on the laptop). Known once its page

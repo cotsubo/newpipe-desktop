@@ -92,7 +92,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
-    static final String VERSION = "1.9.1";
+    static final String VERSION = "1.9.2";
     private static final StreamingService YT = ServiceList.YouTube;
     /** "Me at the zoo": there for everybody, but not for an address that YouTube refuses. (Some famous ones are even there.) */
     static final String KNOWN_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";

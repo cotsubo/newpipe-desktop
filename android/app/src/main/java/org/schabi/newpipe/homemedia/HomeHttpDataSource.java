@@ -57,8 +57,11 @@ final class HomeHttpDataSource extends BaseDataSource {
         return () -> new HomeHttpDataSource(userAgent);
     }
 
-    /** NewPipe's own client, so its sockets too go over the Wi-Fi when they should (LanRoute). */
-    private static synchronized OkHttpClient client() {
+    /**
+     * NewPipe's own client, so its sockets too go over the Wi-Fi when they should (LanRoute), and
+     * what comes is measured ({@link FilmLoad#meter}).
+     */
+    static synchronized OkHttpClient client() {
         if (client == null) {
             client = DownloaderImpl.getInstance().getClient().newBuilder()
                     .connectTimeout(10, TimeUnit.SECONDS)

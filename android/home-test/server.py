@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
 """
-A stand-in for the family's Jellyfin server, with one film and six songs, to see Home Media work
-through an internet outage without the real server: for the emulator tests (phone.sh, songs.sh)
-and for the Mac's window. It also plays "the internet" for the devices' own checks
-(GET /generate_204), which /test/internet?on=0 takes away; /test/songs?on=0 takes away the
-songs' files (it hangs up), as when the connection drops while a queue plays.
+A stand-in for the family's Jellyfin server, with two films and six songs, to see Home Media work
+through an internet outage or on a slow connection without the real server: for the emulator tests
+(phone.sh, songs.sh, films.sh) and for the desktop's window. It also plays "the internet" for the
+devices' own checks (GET /generate_204), which /test/internet?on=0 takes away; /test/songs?on=0
+takes away the songs' files (it hangs up), as when the connection drops while a queue plays, and
+/test/films?on=0 the films'. /test/refuse?on=1 has the server refuse to convert a film, with
+/test/convert?on=1 the short film has to be converted as well, with /test/own?bps=6000000 its
+file is said to be that big, with /test/stopped?at=1800 the long one was watched up to there on
+another device, and with /test/short?seconds=4 there is that much less of it than the server
+says. The long one has subtitles; with /test/captions?wait=20 it takes the server that long to
+find them, and with &fail=1 it can't. With /test/page?kb=90 pictures are as big as real ones, and
+there are ten films like each one.
+
+One of the films is long, and its original is nothing to play as it is: the server converts it
+while it plays (pieces.py). /test/line?bps=2500000&trip=0.2 makes the connection that slow (bps=0:
+as fast as it goes, -1: nothing gets through), /test/pace?1920=0.7&1280=1.5 the server: as many
+seconds of film a second it makes in these sizes; /test/film lists the pieces asked for so far.
 
     python3 android/home-test/server.py PORT [--discovery]
 
 /test/log lists the requests so far (one per line; with "+token" when signed in).
 """
 import json
+import os
 import pathlib
 import re
 import socket
 import sys
 import threading
+import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+import pieces
 
 HERE = pathlib.Path(__file__).resolve().parent
 FILM = (HERE / "film.mp4").read_bytes()
@@ -27,19 +43,31 @@ SERVER_ID = "0123456789abcdef0123456789abcdef"
 FILM_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TITLE = "Snowed In"
 SECONDS = 40
+LONG_ID = "cccccccccccccccccccccccccccccccc"
+LONG_TITLE = "The Long Way Home"
+LONG_SECONDS = 99 * 60 + 7.5
+LINE = pieces.Line()
+CONVERSIONS = pieces.Conversions()
 SONG_SECONDS = 150
 SONGS = {f"{n:x}" * 32: f"Test Song {n}" for n in range(1, 7)}
-STATE = {"internet": True, "songs": True}
+STATE = {"internet": True, "songs": True, "films": True, "refuse": False, "convert": False,
+         "own": 100_000, "stopped": 0, "short": 0, "wait": 0, "fail": False, "page": 0}
 LOG = []
+CAPTIONS = b"WEBVTT\n\n" + b"\n".join(
+    b"%02d:%02d:%02d.000 --> %02d:%02d:%02d.900\nAt %d:%02d:%02d\n" % ((s // 3600, s // 60 % 60, s % 60) * 3)
+    for s in range(0, 99 * 60))
 
 
 def png(rgb=(40, 90, 160), w=32, h=18):
     def part(kind, data):
         return (len(data).to_bytes(4, "big") + kind + data
                 + zlib.crc32(kind + data).to_bytes(4, "big"))
-    row = b"\0" + bytes(rgb) * w
+    rows = (b"\0" + bytes(rgb) * w) * h
+    if STATE["page"]:                             # noise: that doesn't get any smaller
+        w, h = 160, STATE["page"] * 1000 // 480
+        rows = b"".join(b"\0" + os.urandom(w * 3) for _ in range(h))
     return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big")
-            + b"\x08\x02\0\0\0") + part(b"IDAT", zlib.compress(row * h)) + part(b"IEND", b""))
+            + b"\x08\x02\0\0\0") + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 
 
 def film():
@@ -52,9 +80,30 @@ def film():
         "MediaSources": [{
             "Id": FILM_ID, "Container": "mp4", "Size": len(FILM),
             "Path": "/srv/media/movies/Snowed In.mp4", "RunTimeTicks": SECONDS * 10_000_000,
-            "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264", "Width": 640,
-                              "Height": 360, "BitRate": 100_000}]}],
+            "MediaStreams": [{"Type": "Video", "Index": 0,
+                              "Codec": "mpeg2video" if STATE["convert"] else "h264", "Width": 640,
+                              "Height": 360, "BitRate": STATE["own"], "RealFrameRate": 23.976025}]}],
     }
+
+
+def long_film():
+    ticks = int(LONG_SECONDS * 10_000_000)
+    return {**film(), "Id": LONG_ID, "Name": LONG_TITLE, "SortName": LONG_TITLE.lower(),
+            "RunTimeTicks": ticks, "Overview": "A film for a slow connection.",
+            "UserData": {"PlaybackPositionTicks": STATE["stopped"] * 10_000_000},
+            "MediaSources": [{
+                "Id": LONG_ID, "Container": "mpegts", "Size": int(LONG_SECONDS * 9_000_000 / 8),
+                "Path": "/srv/media/movies/The Long Way Home.ts", "RunTimeTicks": ticks,
+                "MediaStreams": [
+                    {"Type": "Video", "Index": 0, "Codec": "mpeg2video", "Width": 1920, "Height": 1080,
+                     "BitRate": 8_600_000, "RealFrameRate": 23.976025, "AverageFrameRate": 23.976025},
+                    {"Type": "Audio", "Index": 1, "Codec": "ac3", "BitRate": 384_000, "Channels": 6},
+                    {"Type": "Subtitle", "Index": 2, "Codec": "subrip", "Language": "eng",
+                     "DisplayTitle": "English", "IsTextSubtitleStream": True,
+                     "SupportsExternalStream": True}]}]}
+
+
+FILMS = {FILM_ID: film, LONG_ID: long_film}
 
 
 def song(item):
@@ -90,32 +139,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(body)
+            LINE.send(self.wfile.write, body)
 
     def answer(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        said = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         u = urlparse(self.path)
         q = {k.lower(): v[0] for k, v in parse_qs(u.query).items()}
         p = u.path
+        if p.startswith("/test/"):
+            return self.test(p, q)
+        LINE.wait(500)
+        time.sleep(LINE.trip)
         if p == "/generate_204":
             if not STATE["internet"]:
                 self.close_connection = True      # hangs up without an answer
                 return
             return self.send(204)
-        if p == "/test/internet":
-            STATE["internet"] = q.get("on") == "1"
-            return self.send(200, STATE)
-        if p == "/test/songs":
-            STATE["songs"] = q.get("on") == "1"
-            return self.send(200, STATE)
-        if p == "/test/log":
-            return self.send(200, "\n".join(LOG).encode(), "text/plain")
         signed = "Token=" in (self.headers.get("Authorization") or "") or "apikey" in q
         LOG.append(f"{self.command} {p}" + (" +token" if signed else ""))
         if p == "/System/Info/Public":
             # as the real one, it names an address that needs the internet
             return self.send(200, {"Id": SERVER_ID, "ServerName": "stand-in",
                                    "LocalAddress": "https://media.example.invalid"})
+        if p == "/Users/AuthenticateByName":
+            return self.send(200, {"AccessToken": "test", "ServerId": SERVER_ID,
+                                   "User": {"Id": "b" * 32, "Name": "Test"}})
         if re.fullmatch(r"/Items/\w+/Images/.*", p):       # pictures need no sign-in on Jellyfin
             return self.send(200, png(), "image/png")
         if not signed:
@@ -126,10 +174,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True      # hangs up without an answer
                 return
             return self.file(SONG, "audio/mp4")
+        if p.startswith("/Videos/") and self.command != "DELETE" and not STATE["films"]:
+            self.close_connection = True
+            return
         if re.fullmatch(r"/(Videos|Audio)/\w+/stream", p):
             return self.file(FILM, "video/mp4")
-        if p == f"/Items/{FILM_ID}":
-            return self.send(200, film())
+        m = re.fullmatch(r"/Videos/(\w+)/hls1/main/(\d+)\.ts", p)
+        if m and m[1] in FILMS:
+            if STATE["refuse"]:
+                return self.send(500, b"Error processing request.", "text/plain")
+            return self.piece(int(m[2]), SECONDS if m[1] == FILM_ID else LONG_SECONDS, q)
+        if re.fullmatch(r"/Videos/\w+/\w+/Subtitles/.*", p):
+            time.sleep(STATE["wait"])
+            if STATE["fail"]:
+                return self.send(500, b"Error processing request.", "text/plain")
+            return self.send(200, CAPTIONS, "text/vtt")
+        if p == "/Videos/ActiveEncodings" and self.command == "DELETE":
+            CONVERSIONS.stop(q.get("playsessionid", ""))
+            return self.send(204)
+        if p.startswith("/Items/") and p[7:] in FILMS:
+            return self.send(200, FILMS[p[7:]]())
+        if re.fullmatch(r"/Items/\w+/Similar", p) and STATE["page"]:
+            like = [{**film(), "Id": f"{n:032x}", "Name": f"Like It {n}"} for n in range(1, 11)]
+            return self.send(200, {"Items": like, "TotalRecordCount": len(like)})
         if p.startswith("/Items/") and p[7:] in SONGS:
             return self.send(200, song(p[7:]))
         if p == "/Playback/BitrateTest":
@@ -137,14 +204,75 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/Items":
             types = q.get("includeitemtypes", "Movie")
             term = q.get("searchterm", "").lower()
-            items = [film()] if "Movie" in types and term in TITLE.lower() else []
+            films = [f() for f in FILMS.values()] if "Movie" in types else []
+            items = [f for f in films if term in f["Name"].lower()]
             if "Audio" in types.split(","):
                 items += [song(s) for s in SONGS if term in SONGS[s].lower()]
             return self.send(200, {"Items": items if q.get("limit") != "0" else [],
                                    "TotalRecordCount": len(items)})
         if p.startswith("/Sessions/"):
+            m = re.search(rb'"PlaySessionId":\s*"([^"]+)"', said)
+            if m:
+                CONVERSIONS.playing(m[1].decode())
             return self.send(204)
         return self.send(200, {"Items": [], "TotalRecordCount": 0, "CustomPrefs": {}})
+
+    def test(self, p, q):
+        if p == "/test/internet":
+            STATE["internet"] = q.get("on") == "1"
+        if p in ("/test/songs", "/test/films", "/test/refuse", "/test/convert"):
+            STATE[p[6:]] = q.get("on") == "1"
+        if p == "/test/own":
+            STATE["own"] = int(q.get("bps", 100_000))
+        if p == "/test/page":
+            STATE["page"] = int(q.get("kb", 0))
+        if p == "/test/stopped":
+            STATE["stopped"] = int(q.get("at", 0))
+        if p == "/test/short":
+            STATE["short"] = float(q.get("seconds", 0))
+        if p == "/test/captions":
+            STATE["wait"], STATE["fail"] = float(q.get("wait", 0)), q.get("fail") == "1"
+        if p == "/test/pace":
+            CONVERSIONS.pace = {int(k): float(v) for k, v in q.items()}
+        if p == "/test/line":
+            LINE.bps, LINE.trip = int(q.get("bps", LINE.bps)), float(q.get("trip", LINE.trip))
+            CONVERSIONS.begin = float(q.get("begin", CONVERSIONS.begin))
+            CONVERSIONS.idle = float(q.get("idle", CONVERSIONS.idle))
+            return self.plain({"bps": LINE.bps, "trip": LINE.trip})
+        if p == "/test/film":
+            return self.plain({"pieces": CONVERSIONS.log, "converting": list(CONVERSIONS.all),
+                               "stopped": CONVERSIONS.stopped, "runs": CONVERSIONS.runs,
+                               "again": CONVERSIONS.again})
+        if p == "/test/log":
+            return self.plain("\n".join(LOG).encode(), "text/plain")
+        return self.plain(STATE)
+
+    def plain(self, body, kind="application/json"):
+        """(to the test itself: not over the slow connection)"""
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def piece(self, n, seconds, q):
+        """A piece of a film, converted as Jellyfin does: it needs the piece's time and length, and
+        a name (play session) for each quality."""
+        ticks, length = int(q["runtimeticks"]), int(q["actualsegmentlengthticks"])
+        if abs(ticks / 1e7 - n * pieces.SECONDS) > 0.02 or abs(length / 1e7 - pieces.SECONDS) > 0.01:
+            return self.send(400, b"no piece starts there", "text/plain")
+        width, bits = int(q["maxwidth"]), int(q["videobitrate"]) + int(q["audiobitrate"])
+        asked = time.time()
+        note = {"at": round(asked, 2), "piece": n, "width": width, "bits": bits,
+                "session": q["playsessionid"], "took": None}
+        CONVERSIONS.log.append(note)
+        of = CONVERSIONS.wait(q["playsessionid"], n, width, seconds, STATE["short"])
+        body = of and pieces.piece(n, width, bits * 1.05, seconds - STATE["short"], *of)
+        if not body:
+            return self.send(500, b"Error processing request.", "text/plain")
+        self.send(200, body, "video/mp2t")
+        note["took"] = round(time.time() - asked, 2)
 
     def file(self, data, kind):
         m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
@@ -157,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(206, data[a:b + 1], kind, [
             ("Accept-Ranges", "bytes"), ("Content-Range", f"bytes {a}-{b}/{len(data)}")])
 
-    do_GET = do_HEAD = do_POST = answer
+    do_GET = do_HEAD = do_POST = do_DELETE = answer
 
 
 def discovery(port):

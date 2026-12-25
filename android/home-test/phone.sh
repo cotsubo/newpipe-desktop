@@ -30,7 +30,7 @@ fail() {
   echo "--- networks"; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | cut -c1-420 | head -12 || true
   echo "--- settings"; adb shell "ls -la $PREFS; grep -E 'service' $PREFS/home_media.xml $PREFS/${PKG}_preferences.xml*" | cut -c1-200 || true
   echo "--- the app was started"; starts || true
-  echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|QueueAhead|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
+  echo "--- log"; adb logcat -d | grep -E "OfflineSwitch|LanRoute|SmartPlay|FilmPlay|QueueAhead|E AndroidRuntime|FATAL|ExoPlayer" | cut -c1-300 | tail -80 || true
   exit 1
 }
 screen() { # empty when it can't be read now (it keeps moving)
@@ -149,7 +149,7 @@ if ! await 20 playing; then                     # it waits for a tap on the pict
   adb shell input tap $((${SIZE%x*} / 2)) $((${SIZE#*x} / 7))
 fi
 await 40 playing || fail "the film doesn't play"
-served | grep -q "GET /Videos/.*stream +token" || fail "the film didn't come from the server"
+served | grep -qE "GET /Videos/.*(stream|/[0-9]+\.ts) \+token" || fail "the film didn't come from the server"
 sleep 3
 adb exec-out screencap -p > "$OUT/film.png"
 

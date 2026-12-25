@@ -71,6 +71,7 @@ public final class HomeMedia {
     public static void init(@NonNull final Context context) {
         final Context app = context.getApplicationContext();
         SmartPlay.init(app, USER_AGENT);
+        FilmPlay.init(app);
         LanRoute.init(app);
         apply(app);
         if (HomeMediaConfig.isSignedIn()) {

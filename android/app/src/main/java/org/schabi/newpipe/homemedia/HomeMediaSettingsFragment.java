@@ -58,9 +58,10 @@ public final class HomeMediaSettingsFragment extends BasePreferenceFragment {
         final PreferenceCategory playback = category(screen, "Playing");
         final SwitchPreferenceCompat smart = new SwitchPreferenceCompat(c);
         smart.setTitle("Smart Play");
-        smart.setSummary("Download ahead while you watch, and start only when the video can "
-                + "play to the end without pausing. On a slow connection it waits a little "
-                + "first and says how long; a lower quality starts sooner.");
+        smart.setSummary("Films play in Auto: they start within a few seconds, and the picture "
+                + "follows your connection. For a size you pick yourself (the quality button), "
+                + "Smart Play downloads ahead and starts only when the film can play to the end "
+                + "without pausing; on a slow connection it says how long that takes.");
         smart.setPersistent(false);
         smart.setChecked(HomeMedia.smartPlayOn(c));
         smart.setIconSpaceReserved(false);

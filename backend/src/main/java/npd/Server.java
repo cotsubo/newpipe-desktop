@@ -40,6 +40,7 @@ import org.schabi.newpipe.extractor.services.home.HomeFilm;
 import org.schabi.newpipe.extractor.services.home.HomeFilms;
 import org.schabi.newpipe.extractor.services.home.HomeLibrary;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
+import org.schabi.newpipe.extractor.services.home.HomePictures;
 import org.schabi.newpipe.extractor.services.home.MacHome;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -676,6 +677,10 @@ final class Server {
                 }
                 ok(r, obj("ok", true));
             }
+            case "/api/home/soon" -> {
+                soon(r.json().getString("url", ""));
+                ok(r, obj("ok", true));
+            }
             case "/api/home/film" -> {
                 final JsonObject j = r.json();
                 ok(r, films.begin(j.getString("url", ""), j.getInt("lines", 0)));
@@ -1108,10 +1113,34 @@ final class Server {
                 return c.value();
             }
         }
-        home.address();
-        final StreamInfo i = AskAgain.ask(() -> MacHome.alone(Services.HOME_MEDIA, key));
+        final StreamInfo i = MacHome.alone(Services.HOME_MEDIA, key, home.about(HomeMedia.itemId(key)));
         alone.put(key, new Cached<>(i, System.currentTimeMillis()));
         return i;
+    }
+
+    /**
+     * The pointer rests on a film: it is likely to be started in a moment. What a click has to ask the server
+     * is looked up by then, and over a slow connection no more pictures are asked for: those on their way
+     * would come before what the film needs.
+     */
+    private void soon(final String url) {
+        final String id = HomeMedia.itemId(url);
+        if (id == null || !home.signedIn() || first.starting() || starting.hungry(SongStart.STORE)) {
+            return;
+        }
+        if (HomePictures.small()) {
+            first.runsLow();
+        }
+        final Thread t = new Thread(() -> {
+            try {
+                home.soon(id);
+                playInfo(url);
+            } catch (final Exception e) {
+                // (the click asks again, and says it)
+            }
+        }, "soon");
+        t.setDaemon(true);
+        t.start();
     }
 
     private StreamInfo info(final String url, final boolean fresh) throws Exception {
@@ -1329,7 +1358,7 @@ final class Server {
         final StreamingService svc = Services.forUrl(r.need("url"));
         final Set<String> caps = Set.of((r.p("caps") == null ? "" : r.p("caps")).split(","));
         final boolean quick = r.p("start") != null && !r.b("fresh") && svc == Services.HOME_MEDIA;
-        // (two small questions to the server, asked at once)
+        // (what both need to know is one small question to the server)
         final FutureTask<JsonObject> files = quick ? new FutureTask<>(() -> {
             final JsonObject p = home.player(HomeMedia.itemId(r.need("url")), caps);
             final Ahead.Song song = "now".equals(r.p("start")) ? homeSong(p) : null;

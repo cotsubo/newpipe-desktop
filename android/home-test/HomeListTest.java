@@ -9,6 +9,8 @@ import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -23,7 +25,7 @@ import java.util.stream.IntStream;
 /**
  * Lists longer than the 100 items the family's server is asked for at a time, read to their end
  * the way both apps do it: every page after the first from a new extractor, which has read
- * nothing itself. Run: bash android/home-test/run.sh
+ * nothing itself. And the sizes of their pictures. Run: bash android/home-test/run.sh
  */
 public final class HomeListTest {
     private static final String PLAYLIST = "a".repeat(32);
@@ -85,7 +87,47 @@ public final class HomeListTest {
         check("a later page of a list this app hasn't opened", later.getItems().size(), 30);
         check("... under its name too", uploaders(later.getItems()), "A Course");
 
+        pictures();
         http.stop(0);
+    }
+
+    /** What the server is asked for as a small, a middling and a big picture. */
+    private static void pictures() throws Exception {
+        final String usual = "LOW quality=85&tag=t&fillWidth=320, MEDIUM quality=85&tag=t&fillWidth=720, "
+                + "HIGH quality=85&tag=t&fillWidth=1280";
+        check("a picture's sizes", sizes(), usual);
+        final HomeSpeed before = new HomeSpeed();
+        before.lastTime(500_000);
+        HomePictures.over(before);
+        check("... the same when the connection was slow the last time", sizes(), usual);
+        HomePictures.over(measured(20_000_000));
+        check("... and over a fast one", sizes(), usual);
+        HomePictures.over(measured(500_000));
+        check("over a slow one they are smaller", sizes(), "LOW quality=75&format=Webp&tag=t&fillWidth=320, "
+                + "MEDIUM quality=75&format=Webp&tag=t&fillWidth=480, HIGH quality=75&format=Webp&tag=t&fillWidth=720");
+    }
+
+    private static String sizes() {
+        return HomeItems.sizes(PLAYLIST, "Thumb", "t").stream()
+                .map(i -> i.getEstimatedResolutionLevel() + " " + i.getUrl().substring(i.getUrl().indexOf('?') + 1))
+                .collect(Collectors.joining(", "));
+    }
+
+    /** What was found out about a connection that gives so many bits per second. */
+    private static HomeSpeed measured(final long bps) throws Exception {
+        final long[] now = {0};
+        final HomeSpeed speed = new HomeSpeed(() -> now[0]);
+        try (InputStream in = speed.measure(new ByteArrayInputStream(new byte[200_000]) {
+            @Override
+            public synchronized int read(final byte[] b, final int off, final int len) {
+                final int n = super.read(b, off, Math.min(len, 8192));
+                now[0] += Math.max(0, n) * 8_000_000_000L / bps;
+                return n;
+            }
+        })) {
+            in.readAllBytes();
+        }
+        return speed;
     }
 
     private static String url(final String id) throws Exception {

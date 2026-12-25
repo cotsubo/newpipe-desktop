@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.function.DoubleUnaryOperator;
+import java.util.function.LongSupplier;
 
 /**
  * Home Media's films in several qualities, without a server or a player: the lists HomeFilm makes,
@@ -37,6 +38,7 @@ public final class FilmTest {
         players();
         ending();
         slower();
+        pages();
         sound();
         films(args.length > 0);
         standing(still);
@@ -860,6 +862,46 @@ public final class FilmTest {
 
     // ------------------------------------------------------------------ the sound, where the quality changes
 
+    /** The pictures on the app's pages: how many of them may be on their way at once. */
+    private static void pages() {
+        final double[] now = {0};
+        final LongSupplier clock = () -> Math.round(now[0] * 1e9);
+        final HomePictures pictures = new HomePictures(() -> 500_000, clock);
+        final HomePictures.Turn first = pictures.turn();
+        check("pictures over a slow connection: one", first != null && pictures.turn() == null, true);
+        first.weighs(100_000);
+        first.came(60_000);
+        check("... and no other with 0.64 seconds of it to come", pictures.turn(), null);
+        first.came(4_000);
+        final HomePictures.Turn second = pictures.turn();
+        check("... the next one with less than 0.6", second != null, true);
+        first.done();
+        check("... but no third", pictures.turn(), null);
+        now[0] = 3.9;
+        check("... nor while the second one may still come", pictures.turn(), null);
+        now[0] = 4.1;
+        check("... but it isn't waited for any longer when it hangs", pictures.turn() != null, true);
+        second.weighs(-1);
+        second.came(1_000);
+        check("... until it goes on", pictures.turn(), null);
+        final HomePictures unknown = new HomePictures(() -> 0, clock);
+        final HomePictures.Turn one = unknown.turn();
+        check("over one nobody knows: one", one != null && unknown.turn() == null, true);
+        one.weighs(30_000);
+        one.came(29_999);
+        check("... until it is here", unknown.turn(), null);
+        one.done();
+        check("... then the next", unknown.turn() != null, true);
+        for (final long[] c : new long[][]{{1_500_000, 2}, {2_000_000, 3}, {12_000_000, 4}, {Long.MAX_VALUE, 4}}) {
+            final HomePictures p = new HomePictures(() -> c[0], clock);
+            int n = 0;
+            while (n < 9 && p.turn() != null) {
+                n++;
+            }
+            check("at " + c[0] + " bits per second, so many at once", (long) n, c[1]);
+        }
+    }
+
     private static final int FRAME = 1920;             // 1,024 of 48,000 samples a second, on a clock of 90,000
 
     private static void packet(final java.io.ByteArrayOutputStream out, final int pid, final boolean first, final int count,
@@ -1084,9 +1126,13 @@ public final class FilmTest {
         final StringBuilder first = new StringBuilder();
     }
 
+    /** So many bytes of a piece at most (as measured on the way to the family's server). */
+    private static final int ON_ITS_WAY = 45_000;
+
     /**
      * Plays ten minutes of a film. The player asks for one piece after the other, up to two
      * minutes ahead; the server takes a moment for each, and longer for the first of a quality.
+     * What is on its way of a piece that is given up still comes first.
      *
      * @param thought what is known of the speed: last time's (0: nothing), measured a moment ago
      *                (-1), or a minute ago, when it was -thought
@@ -1141,6 +1187,7 @@ public final class FilmTest {
         };
         int converting = -1;
         double made = 0;                                      // when the server had the last piece ready
+        double free = 0;                                      // when the last one that was given up is through
         long came = Long.MAX_VALUE;                           // how fast the last piece did
         int quality = rules.startIn(speed.bps());
         rules.started(quality, line.t);
@@ -1167,7 +1214,7 @@ public final class FilmTest {
             final boolean goesOn = quality == converting;
             final double before = made;
             made = Math.max(asked + gap, (goesOn ? made : asked + 1) + 3 / pace.applyAsDouble(film.qualities().get(quality).lines));
-            final double wait = made - asked;
+            final double wait = Math.max(made, free) - asked;
             converting = quality;
             boolean over = false;
             came = Long.MAX_VALUE;
@@ -1197,6 +1244,10 @@ public final class FilmTest {
                         quality = other;
                         p.changes++;
                         over = true;
+                        free = line.t;
+                        for (double rest = Math.min(size - got[0], ON_ITS_WAY) * 8.0; rest > 0; free += 0.05) {
+                            rest -= line.bps.applyAsDouble(free) * 0.05;
+                        }
                         break;
                     }
                 }

@@ -10,6 +10,7 @@ import org.schabi.newpipe.extractor.services.home.HomeFilm;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
 import org.schabi.newpipe.extractor.services.home.HomeMediaException;
 import org.schabi.newpipe.extractor.services.home.HomeNetwork;
+import org.schabi.newpipe.extractor.services.home.HomePictures;
 import org.schabi.newpipe.extractor.services.home.HomeQuality;
 import org.schabi.newpipe.extractor.services.home.HomeSpeed;
 import org.schabi.newpipe.extractor.services.home.MacHome;
@@ -33,8 +34,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 
 /**
  * Home Media on the Mac: the family's movies, shows, courses and music on their Jellyfin server,
@@ -46,6 +49,8 @@ import java.util.concurrent.Executors;
  */
 final class HomeMedia {
     private static final long CODE_TTL_MS = 10 * 60_000;
+    /** What was looked up ahead counts for so long: somebody may be watching it elsewhere. */
+    private static final long SOON_MS = 20_000;
 
     private final Path file;
     private final HttpDownloader downloader;
@@ -64,6 +69,8 @@ final class HomeMedia {
     private String code;
     private long codeAt;
     private volatile boolean kiosksKnown;
+    private final Object questions = new Object();
+    private Question question;            // the last one
 
     HomeMedia(final Path dataDir, final HttpDownloader downloader) {
         this.file = dataDir.resolve("home-media.json");
@@ -90,6 +97,7 @@ final class HomeMedia {
             save();
         }
         speed.lastTime(state.getLong("speed", 0));
+        HomePictures.over(speed);
         HomeNetwork.setAccess(new HomeNetwork.Computer() {
             @Override
             public void found(final String base) {
@@ -382,6 +390,7 @@ final class HomeMedia {
             save();
             configure();
         }
+        forget(null);
         kiosksKnown = false;
         return status();
     }
@@ -436,6 +445,7 @@ final class HomeMedia {
             } catch (final Exception e) {
                 System.err.println("home media report " + path + ": " + e.getMessage());
             }
+            forget(id);                   // (it says where to go on)
         });
     }
 
@@ -444,6 +454,55 @@ final class HomeMedia {
         final java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("(?:details\\?id=|list\\?parentId=)([0-9a-fA-F]{32})").matcher(url);
         return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : null;
+    }
+
+    /** What the server is asked about one item, and until when that answer is as good as a new one (nanoTime). */
+    private record Question(String id, FutureTask<JsonObject> answer, long until) {
+    }
+
+    /**
+     * All it takes to play one item: what there is to say about it, and its files. Whoever wants to know that
+     * at the same time shares one question.
+     */
+    JsonObject about(final String id) throws Exception {
+        return about(id, 1000);           // (at home the answer is there before the second one asks)
+    }
+
+    /** Looks an item up that is likely to be started in the next moments: then {@link #about} has the answer. */
+    void soon(final String id) throws Exception {
+        about(id, SOON_MS);
+    }
+
+    private JsonObject about(final String id, final long keepMs) throws Exception {
+        final Question q;
+        final boolean mine;
+        synchronized (questions) {
+            mine = question == null || !question.id.equals(id)
+                    || question.answer.isDone() && question.until - System.nanoTime() <= 0;
+            if (mine) {
+                question = new Question(id, new FutureTask<>(() -> {
+                    address();
+                    return AskAgain.ask(() -> MacHome.about(id));
+                }), System.nanoTime() + keepMs * 1_000_000);
+            }
+            q = question;
+        }
+        if (mine) {
+            q.answer.run();
+        }
+        try {
+            return q.answer.get();
+        } catch (final ExecutionException e) {
+            forget(id);
+            throw e.getCause() instanceof Exception x ? x : e;
+        }
+    }
+
+    /** The answer about an item (null: whichever it is) isn't true any more. */
+    private void forget(final String id) {
+        synchronized (questions) {
+            question = question == null || id == null || question.id.equals(id) ? null : question;
+        }
     }
 
     /** Keeps the speed for the next start of the app, when nothing has been measured yet. */
@@ -465,7 +524,7 @@ final class HomeMedia {
     JsonObject player(final String id, final Set<String> caps) throws Exception {
         speed.stopTest();              // the connection is for this now
         address();
-        final JsonObject out = sources(AskAgain.ask(() -> MacHome.item(id)), caps, deviceId());
+        final JsonObject out = sources(about(id), caps, deviceId());
         out.put("default", start(out, speed.known() ? speed.bps() : 0));
         return out;
     }

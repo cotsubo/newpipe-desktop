@@ -29,19 +29,29 @@ public final class MacHome {
         return HomeMediaConfig.userId();
     }
 
-    /** One item with its files and their streams (Fields=MediaSources). Network. */
+    /** One item with its files and their places on the server (Fields=MediaSources,Path). Network. */
     public static JsonObject item(final String id) throws IOException, ExtractionException {
         return HomeMediaConfig.getJson("/Items/" + id + "?userId=" + HomeMediaConfig.userId()
                 + "&Fields=MediaSources,Path");
     }
 
+    /** All it takes to play one item: what there is to say about it, and its files. Network. */
+    public static JsonObject about(final String id) throws IOException, ExtractionException {
+        return HomeStreamExtractor.about(id);
+    }
+
     /**
-     * What there is to say about one item, without the others of its album or series: those are
-     * up to 400 items, half a megabyte, and playing it needs none of them. Network.
+     * What there is to say about one item ({@link #about}), without the others of its album or
+     * series: those are up to 400 items, half a megabyte, and playing it needs none of them.
      */
-    public static StreamInfo alone(final StreamingService home, final String url)
+    public static StreamInfo alone(final StreamingService home, final String url, final JsonObject item)
             throws IOException, ExtractionException {
         return StreamInfo.getInfo(new HomeStreamExtractor(home, home.getStreamLHFactory().fromUrl(url)) {
+            @Override
+            JsonObject about() {
+                return item;
+            }
+
             @Override
             public InfoItemsCollector<? extends InfoItem, ? extends InfoItemExtractor> getRelatedItems() {
                 return null;

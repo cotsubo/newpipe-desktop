@@ -1,5 +1,7 @@
 package npd;
 
+import org.schabi.newpipe.extractor.services.home.HomePictures;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,8 +16,9 @@ import java.util.concurrent.Callable;
  * where they are (a page of them is many times the size of what a song needs to begin, and away
  * from home they share one slow connection). Those on their way already are dropped, and fetched
  * again: usually a song is started just after its list came up, while the pictures still load.
- * After that they come a few at a time. A film goes on needing the connection: they also wait while
- * it has little in store ({@link #runsLow}).
+ * After that they come a few at a time, over a slow connection one after the other
+ * ({@link HomePictures}). A film goes on needing the connection: they also wait while it has
+ * little in store ({@link #runsLow}).
  *
  * <p>The window says when it looks something up to play it now ({@code api/stream?start=now}) and
  * when it plays ({@code POST api/started}). What never plays holds nothing up for longer than
@@ -28,9 +31,8 @@ import java.util.concurrent.Callable;
 final class PlayFirst {
     /** Long: over a very slow connection the pictures would else come in the way just the same. */
     static final long LONGEST = 30_000;
-    /** For this long, once a film was found to have little in store. (It is looked at all the time.) */
+    /** For this long, once a film needs the connection. (It is looked at all the time.) */
     static final long LOW = 2_000;
-    private static final int AT_ONCE = 4;
 
     /** A picture that is here: the server's answer, and all of what came with it. */
     record Picture(HttpResponse<InputStream> answer, byte[] data) {
@@ -47,12 +49,18 @@ final class PlayFirst {
 
     /** A picture on its way. */
     private static final class Load {
+        private final HomePictures.Turn turn;
         private Thread asking;           // waits for the server's answer
         private InputStream body;        // of that answer
         private boolean dropped;
+
+        Load(final HomePictures.Turn turn) {
+            this.turn = turn;
+        }
     }
 
     private final long longest;
+    private final HomePictures turns = new HomePictures();
     private final Set<Load> loads = new HashSet<>();
     private long until;                  // System.nanoTime()
     private boolean starting;
@@ -79,7 +87,7 @@ final class PlayFirst {
         }
     }
 
-    /** A film that plays has little in store: no more pictures for now. */
+    /** A film that plays has little in store, or one is about to begin: no more pictures for now. */
     synchronized void runsLow() {
         lowUntil = System.nanoTime() + LOW * 1_000_000;
     }
@@ -122,21 +130,27 @@ final class PlayFirst {
             final long now = System.nanoTime();
             starting = starting && until - now > 0;
             final long left = Math.max(starting ? until - now : 0, lowUntil - now);
-            if (left <= 0) {
-                if (loads.size() < AT_ONCE) {
-                    final Load l = new Load();
-                    loads.add(l);
-                    return l;
-                }
+            final HomePictures.Turn turn = left <= 0 ? turns.turn() : null;
+            if (turn != null) {
+                final Load l = new Load(turn);
+                loads.add(l);
+                return l;
             }
-            wait(left <= 0 ? 0 : left / 1_000_000 + 1);      // (0: until another one is done)
+            wait(left <= 0 ? 50 : left / 1_000_000 + 1);
         }
     }
 
     private Picture load(final Load l, final HttpRequest question, final Network network) throws Exception {
         asks(l);
         final HttpResponse<InputStream> r = network.ask(question);
-        final ByteArrayOutputStream all = new ByteArrayOutputStream();
+        l.turn.weighs(r.headers().firstValueAsLong("content-length").orElse(-1));
+        final ByteArrayOutputStream all = new ByteArrayOutputStream() {
+            @Override
+            public synchronized void write(final byte[] b, final int off, final int len) {
+                super.write(b, off, len);
+                l.turn.came(len);
+            }
+        };
         try (InputStream in = network.body(r)) {
             answered(l, in);
             Net.copy(in, all);
@@ -161,6 +175,7 @@ final class PlayFirst {
     /** Leaves its place to the next one; false: it was dropped, and has to be fetched again. */
     private synchronized boolean done(final Load l) {
         loads.remove(l);
+        l.turn.done();
         notifyAll();
         if (l.dropped) {
             Thread.interrupted();        // (that was for the picture, not for what this thread does next)

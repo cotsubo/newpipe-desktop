@@ -363,9 +363,13 @@ until you pick a size, on top of the list of sizes; the button says which size i
   other. And of many jumps in a row (you drag the slider, say) it is asked for the first and the last
   place only, once half a second has passed without another one.
 - *The connection is the film's* (`HomeFilms.goesFirst`): while it begins, the pictures on the app's
-  pages wait, and those on their way are given up and asked for again after that. Over a slow
-  connection (below 4 Mbit/s) they go on waiting until some 15 to 50 seconds are in store. Captions
-  come after the film has begun: the server may have to read through the whole file for them.
+  pages wait, and those on their way are given up and asked for again after that. What the server
+  has sent of them by then still comes first, and with four big ones at once that took up to six
+  seconds. So no more are asked for than come within 0.6 seconds (`HomePictures`: over a very slow
+  connection one after the other, from 2.4 Mbit/s on four at once), and below 3 Mbit/s they are
+  smaller ones, 480 pixels wide instead of 720, as WebP: a page of them weighs a third. Below
+  4 Mbit/s they go on waiting until some 15 to 50 seconds of the film are in store. Captions come
+  after it has begun: the server may have to read through the whole file for them.
 - *On the phone* (`FilmPlay`, `FilmTrack`, `FilmLoad`): the first piece is asked for as soon as the
   film's page is looked up, before there is a player, where you had stopped (here, or on another
   device); a film that still plays then loads nothing more. A jump goes to the start of a piece. Up

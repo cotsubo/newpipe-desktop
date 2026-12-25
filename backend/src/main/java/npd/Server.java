@@ -85,7 +85,7 @@ import java.util.concurrent.FutureTask;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
-    static final String VERSION = "1.8.0";
+    static final String VERSION = "1.8.1";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
     private static final long LIVE_FRESH_MS = 10 * 60_000;    // a live stream's that are this young haven't run out

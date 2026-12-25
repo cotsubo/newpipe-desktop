@@ -29,6 +29,11 @@ public final class VpnRefusalTest {
     private static final int NETWORK_ERROR = 51;
     private static final long LOAD_MS = 900;
 
+    /** Whom YouTube refuses: whoever comes from a VPN, or everybody. */
+    private static final Function<Network, Answer> NO_VPN =
+            n -> n.can.vpn ? Answer.REFUSED : Answer.VIDEO;
+    private static final Function<Network, Answer> NEVER = n -> Answer.REFUSED;
+
     private static int checks;
     private static int failed;
 
@@ -42,6 +47,9 @@ public final class VpnRefusalTest {
         Function<Network, Answer> youTube;
         ErrorInfo error;
         boolean playing;
+        /** Behind another page's error, as the comments are below a video that was refused. */
+        boolean behind;
+        long takes = LOAD_MS;
         int loads;
         private int current;
 
@@ -75,12 +83,12 @@ public final class VpnRefusalTest {
                                 words == 0 ? NEWPIPES : words));
                     }
                 }
-            }, LOAD_MS);
+            }, takes);
         }
 
         void show(final ErrorInfo what) {
             error = what;
-            retry.shown = true;
+            retry.shown = !behind;
             VpnRefusal.shown(this, what, action, retry);
         }
 
@@ -155,13 +163,79 @@ public final class VpnRefusalTest {
         return "text " + id;
     }
 
-    public static void main(final String[] args) {
-        final Function<Network, Answer> noVpn = n -> n.can.vpn ? Answer.REFUSED : Answer.VIDEO;
-        final Function<Network, Answer> never = n -> Answer.REFUSED;
+    /**
+     * Two pages with a refusal: the one in front counts, over the connection it was loaded over.
+     */
+    private static void twoPages() {
+        connect(vpn("18", true, "198.18.0.2", true));
+        final Page first = new Page(NO_VPN);
+        first.id = 1;
+        first.load();
+        Handler.pass(5000);
+        first.away();
+        final Page second = new Page(NO_VPN);
+        second.id = 2;
+        second.load();
+        Handler.pass(5000);
+        second.away();
+        connect(network("19", true));
+        first.back();
+        Handler.pass(5000);
+        check("the first of two pages: it plays", first.says(), "plays");
+        second.back();
+        Handler.pass(5000);
+        check("the second of two pages: it plays", second.says(), "plays");
+        check("two pages: each loaded once more", first.loads + second.loads, 4);
+    }
 
+    /**
+     * Some addresses are refused everything: a video, and a moment later its comments, which load
+     * by themselves. They are behind the video's page, and that is the one to load again.
+     */
+    private static void comments() {
+        connect(network("20", true));
+        final Page video = new Page(NEVER);
+        video.load();
+        final Page comments = new Page(NEVER);
+        comments.id = 4;
+        comments.behind = true;
+        comments.takes = 2 * LOAD_MS;
+        comments.load();
+        Handler.pass(5000);
+        connect(vpn("21", true, "198.18.0.2", true));
+        Handler.pass(60_000);
+        check("refused with its comments, a VPN turned on: its words", video.says(),
+                text(R.string.vpn_refused));
+        check("refused with its comments: once more", video.loads, 2);
+        check("the comments behind it: let be", comments.loads, 1);
+        // the video plays elsewhere, and its comments are in view: they are the ones to load again
+        video.youTube = n -> Answer.VIDEO;
+        connect(network("22", true));
+        Handler.pass(5000);
+        check("refused with its comments, then not: it plays", video.says(), "plays");
+        comments.behind = false;
+        comments.show(comments.error);
+        Handler.pass(5000);
+        check("the comments in view: loaded again", comments.loads, 2);
+        check("the comments in view: the video is let be", video.loads, 3);
+    }
+
+    /** Another page's own trouble is none of this. */
+    private static void anothersTrouble() {
+        connect(vpn("23", true, "198.18.0.2", true));
+        final Page other = new Page(n -> Answer.NOTHING);
+        other.id = 3;
+        other.load();
+        Handler.pass(5000);
+        connect(network("24", true));
+        Handler.pass(60_000);
+        check("another page's error: let be", other.loads, 1);
+    }
+
+    public static void main(final String[] args) {
         // the way it mostly goes: refused over a VPN, which is then turned off
         connect(vpn("1", true, "198.18.0.2", true));
-        Page p = new Page(noVpn);
+        Page p = new Page(NO_VPN);
         p.load();
         Handler.pass(5000);
         check("a VPN: its words", p.says(), text(R.string.vpn_refused));
@@ -181,7 +255,7 @@ public final class VpnRefusalTest {
 
         // left out in the VPN's app, in front of which it was meanwhile
         connect(vpn("4", true, "198.18.0.2", true));
-        p = new Page(noVpn);
+        p = new Page(NO_VPN);
         p.load();
         Handler.pass(5000);
         p.away();
@@ -194,7 +268,7 @@ public final class VpnRefusalTest {
         check("back in front: loaded once more", p.loads, 2);
         // …and back with nothing changed
         connect(vpn("6", true, "198.18.0.2", true));
-        p = new Page(noVpn);
+        p = new Page(NO_VPN);
         p.load();
         Handler.pass(5000);
         for (int i = 0; i < 5; i++) {
@@ -207,7 +281,7 @@ public final class VpnRefusalTest {
 
         // refused without a VPN too: once for each connection, and never on and on
         connect(network("7", true));
-        p = new Page(never);
+        p = new Page(NEVER);
         p.load();
         Handler.pass(5000);
         check("no VPN: NewPipe's words", p.says(), text(NEWPIPES));
@@ -221,7 +295,7 @@ public final class VpnRefusalTest {
 
         // Android never finds the internet on some connections (their checks are blocked)
         connect(vpn("10", false, "198.18.0.2", true));
-        p = new Page(never);
+        p = new Page(NEVER);
         p.load();
         for (int i = 0; i < 100; i++) {
             Handler.pass(6000);
@@ -252,7 +326,7 @@ public final class VpnRefusalTest {
 
         // the VPN goes off while the page loads: the refusal was the VPN's
         connect(vpn("14", true, "198.18.0.2", true));
-        p = new Page(noVpn);
+        p = new Page(NO_VPN);
         p.load();
         Handler.pass(LOAD_MS / 2);
         connect(network("15", true));
@@ -264,7 +338,7 @@ public final class VpnRefusalTest {
         for (final int put : new int[] {BottomSheetBehavior.STATE_COLLAPSED,
                 BottomSheetBehavior.STATE_HIDDEN}) {
             connect(vpn("16", true, "198.18.0.2", true));
-            p = new Page(noVpn);
+            p = new Page(NO_VPN);
             p.load();
             Handler.pass(5000);
             p.sheet().setState(put);
@@ -277,67 +351,40 @@ public final class VpnRefusalTest {
             check("opened again (" + put + "): loaded once more", p.loads, 2);
         }
 
-        // two pages with a refusal: the one in front counts, over the connection it was loaded over
-        connect(vpn("18", true, "198.18.0.2", true));
-        final Page first = new Page(noVpn);
-        first.id = 1;
-        first.load();
-        Handler.pass(5000);
-        first.away();
-        final Page second = new Page(noVpn);
-        second.id = 2;
-        second.load();
-        Handler.pass(5000);
-        second.away();
-        connect(network("19", true));
-        first.back();
-        Handler.pass(5000);
-        check("the first of two pages: it plays", first.says(), "plays");
-        second.back();
-        Handler.pass(5000);
-        check("the second of two pages: it plays", second.says(), "plays");
-        check("two pages: each loaded once more", first.loads + second.loads, 4);
-
-        // another page's own trouble is none of this
-        connect(vpn("20", true, "198.18.0.2", true));
-        final Page other = new Page(n -> Answer.NOTHING);
-        other.id = 3;
-        other.load();
-        Handler.pass(5000);
-        connect(network("21", true));
-        Handler.pass(60_000);
-        check("another page's error: let be", other.loads, 1);
+        twoPages();
+        comments();
+        anothersTrouble();
 
         // whose address it is
         PackageManager.proton = true;
-        connect(vpn("22", true, "10.0.0.2", true));
+        connect(vpn("25", true, "10.0.0.2", true));
         check("Proton VPN", VpnRefusal.words(), R.string.vpn_refused_proton);
-        p = new Page(noVpn);
+        p = new Page(NO_VPN);
         p.load();
         Handler.pass(5000);
         check("Proton VPN: the button", p.action.text, R.string.vpn_open_proton);
         p.action.performClick();
         check("Proton VPN: what the button opens", Context.opened.what, "ch.protonvpn.android");
-        connect(vpn("23", true, "100.101.102.103", true));
+        connect(vpn("26", true, "100.101.102.103", true));
         check("Tailscale's exit node, with Proton VPN on the phone", VpnRefusal.words(),
                 R.string.vpn_refused);
-        connect(vpn("24", true, "100.101.102.103", false));
+        connect(vpn("27", true, "100.101.102.103", false));
         check("Tailscale without an exit node: no VPN in the way", VpnRefusal.words(), 0);
-        connect(network("25", true));
+        connect(network("28", true));
         check("no VPN", VpnRefusal.words(), 0);
         ConnectivityManager.active = null;
         check("no connection", VpnRefusal.words(), 0);
 
         // a page that is gone is forgotten, and nothing listens any longer
-        connect(vpn("26", true, "198.18.0.2", true));
-        final List<Page> gone = new ArrayList<>(List.of(new Page(never)));
+        connect(vpn("29", true, "198.18.0.2", true));
+        final List<Page> gone = new ArrayList<>(List.of(new Page(NEVER)));
         gone.get(0).load();
         Handler.pass(5000);
         gone.clear();
         p = null;
         for (int i = 0; i < 50 && !ConnectivityManager.WATCHING.isEmpty(); i++) {
             System.gc();
-            connect(network("27", true));
+            connect(network("30", true));
             Handler.pass(5000);
         }
         check("a page that is gone: nothing listens", ConnectivityManager.WATCHING.size(), 0);

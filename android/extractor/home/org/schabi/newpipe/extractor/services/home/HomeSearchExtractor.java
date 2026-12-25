@@ -107,6 +107,7 @@ public class HomeSearchExtractor extends SearchExtractor {
         final JsonObject json = HomeMediaConfig.getJson(page.getUrl());
         final MultiInfoItemsCollector collector = new MultiInfoItemsCollector(getServiceId());
         HomeItems.collect(collector, HomeMediaConfig.items(json), null);
-        return new InfoItemsPage<>(collector, HomeKioskExtractor.nextPage(page.getUrl(), json));
+        return new InfoItemsPage<>(collector, HomeKioskExtractor.nextPage(page.getUrl(), json,
+                HomeKioskExtractor.PAGE_SIZE));
     }
 }

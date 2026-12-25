@@ -92,7 +92,8 @@ restore() {
 trap restore EXIT
 
 log "install NewPipe Sync, on Wi-Fi only"
-adb root > /dev/null; sleep 2; adb wait-for-device
+for _ in 1 2 3 4 5; do adb root > /dev/null 2>&1 && break; sleep 2; done       # (just started, it may not listen yet)
+sleep 2; adb wait-for-device
 [ "$(adb shell id -u | tr -d '\r')" = 0 ] || fail "this emulator image doesn't allow adb root"
 adb install -r "$APK" > /dev/null
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
@@ -109,7 +110,8 @@ open_app
 await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
 tap OK || true                   # NewPipe's "Keep Android Open", every 30 days, covers the page
 sleep 3
-adb shell am force-stop $PKG
+adb shell am force-stop $PKG     # Android's status bar has to hear of it now: later it would close the film
+adb shell "timeout 120 am wait-for-broadcast-barrier" > /dev/null 2>&1 || true
 put home_media.xml <<XML
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>

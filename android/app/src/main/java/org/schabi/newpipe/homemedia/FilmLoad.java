@@ -62,8 +62,8 @@ import okio.Okio;
 public final class FilmLoad {
     private static final AtomicInteger NETWORK = new AtomicInteger();   // goes up when it changes
     private static final AtomicInteger PENDING = new AtomicInteger();   // asked for, no answer yet
-    /** Films' pieces and tests on their way. */
-    private static final Set<Call> CALLS = ConcurrentHashMap.newKeySet();
+    /** Films' pieces and tests on their way, and songs. */
+    static final Set<Call> CALLS = ConcurrentHashMap.newKeySet();
     private static final ExecutorService LOADS = Executors.newCachedThreadPool(r -> {
         final Thread t = new Thread(r, "home-film");
         t.setDaemon(true);
@@ -229,31 +229,33 @@ public final class FilmLoad {
     }
 
     /**
-     * A film goes before the pictures on the server's pages ({@link HomeFilms#goesFirst}): they
-     * wait, and those that are on their way when it begins are given up, and asked for again.
-     * Over a slow connection they come one after the other ({@link HomePictures}).
+     * A film goes before the pictures on the server's pages ({@link HomeFilms#goesFirst}), and a
+     * song before those and YouTube's ({@link SongPlay#goesFirst}): they wait, and those that are
+     * on their way when it begins are given up, and asked for again. Over a slow connection the
+     * server's come one after the other ({@link HomePictures}).
      */
     public static Interceptor pictures() {
         return chain -> {
             final Request request = chain.request();
-            if (!request.url().encodedPath().contains("/Images/")
-                    || !HomeMediaConfig.isOurs(request.url().toString())) {
+            final boolean ours = request.url().encodedPath().contains("/Images/")
+                    && HomeMediaConfig.isOurs(request.url().toString());
+            if (!ours && !SongPlay.isPictures(request.url().host())) {
                 return chain.proceed(request);
             }
             while (true) {
                 HomePictures.Turn turn = null;
-                while (!chain.call().isCanceled()
-                        && (FILMS.goesFirst() || (turn = PICTURES.turn()) == null)) {
+                while (!chain.call().isCanceled() && (SongPlay.goesFirst() || ours
+                        && (FILMS.goesFirst() || (turn = PICTURES.turn()) == null))) {
                     SystemClock.sleep(50);
                 }
-                final int films = FILMS.begun();
+                final int begun = FILMS.begun() + SongPlay.begun();
                 try (Response response = chain.proceed(request)) {
                     final Buffer picture = new Buffer();
                     if (turn != null) {
                         turn.weighs(response.body().contentLength());
                     }
                     long n = 0;
-                    while (n >= 0 && films == FILMS.begun()) {
+                    while (n >= 0 && begun == FILMS.begun() + SongPlay.begun()) {
                         n = response.body().source().read(picture, 8192);
                         if (n > 0 && turn != null) {
                             turn.came(n);

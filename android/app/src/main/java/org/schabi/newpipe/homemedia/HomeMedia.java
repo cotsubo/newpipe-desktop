@@ -7,6 +7,7 @@ import android.os.Build;
 import androidx.annotation.NonNull;
 
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
+import org.schabi.newpipe.extractor.services.home.HomeStreamExtractor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,6 +73,7 @@ public final class HomeMedia {
         final Context app = context.getApplicationContext();
         SmartPlay.init(app, USER_AGENT);
         FilmPlay.init(app);
+        HomeStreamExtractor.songsAlone(SongPlay::found);
         LanRoute.init(app);
         apply(app);
         if (HomeMediaConfig.isSignedIn()) {

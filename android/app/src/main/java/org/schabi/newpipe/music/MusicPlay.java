@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamType;
+import org.schabi.newpipe.homemedia.SongPlay;
 import org.schabi.newpipe.player.Player;
 import org.schabi.newpipe.player.PlayerService;
 import org.schabi.newpipe.player.playqueue.PlayQueue;
@@ -68,6 +69,9 @@ public final class MusicPlay {
         if (video) {
             NavigationHelper.playOnMainPlayer(activity, queue, false);
         } else {
+            if (queue.getItem() != null) {
+                SongPlay.tapped(queue.getItem());
+            }
             NavigationHelper.playOnBackgroundPlayer(activity, queue, false);
             activity.startActivity(new Intent(activity, NowPlayingActivity.class));
         }

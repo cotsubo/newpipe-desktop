@@ -52,13 +52,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Smart Play for Home Media, for a size you picked yourself: download ahead of the player into a
  * cache on the phone, and start (or carry on after a stall) only when the download will stay
  * ahead all the way to the end, so a movie never pauses to buffer. The player reads only what is
  * already downloaded. (In "Auto" a film starts at once instead, and its picture follows the
- * connection: {@link FilmPlay}, which plays a film's own file through here, without the waiting.)
+ * connection: {@link FilmPlay}, which plays a film's own file through here, without the waiting.
+ * And a song starts at once: {@link SongPlay}.)
  *
  * <p>The rule (the same as the Smart Play web app's planner): with r = seconds of downloading
  * per second of video (bitrate / (85% of the measured speed)), keep LEAD seconds downloaded
@@ -99,7 +101,7 @@ public final class SmartPlay {
         userAgent = agent;
     }
 
-    private static synchronized SimpleCache cache() {
+    static synchronized SimpleCache cache() {
         if (cache == null) {
             final File dir = new File(appContext.getCacheDir(), "home-media");
             //noinspection ResultOfMethodCallIgnored
@@ -234,6 +236,11 @@ public final class SmartPlay {
             return FilmPlay.source(film);
         }
         FilmLoad.FILMS.otherwise(itemIdOf(info.getUrl()));
+        if (SongPlay.plays(stream, info)) {
+            rememberStream(info.getUrl(), stream.getContent());
+            return SongPlay.source(stream, cacheKey, tag);
+        }
+        SongPlay.otherwise(itemIdOf(info.getUrl()));
         final Uri uri = Uri.parse(stream.getContent());
         final boolean hls = stream.getDeliveryMethod() == DeliveryMethod.HLS;
         final long durationMs = info.getDuration() * 1000;
@@ -454,6 +461,14 @@ public final class SmartPlay {
         return local == null ? null : local.uri.toString();
     }
 
+    /** It is this one's turn: whatever else was downloading stops. */
+    static void downloadOnly(@Nullable final String item) {
+        final Prefetch p = active;
+        if (p != null && !Objects.equals(item, itemIdOf(p.uri))) {
+            stopDownload();
+        }
+    }
+
     /** Something else plays now, which needs the connection for itself. */
     static void stopDownload() {
         final Prefetch p = active;
@@ -466,12 +481,14 @@ public final class SmartPlay {
     /** The player was released (its thread; the main one waits for it). */
     public static void released() {
         stop();
+        SongPlay.released();
         FilmPlay.released();
     }
 
     /** The player stopped or was released: stop downloading, and tell the server where. */
     public static void stop() {
         stopDownload();
+        SongPlay.stop();
         FilmLoad.FILMS.endAll();
         if (Looper.myLooper() == Looper.getMainLooper()) {
             reportStopped();
@@ -536,7 +553,7 @@ public final class SmartPlay {
     }
 
     @Nullable
-    private static String param(final String url, final String key) {
+    static String param(final String url, final String key) {
         final java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("[?&]" + key + "=([^&#]+)").matcher(url);
         return m.find() ? m.group(1) : null;

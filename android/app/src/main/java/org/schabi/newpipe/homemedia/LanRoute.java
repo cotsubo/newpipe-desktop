@@ -58,6 +58,7 @@ public final class LanRoute implements HomeNetwork.Access {
     private final Set<Network> withInternet = ConcurrentHashMap.newKeySet();
     @Nullable
     private volatile Boolean mayBind;
+    private volatile boolean watching;
     private volatile long reportedAt;
 
     private LanRoute() {
@@ -74,6 +75,7 @@ public final class LanRoute implements HomeNetwork.Access {
         HomeNetwork.setAccess(ME);
         try {
             ME.watch();
+            ME.watching = ME.cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N;
         } catch (final RuntimeException e) {
             Log.w(TAG, "can't watch the networks", e);
         }
@@ -306,6 +308,11 @@ public final class LanRoute implements HomeNetwork.Access {
     @Override
     public void found(final String base) {
         HomeMedia.prefs(app).edit().putString(HomeMedia.K_FOUND_LAN, base).apply();
+    }
+
+    @Override
+    public boolean noticesChanges() {
+        return watching;
     }
 
     @Nullable

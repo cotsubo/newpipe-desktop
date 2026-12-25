@@ -23,7 +23,9 @@ import java.io.InterruptedIOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -72,7 +74,7 @@ final class HomeHttpDataSource extends BaseDataSource {
 
     /** The size of the file at one of the server's addresses, or -1. */
     static long length(final String url, final String userAgent) throws IOException {
-        try (Response r = ask(url, userAgent, null, true)) {
+        try (Response r = ask(client(), url, userAgent, null, true, call -> { })) {
             final String size = r.header("Content-Length");
             return r.code() != 200 || size == null ? C.LENGTH_UNSET : Long.parseLong(size);
         } catch (final NumberFormatException e) {
@@ -80,10 +82,14 @@ final class HomeHttpDataSource extends BaseDataSource {
         }
     }
 
-    /** Asks the server where it is now, and once more elsewhere when it is no longer there. */
-    private static Response ask(final String url, final String userAgent,
-                                @Nullable final String range, final boolean head)
-            throws IOException {
+    /**
+     * Asks the server where it is now, and once more elsewhere when it is no longer there.
+     *
+     * @param asks gets each call before it is made, to give it up
+     */
+    static Response ask(final OkHttpClient with, final String url, final String userAgent,
+                        @Nullable final String range, final boolean head,
+                        final Consumer<Call> asks) throws IOException {
         for (int attempt = 0; ; attempt++) {
             final String now;
             try {
@@ -100,18 +106,15 @@ final class HomeHttpDataSource extends BaseDataSource {
             if (head) {
                 b.head();
             }
+            final Call call = with.newCall(b.build());
+            asks.accept(call);
             try {
-                return client().newCall(b.build()).execute();
-            } catch (final InterruptedIOException e) {
-                if (attempt > 0 || Thread.currentThread().isInterrupted()) {
-                    throw e;                  // the player moved on
-                }
-                HomeMediaConfig.lost();       // took too long
+                return call.execute();
             } catch (final IOException e) {
-                if (attempt > 0) {
-                    throw e;
+                if (attempt > 0 || call.isCanceled() || Thread.currentThread().isInterrupted()) {
+                    throw e;                  // (or the player moved on)
                 }
-                HomeMediaConfig.lost();
+                HomeMediaConfig.lost();       // it isn't there, or takes too long
             }
         }
     }
@@ -128,7 +131,8 @@ final class HomeHttpDataSource extends BaseDataSource {
                     : from + dataSpec.length - 1);
         }
         try {
-            final Response r = ask(dataSpec.uri.toString(), userAgent, range, false);
+            final Response r = ask(client(), dataSpec.uri.toString(), userAgent, range, false,
+                    call -> { });
             response = r;
             if (r.code() == 416) {
                 if (!("bytes */" + from).equals(r.header("Content-Range"))) {

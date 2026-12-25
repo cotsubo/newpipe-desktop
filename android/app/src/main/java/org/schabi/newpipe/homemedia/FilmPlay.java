@@ -201,6 +201,11 @@ public final class FilmPlay {
         opensAt = SystemClock.elapsedRealtime();
     }
 
+    /** Whether the page of that one was opened a moment ago, to play by itself. */
+    static boolean opensNow(final String item) {
+        return item.equals(opens) && since(opensAt, OPENS_MS);
+    }
+
     /** The queue looks up what it is to play now (MediaSourceManager), and then what follows. */
     public static void turnOf(@NonNull final PlayQueueItem item) {
         turn = item.getServiceId() == ServiceList.HomeMedia.getServiceId()
@@ -219,7 +224,7 @@ public final class FilmPlay {
         final String item = id.toLowerCase(Locale.ROOT);
         PAGES.put(item, new long[]{begun, stoppedAt});
         SIZES.put(item, sizes);
-        if (!item.equals(turn) && !(item.equals(opens) && since(opensAt, OPENS_MS))) {
+        if (!item.equals(turn) && !opensNow(item)) {
             return;         // it is for later, or for something else (to save it, say)
         }
         try {

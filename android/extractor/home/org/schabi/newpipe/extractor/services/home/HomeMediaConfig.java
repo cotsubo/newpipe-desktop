@@ -124,14 +124,14 @@ public final class HomeMediaConfig {
     private static volatile List<String> kiosks = ALL_KIOSKS;
     private static volatile String serverId = "";
     private static volatile String chosen;
-    private static volatile long chosenAt;
+    static volatile long chosenAt;
     /** Where the server was last found on the home network ("" when not found yet). */
     private static volatile String foundLan = "";
     /** Every address used since the app started: links and streams may carry any of them. */
     private static final Set<String> USED = ConcurrentHashMap.newKeySet();
     private static final Object FINDING = new Object();
+    private static Future<String> finding;
     private static volatile int network;             // goes up when the network changes
-    private static volatile long failedAt;           // System.nanoTime(), 0: not yet
     private static volatile long lanMissedAt;        // System.currentTimeMillis(), as below
     private static volatile long learnedAt;
     private static volatile long scannedAt;
@@ -341,34 +341,61 @@ public final class HomeMediaConfig {
     //////////////////////////////////////////////////////////////////////////*/
 
     /**
-     * Where the server is now (remembered for two minutes): on the home network when it answers
-     * there, else at the first other address that answers. Network.
+     * Where the server is now: on the home network when it answers there, else at the first other
+     * address that answers. That is looked up again every two minutes; on a device that says when
+     * its network changes, nobody waits for it (a song you tap, after a while). Network.
      */
     public static String address() throws ExtractionException {
+        final String before = chosen;
+        if (before != null && remembered() == null && HomeNetwork.access().noticesChanges()) {
+            finding();
+            return before;
+        }
+        return reach();
+    }
+
+    /** The same, and it answered within the last two minutes. Network. */
+    public static String reach() throws ExtractionException {
         final String known = remembered();
         if (known != null) {
             return known;
         }
-        final long asked = System.nanoTime();
-        synchronized (FINDING) {                     // many ask at once: one looks
-            final String c = remembered();
-            if (c != null) {
-                return c;
-            }
-            if (failedAt != 0 && failedAt - asked > 0) {
-                throw unreachable();                 // looked while this one waited
-            }
-            final int on = network;
-            final String a = find();
-            if (a == null) {
-                failedAt = System.nanoTime();
-                throw unreachable();
-            }
-            if (on == network) {
-                choose(a);
-            }
-            return a;
+        final Future<String> look = finding();
+        String a = null;
+        try {
+            a = look.get();
+        } catch (final InterruptedException e) {     // (what comes next still needs to know)
+            Thread.currentThread().interrupt();
+        } catch (final ExecutionException e) {
+            // then it isn't found
         }
+        if (a == null) {
+            throw unreachable();
+        }
+        return a;
+    }
+
+    /** Many ask at once: one looks. */
+    private static Future<String> finding() {
+        synchronized (FINDING) {
+            if (finding == null || finding.isDone()) {
+                finding = PROBES.submit(HomeMediaConfig::look);
+            }
+            return finding;
+        }
+    }
+
+    private static String look() {
+        final String c = remembered();
+        if (c != null) {
+            return c;
+        }
+        final int on = network;
+        final String a = find();
+        if (a != null && on == network) {
+            choose(a);
+        }
+        return a;
     }
 
     private static String remembered() {
@@ -537,6 +564,9 @@ public final class HomeMediaConfig {
     /** The device joined or left a network: everything known about this one is out of date. */
     public static void networkChanged() {
         network++;
+        synchronized (FINDING) {
+            finding = null;                          // (it looks on the one before)
+        }
         chosen = null;
         lanMissedAt = 0;
         learnedAt = 0;
@@ -550,6 +580,21 @@ public final class HomeMediaConfig {
     /** Something on the server couldn't be read: look for the server again at the next try. */
     public static void lost() {
         forgetAddress();
+    }
+
+    /**
+     * A request didn't get through: the network may have changed, so the server is looked for
+     * again. Not when the app itself gave it up (a song you skipped): the server is where it was,
+     * and what comes next doesn't have to wait until it is found.
+     *
+     * @return whether to ask again
+     */
+    private static boolean brokeOff() {
+        if (Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        forgetAddress();
+        return true;
     }
 
     /**
@@ -640,8 +685,10 @@ public final class HomeMediaConfig {
                 }
                 return r.responseBody();
             } catch (final IOException e) {
-                last = e;           // the network changed: look for the server again
-                forgetAddress();
+                last = e;
+                if (!brokeOff()) {
+                    break;
+                }
             }
         }
         throw last;
@@ -678,7 +725,7 @@ public final class HomeMediaConfig {
                     .dataToSend(json == null ? null : json.getBytes(StandardCharsets.UTF_8))
                     .automaticLocalizationHeader(false).build());
         } catch (final IOException e) {
-            forgetAddress();                 // the network changed: look for the server again
+            brokeOff();
             throw e;
         }
         if (r.responseCode() == 401) {
@@ -732,7 +779,7 @@ public final class HomeMediaConfig {
             NewPipe.getDownloader().postWithContentTypeJson(address() + path, headers(token),
                     json.getBytes(StandardCharsets.UTF_8));
         } catch (final IOException e) {
-            forgetAddress();                 // the network changed: look for the server again
+            brokeOff();
             throw e;
         }
     }

@@ -19,6 +19,7 @@ YT=https://www.youtube.com
 log() { echo "== $*"; }
 fail() {
   echo "FAIL: $*"
+  echo "--- its network"; networks | cut -c1-700 || true
   echo "--- on screen"; screen | grep -o ' text="[^"]\+"' | head -40 || true
   echo "--- the phone's music"; adb shell "ls -la $MUSIC; tail -c 1500 $MUSIC/plays.jsonl; cat $MUSIC_PREFS" 2> /dev/null | cut -c1-600 || true
   echo "--- the Mac's music"; ls -la "$WORK/mac/music" 2> /dev/null; tail -c 1500 "$WORK/mac/music/plays.jsonl" 2> /dev/null || true
@@ -90,6 +91,25 @@ await() { # await <seconds> <command…>
   local until=$((SECONDS + $1)); shift
   while ! "$@" > /dev/null 2>&1; do [ $SECONDS -lt $until ] || return 1; sleep 2; done
 }
+networks() { adb shell dumpsys connectivity | tr -d '\r' | grep -E "Active default network:|NetworkAgentInfo\{"; }
+on_wifi() { # whether the phone goes out over Wi-Fi (or Ethernet), as NpdSync.onLocalNetwork asks
+  networks | python3 -c '
+import re, sys
+s = sys.stdin.read()
+n = re.search(r"Active default network: (\d+)", s)
+for line in s.split("\n") if n else []:
+    if "network{%s}" % n.group(1) in line and re.search(r"Transports: [A-Z_|]*(WIFI|ETHERNET)", line):
+        sys.exit(0)
+sys.exit(1)'
+}
+# Off Wi-Fi the phone doesn't sync by itself, and says nothing: that is meant so, and would look
+# here like a broken sync. The emulator comes up without its Wi-Fi now and then: join it anew.
+wifi() {
+  await 60 on_wifi && return
+  echo "(the emulator isn't on its Wi-Fi: joining it anew)"
+  adb shell svc wifi disable; sleep 3; adb shell svc wifi enable
+  await 90 on_wifi || fail "the emulator's Wi-Fi doesn't come up (the phone syncs by itself only there)"
+}
 macsong() { # what the Mac's music player says of a song: macsong <video id> <expression on d>
   curl -fsS "${BASE}api/music/song?url=$YT/watch%3Fv%3D$1" | json "$2"
 }
@@ -98,6 +118,7 @@ log "install NewPipe Sync"
 adb install -r "$APK"
 # (Android asks when NewPipe opens, and now and then that question covered the music player below)
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+wifi
 
 log "it can install its own updates (SelfUpdate: the permissions and the installer's receiver)"
 PKGINFO=$(adb shell dumpsys package "$PKG" | tr -d '\r')
@@ -154,6 +175,7 @@ if [ -n "$ROOT_OK" ]; then
 {"p":1,"at":$(( $(date +%s) * 1000 - 120000 )),"s":0,"u":"$YT/watch?v=PHONESONG01","t":"The Example Band - A Song From The Phone (Official Audio)","a":"The Example Band - Topic","d":200,"r":1000000}
 LINE
   sleep 65 # NewPipe Sync syncs on opening if it hasn't tried in the last minute
+  wifi
   adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 > /dev/null
   for _ in $(seq 60); do
     [ "$(macsql "SELECT COUNT(*) FROM subscriptions WHERE url LIKE '%FROMPHONE1'")" = 1 ] && break
@@ -192,6 +214,7 @@ LINE
   GONE=$(macsql "SELECT url FROM subscriptions ORDER BY uid LIMIT 1")
   post unsubscribe "{\"url\":\"$GONE\"}" > /dev/null
   sleep 2
+  wifi
   adb shell input keyevent KEYCODE_HOME
   for _ in $(seq 60); do
     [ "$(phonesql "SELECT COUNT(*) FROM subscriptions WHERE url='$GONE'")" = 0 ] && break

@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -31,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,8 +44,8 @@ import java.util.stream.Stream;
 /**
  * A song that is started goes first (PlayFirst.java, SongStart.java, api/stream?start=now), with
  * the whole engine and a made-up Home Media server: only what playing needs is asked for, the
- * song's start and index before its rest, pictures wait until it is heard and never for good, and
- * what the player gets is the file, byte for byte. No internet. Run: bash backend/test/run.sh
+ * song's start and index before its rest, pictures (also those on their way) wait until it is
+ * heard and never for good, and what the player gets is the file, byte for byte. No internet. Run: bash backend/test/run.sh
  */
 public final class PlayFirstTest {
     private static final HttpClient HTTP = HttpClient.newHttpClient();
@@ -62,7 +65,12 @@ public final class PlayFirstTest {
     private static volatile CountDownLatch indexGate = new CountDownLatch(0);
     private static volatile int breaksOffAt = Integer.MAX_VALUE;
     private static final AtomicInteger BREAKS = new AtomicInteger();             // how often, there
+    private static volatile int stallsAt = Integer.MAX_VALUE;                    // once
+    private static volatile int most = Integer.MAX_VALUE;                        // that it sends of a song at a time
     private static final Set<String> HANGS = ConcurrentHashMap.newKeySet();      // no answer to these, once
+    private static final byte[] PICTURE = Arrays.copyOf(FILE, 40_000);
+    private static volatile CountDownLatch halfway = new CountDownLatch(0);      // of a picture
+    private static final AtomicInteger CUT = new AtomicInteger();                // pictures nobody wanted any more
     private static String home;
     private static String base;
     private static int failed;
@@ -145,7 +153,7 @@ public final class PlayFirstTest {
         if (path.equals("/Audio/" + SONG + "/stream")) {
             sound(ex, range);
         } else if (path.contains("/Images/")) {
-            send(ex, 200, "image/png", new byte[5000]);
+            picture(ex);
         } else if (path.equals("/System/Info/Public")) {
             json(ex, "{\"Id\":\"" + SERVER_ID + "\",\"ProductName\":\"Jellyfin Server\"}");
         } else if (path.equals("/Items/" + SONG) || path.equals("/Items/" + OTHER)) {
@@ -165,7 +173,7 @@ public final class PlayFirstTest {
         if (range != null && !noRanges) {
             final String[] p = range.substring(6).split("-", 2);
             from = Integer.parseInt(p[0]);
-            to = p[1].isEmpty() ? to : Math.min(to, Integer.parseInt(p[1]));
+            to = (int) Math.min(p[1].isEmpty() ? to : Math.min(to, Integer.parseInt(p[1])), from + (long) most - 1);
             ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + FILE.length);
         }
         ex.getResponseHeaders().set("Content-Type", "audio/mp4");
@@ -174,6 +182,10 @@ public final class PlayFirstTest {
             final int n = Math.min(16 * 1024, to - at + 1);
             if (at > breaksOffAt && BREAKS.getAndDecrement() > 0) {
                 return;                  // hangs up
+            }
+            if (at > stallsAt) {
+                stallsAt = Integer.MAX_VALUE;
+                pause(20_000);
             }
             try {
                 if (from == INDEX_AT) {
@@ -185,6 +197,26 @@ public final class PlayFirstTest {
             pause(slowMs);
             ex.getResponseBody().write(FILE, at, n);
             SENT.addAndGet(n);
+        }
+    }
+
+    private static void picture(final HttpExchange ex) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", "image/png");
+        ex.sendResponseHeaders(200, PICTURE.length);
+        ex.getResponseBody().write(PICTURE, 0, 20_000);
+        ex.getResponseBody().flush();
+        try {
+            halfway.await();
+            for (int at = 20_000; at < PICTURE.length; at += 2000) {
+                pause(5);
+                ex.getResponseBody().write(PICTURE, at, 2000);
+                ex.getResponseBody().flush();
+            }
+        } catch (final InterruptedException e) {
+            throw new IOException(e);
+        } catch (final IOException e) {
+            CUT.incrementAndGet();
+            throw e;
         }
     }
 
@@ -228,8 +260,12 @@ public final class PlayFirstTest {
     }
 
     private static CompletableFuture<HttpResponse<byte[]>> picture() {
+        return picture(OTHER);
+    }
+
+    private static CompletableFuture<HttpResponse<byte[]>> picture(final String id) {
         return HTTP.sendAsync(HttpRequest.newBuilder(URI.create(base.replace("127.0.0.1", "localhost")
-                + "hm/Items/" + OTHER + "/Images/Primary?tag=t")).build(), HttpResponse.BodyHandlers.ofByteArray());
+                + "hm/Items/" + id + "/Images/Primary?tag=t")).build(), HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static void started() throws Exception {
@@ -340,10 +376,22 @@ public final class PlayFirstTest {
         picture().get();
         check("… and holds nothing up", System.nanoTime() - start < 3_000_000_000L, "");
 
+        stream(SONG, "now");
+        final String at = "hm/Audio/" + SONG + "/stream?static=true&MediaSourceId=" + SONG;
+        get(at, "bytes=0-1");
         noRanges = true;
-        final JsonObject s = stream(SONG, "now");
-        final HttpResponse<byte[]> r = get(s.getObject("player").getObject("audio").getString("url"), "bytes=0-");
-        check("a server that doesn't send parts", r.statusCode() == 200 && same(r.body(), 0, FILE.length - 1), r.statusCode());
+        String end = "whole";
+        try {
+            get(at, "bytes=0-");
+        } catch (final IOException e) {
+            end = "ended early";
+        }
+        HttpResponse<byte[]> r = get(at, "bytes=0-");
+        check("a server that stops sending parts: the player asks again", end.equals("ended early") && r.statusCode() == 200
+                && same(r.body(), 0, FILE.length - 1), end + ", " + r.statusCode());
+        stream(SONG, "now");
+        r = get(at, "bytes=0-");
+        check("one that never does", r.statusCode() == 200 && same(r.body(), 0, FILE.length - 1), r.statusCode());
         noRanges = false;
         started();
     }
@@ -352,7 +400,7 @@ public final class PlayFirstTest {
     private static void hanging() throws Exception {
         final long[] before = AskAgain.patienceMs;
         AskAgain.patienceMs = new long[]{300, 600, 5000};
-        ASKED.clear();
+        anotherSong();
         final String file = "/Audio/" + SONG + "/stream bytes=";
         HANGS.addAll(List.of("/Items/" + SONG, file + "0-65535", file + INDEX_AT + "-" + (FILE.length - 1), file + "65536-196607"));
         final long start = System.nanoTime();
@@ -364,6 +412,85 @@ public final class PlayFirstTest {
         check("... and it cost moments", ms < 4000, ms + " ms");
         AskAgain.patienceMs = before;
         started();
+    }
+
+    /** The list has just come up, and its pictures load: one has no answer yet, of one half is here. */
+    private static void onTheirWay() throws Exception {
+        ASKED.clear();
+        CUT.set(0);
+        halfway = new CountDownLatch(1);
+        HANGS.add("/Items/" + OTHER + "/Images/Primary");
+        final CompletableFuture<HttpResponse<byte[]>> asked = picture(OTHER);
+        final CompletableFuture<HttpResponse<byte[]>> half = picture(SONG);
+        check("two pictures are on their way", until(() -> asked("/Images/").size() == 2), ASKED);
+        Thread.sleep(200);
+        final JsonObject s = stream(SONG, "now");
+        final HttpResponse<byte[]> r = get(s.getObject("player").getObject("audio").getString("url"), "bytes=0-");
+        check("the song", same(r.body(), 0, FILE.length - 1), r.body().length);
+        halfway.countDown();
+        check("the picture that was half here isn't loaded any further", until(() -> CUT.get() == 1), CUT);
+        check("... and both wait", !asked.isDone() && !half.isDone() && asked("/Images/").size() == 2, asked("/Images/"));
+        started();
+        for (final CompletableFuture<HttpResponse<byte[]>> p : List.of(asked, half)) {
+            final HttpResponse<byte[]> got = p.get(5, TimeUnit.SECONDS);
+            check("... until the song is heard, and are whole", got.statusCode() == 200 && Arrays.equals(got.body(), PICTURE)
+                    && "image/png".equals(got.headers().firstValue("content-type").orElse("")), got.body().length);
+        }
+        check("... from the server again", asked("/Images/").size() == 4, asked("/Images/"));
+    }
+
+    /** The start of the song comes slowly, or not in one go: nothing is fetched twice. */
+    private static void slowly() throws Exception {
+        final long[] patience = AskAgain.patienceMs;
+        final long stall = SongStart.stallMs;
+        AskAgain.patienceMs = new long[]{300, 600, 5000};
+        SongStart.stallMs = 400;
+        final String file = "/Audio/" + SONG + "/stream bytes=";
+
+        slowMs = 150;                       // 64 KB: 600 ms
+        clicked("a slow connection", List.of(file + "0-65535"));
+        slowMs = 0;
+        breaksOffAt = 20_000;
+        BREAKS.set(1);
+        clicked("one that breaks off", List.of(file + "0-65535", file + "32768-65535"));
+        breaksOffAt = Integer.MAX_VALUE;
+        stallsAt = 40_000;
+        clicked("one that comes to a halt", List.of(file + "0-65535", file + "49152-65535"));
+        most = 30_000;
+        clicked("a server that sends less than asked for", List.of(file + "0-65535", file + "30000-65535", file + "60000-65535"));
+        most = Integer.MAX_VALUE;
+
+        // an impatient second click
+        anotherSong();
+        indexGate = new CountDownLatch(1);
+        stream(SONG, "now");
+        check("the index is on its way", until(() -> asked("/Audio/").size() == 2), asked("/Audio/"));
+        stream(SONG, "now");
+        indexGate.countDown();
+        final HttpResponse<byte[]> r = get("hm/Audio/" + SONG + "/stream?static=true&MediaSourceId=" + SONG, "bytes=" + INDEX_AT + "-");
+        check("a second click on the same song", same(r.body(), INDEX_AT, FILE.length - 1), r.body().length);
+        check("... fetches nothing again", asked("/Audio/").size() == 2, asked("/Audio/"));
+        AskAgain.patienceMs = patience;
+        SongStart.stallMs = stall;
+        started();
+    }
+
+    private static void clicked(final String what, final List<String> start) throws Exception {
+        anotherSong();
+        final JsonObject s = stream(SONG, "now");
+        final HttpResponse<byte[]> r = get(s.getObject("player").getObject("audio").getString("url"), "bytes=0-65535");
+        check(what + ": the start of the song", r.statusCode() == 206 && same(r.body(), 0, 65535), r.body().length);
+        final List<String> asked = asked("/Audio/" + SONG).stream().filter(a -> a.endsWith("-65535")).toList();
+        check(what + ": is asked for so", asked.equals(start), asked);
+        get(s.getObject("player").getObject("audio").getString("url"), "bytes=" + INDEX_AT + "-");     // (all of it is here)
+    }
+
+    /** Else the next click on the song counts as the same one still. */
+    private static void anotherSong() throws Exception {
+        ASKED.clear();
+        stream(OTHER, "now");
+        check("another song", until(() -> !asked("/Audio/" + OTHER).isEmpty()), ASKED);
+        ASKED.clear();
     }
 
     private static void askAgain() throws Exception {
@@ -418,15 +545,22 @@ public final class PlayFirstTest {
     private static void waiting() throws Exception {
         final PlayFirst f = new PlayFirst(300);
         final AtomicInteger in = new AtomicInteger();
+        final AtomicInteger out = new AtomicInteger();
+        final Semaphore gate = new Semaphore(0);
         f.starts();
         final long start = System.nanoTime();
         for (int i = 0; i < 6; i++) {
             final Thread t = new Thread(() -> {
                 try {
-                    f.picture();
-                    in.incrementAndGet();
-                } catch (final InterruptedException e) {
-                    // the end
+                    f.picture(() -> null, q -> {
+                        in.incrementAndGet();
+                        gate.acquire();
+                        throw new IOException("no such picture");
+                    });
+                } catch (final Exception e) {
+                    if ("no such picture".equals(e.getMessage())) {
+                        out.incrementAndGet();
+                    }
                 }
             });
             t.setDaemon(true);
@@ -437,8 +571,66 @@ public final class PlayFirstTest {
         check("… but not for good", ms >= 290 && ms < 3000, ms);
         Thread.sleep(100);
         check("four at once", in.get() == 4, in);
-        f.loaded();
-        check("then the next", until(() -> in.get() == 5), in);
+        gate.release();
+        check("then the next", until(() -> in.get() == 5) && out.get() == 1, in + ", " + out);
+    }
+
+    /** A picture that has no answer yet: its connection is closed, not just forgotten. */
+    private static void dropped() throws Exception {
+        final PlayFirst f = new PlayFirst();
+        final HttpDownloader net = new HttpDownloader();
+        final CompletableFuture<Boolean> closed = new CompletableFuture<>();
+        final CompletableFuture<String> got = new CompletableFuture<>();
+        try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            final URI at = URI.create("http://127.0.0.1:" + server.getLocalPort() + "/picture");
+            final Thread window = new Thread(() -> {
+                try {
+                    final PlayFirst.Picture p = f.picture(() -> HttpRequest.newBuilder(at).build(),
+                            q -> net.send(q, HttpResponse.BodyHandlers.ofInputStream()));
+                    got.complete(new String(p.data(), StandardCharsets.US_ASCII) + " " + p.answer().statusCode()
+                            + (Thread.currentThread().isInterrupted() ? " and an interrupted thread" : ""));
+                } catch (final Exception e) {
+                    got.complete(e.toString());
+                }
+            });
+            window.setDaemon(true);
+            window.start();
+            server.setSoTimeout(5000);
+            try (Socket first = server.accept()) {
+                question(first);
+                final Thread end = new Thread(() -> {
+                    try {
+                        closed.complete(first.getInputStream().read() < 0);
+                    } catch (final IOException e) {
+                        closed.complete(true);
+                    }
+                });
+                end.setDaemon(true);
+                end.start();
+                Thread.sleep(50);
+                check("a connection without an answer stays", !closed.isDone(), "");
+                f.starts();
+                check("… until something else goes first", until(closed::isDone) && closed.get(), closed);
+            }
+            f.plays();
+            try (Socket second = server.accept()) {
+                question(second);
+                second.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc".getBytes(StandardCharsets.US_ASCII));
+                second.getOutputStream().flush();
+                check("then it is asked for again", got.get(5, TimeUnit.SECONDS).equals("abc 200"), got);
+            }
+        }
+    }
+
+    private static void question(final Socket s) throws IOException {
+        final StringBuilder b = new StringBuilder();
+        while (b.indexOf("\r\n\r\n") < 0) {
+            final int c = s.getInputStream().read();
+            if (c < 0) {
+                throw new IOException("no question");
+            }
+            b.append((char) c);
+        }
     }
 
     private static void index() {
@@ -488,8 +680,11 @@ public final class PlayFirstTest {
         try {
             index();
             waiting();
+            dropped();
             askAgain();
             song();
+            onTheirWay();
+            slowly();
             hanging();
             others();
         } catch (final Exception e) {

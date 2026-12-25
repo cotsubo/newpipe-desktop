@@ -1438,13 +1438,10 @@ final class Server {
                 return;
             }
         }
-        if (path.startsWith("/Items/") && path.contains("/Images/")) {
-            first.picture();
-            try {
-                relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), null, "HEAD".equals(r.ex.getRequestMethod())), r);
-            } finally {
-                first.loaded();
-            }
+        if ("GET".equals(r.ex.getRequestMethod()) && path.startsWith("/Items/") && path.contains("/Images/")) {
+            final PlayFirst.Picture p = first.picture(
+                    () -> homeRequest(path, r.ex.getRequestURI().getRawQuery(), null, false), this::askHome);
+            relay(p.answer(), new ByteArrayInputStream(p.data()), null, r);
             return;
         }
         relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), r.ex.getRequestHeaders().getFirst("Range"),
@@ -1453,6 +1450,11 @@ final class Server {
 
     private HttpResponse<InputStream> homeMedia(final String path, final String raw, final String range,
                                                 final boolean head) throws Exception {
+        return askHome(homeRequest(path, raw, range, head));
+    }
+
+    private HttpRequest homeRequest(final String path, final String raw, final String range, final boolean head)
+            throws Exception {
         final String base = home.address();
         final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path + (raw == null ? "" : "?" + raw)))
                 .timeout(Duration.ofSeconds(60))
@@ -1460,9 +1462,12 @@ final class Server {
         if (range != null) {
             b.header("Range", range);
         }
-        b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody());
+        return b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody()).build();
+    }
+
+    private HttpResponse<InputStream> askHome(final HttpRequest question) throws Exception {
         try {
-            return downloader.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+            return downloader.send(question, HttpResponse.BodyHandlers.ofInputStream());
         } catch (final IOException e) {
             MacHome.forgetAddress();   // the network changed: look for the server again next time
             throw e;

@@ -1,9 +1,20 @@
 package npd;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.Callable;
+
 /**
  * What was just started goes before what can wait: until it plays, Home Media's pictures stay
  * where they are (a page of them is many times the size of what a song needs to begin, and away
- * from home they share one slow connection). They come a few at a time after that.
+ * from home they share one slow connection). Those on their way already are dropped, and fetched
+ * again: usually a song is started just after its list came up, while the pictures still load.
+ * After that they come a few at a time.
  *
  * <p>The window says when it looks something up to play it now ({@code api/stream?start=now}) and
  * when it plays ({@code POST api/started}). What never plays holds nothing up for longer than
@@ -14,12 +25,29 @@ package npd;
  * the song.</p>
  */
 final class PlayFirst {
-    static final long LONGEST = 10_000;
+    /** Long: over a very slow connection the pictures would else come in the way just the same. */
+    static final long LONGEST = 30_000;
     private static final int AT_ONCE = 4;
+
+    /** A picture that is here: the server's answer, and all of what came with it. */
+    record Picture(HttpResponse<InputStream> answer, byte[] data) {
+    }
+
+    interface Network {
+        HttpResponse<InputStream> ask(HttpRequest question) throws Exception;
+    }
+
+    /** A picture on its way. */
+    private static final class Load {
+        private Thread asking;           // waits for the server's answer
+        private InputStream body;        // of that answer
+        private boolean dropped;
+    }
+
     private final long longest;
+    private final Set<Load> loads = new HashSet<>();
     private long until;                  // System.nanoTime()
     private boolean starting;
-    private int loading;
 
     PlayFirst() {
         this(LONGEST);
@@ -32,6 +60,14 @@ final class PlayFirst {
     synchronized void starts() {
         starting = true;
         until = System.nanoTime() + longest * 1_000_000;
+        for (final Load l : loads) {
+            l.dropped = true;
+            if (l.body != null) {
+                close(l.body);
+            } else if (l.asking != null) {
+                l.asking.interrupt();
+            }
+        }
     }
 
     synchronized void plays() {
@@ -39,23 +75,84 @@ final class PlayFirst {
         notifyAll();
     }
 
-    /** Waits for a picture's turn; {@link #loaded} must follow. */
-    synchronized void picture() throws InterruptedException {
+    /** A picture, as soon as it may come: {@code question} is made up when its turn has come. */
+    Picture picture(final Callable<HttpRequest> question, final Network network) throws Exception {
+        while (true) {
+            final Load l = turn();
+            Picture p = null;
+            Exception why = null;
+            final boolean here;
+            try {
+                p = load(l, question.call(), network);
+            } catch (final Exception e) {
+                why = e;
+            } finally {
+                here = done(l);
+            }
+            if (here && why != null) {
+                throw why;
+            }
+            if (here) {
+                return p;
+            }
+        }
+    }
+
+    private synchronized Load turn() throws InterruptedException {
         while (true) {
             final long left = starting ? (until - System.nanoTime()) / 1_000_000 + 1 : 0;
             if (left <= 0) {
                 starting = false;
-                if (loading < AT_ONCE) {
-                    loading++;
-                    return;
+                if (loads.size() < AT_ONCE) {
+                    final Load l = new Load();
+                    loads.add(l);
+                    return l;
                 }
             }
             wait(Math.max(0, left));     // (0: until another one is done)
         }
     }
 
-    synchronized void loaded() {
-        loading--;
+    private Picture load(final Load l, final HttpRequest question, final Network network) throws Exception {
+        asks(l);
+        final HttpResponse<InputStream> r = network.ask(question);
+        final ByteArrayOutputStream all = new ByteArrayOutputStream();
+        try (InputStream in = r.body()) {
+            answered(l, in);
+            Net.copy(in, all);
+        }
+        return new Picture(r, all.toByteArray());
+    }
+
+    private synchronized void asks(final Load l) throws IOException {
+        if (l.dropped) {
+            throw new IOException("something else goes first");
+        }
+        l.asking = Thread.currentThread();
+    }
+
+    private synchronized void answered(final Load l, final InputStream body) {
+        l.body = body;
+        if (l.dropped) {
+            close(body);
+        }
+    }
+
+    /** Leaves its place to the next one; false: it was dropped, and has to be fetched again. */
+    private synchronized boolean done(final Load l) {
+        loads.remove(l);
         notifyAll();
+        if (l.dropped) {
+            Thread.interrupted();        // (that was for the picture, not for what this thread does next)
+        }
+        return !l.dropped;
+    }
+
+    private static void close(final InputStream in) {
+        try {
+            in.close();
+        } catch (final IOException e) {
+            // closed
+        }
     }
 }

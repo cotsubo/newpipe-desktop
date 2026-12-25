@@ -32,6 +32,7 @@ final class SongStart {
     private static final long STEP = 32 * 1024;
     static volatile long stallMs = 6_000;                     // (less in PlayFirstTest)
     private static final int FAILURES = 3;                    // in a row, before it is given up
+    private static final long AGAIN = 60_000_000_000L;        // ns; the same song until then: clicked twice
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
 
     private record Part(long from, byte[] data, long size, String mime) {
@@ -44,16 +45,29 @@ final class SongStart {
         final Ahead.Song song;
         final FutureTask<Part> head;
         final FutureTask<Part> index;
+        final long begun = System.nanoTime();
 
         File(final Ahead.Song song) {
             this.song = song;
-            this.head = new FutureTask<>(() -> AskAgain.ask(() -> part(song, 0, HEAD - 1)));
+            this.head = new FutureTask<>(() -> part(song, 0, HEAD - 1));
             this.index = new FutureTask<>(() -> {
                 final Part h = head.get();
                 final long at = indexAt(h.data(), h.size());
                 return at < h.data().length || h.size() - at > LONGEST_INDEX ? null
-                        : AskAgain.ask(() -> part(song, Math.max(h.data().length, at - at % STEP), h.size() - 1));
+                        : part(song, Math.max(h.data().length, at - at % STEP), h.size() - 1);
             });
+        }
+
+        boolean failed() {
+            if (!head.isDone()) {
+                return false;
+            }
+            try {
+                head.get();
+                return false;
+            } catch (final ExecutionException | InterruptedException e) {
+                return true;
+            }
         }
     }
 
@@ -82,7 +96,12 @@ final class SongStart {
     private volatile File file;
 
     /** This song starts now: begins to fetch what the player will ask for first. */
-    void begin(final Ahead.Song song) {
+    synchronized void begin(final Ahead.Song song) {
+        final File before = file;
+        if (before != null && before.song.key().equals(song.key()) && System.nanoTime() - before.begun < AGAIN
+                && !before.failed()) {
+            return;                       // it is on its way
+        }
         final File f = new File(song);
         file = f;
         final Thread t = new Thread(() -> {
@@ -91,6 +110,12 @@ final class SongStart {
         }, "song-start");
         t.setDaemon(true);
         t.start();
+    }
+
+    private synchronized void forget(final File f) {
+        if (file == f) {
+            file = null;
+        }
     }
 
     /** Answers a request for this song's file; false: not from here (nothing was sent). */
@@ -103,7 +128,7 @@ final class SongStart {
         try {
             head = f.head.get();
         } catch (final ExecutionException e) {
-            file = null;                  // as if it had never been tried
+            forget(f);                    // as if it had never been tried
             return false;
         }
         final Range r = Range.of(range, head.size());
@@ -113,7 +138,6 @@ final class SongStart {
         final OutputStream out = to.begin(r, head.size(), head.mime());
         long at = write(head, r.from(), r.to(), out);
         long piece = FIRST_PIECE;
-        int failures = 0;
         while (at <= r.to()) {
             out.flush();
             Part index = null;
@@ -127,23 +151,16 @@ final class SongStart {
                 continue;
             }
             final long last = Math.min(Math.min(r.to(), at + piece - 1), index == null ? Long.MAX_VALUE : index.from() - 1);
-            final long from = at;
-            final Counted c = new Counted(out);
-            try (InputStream in = AskAgain.ask(() -> open(f.song, from, last), SongStart::close).body()) {
-                Net.copy(in, c, stallMs);
-                if (c.count != last - from + 1) {
-                    throw new IOException("the server's answer ended early");
+            try {
+                pass(f.song, at, last, out);
+            } catch (final Exception e) {
+                if (!(e instanceof Gone)) {
+                    forget(f);                      // the player asks again: then without all this
                 }
-                piece = Math.min(PIECE, piece * 2);
-            } catch (final Gone e) {
                 throw e;
-            } catch (final IOException e) {
-                failures = c.count > 0 ? 1 : failures + 1;
-                if (failures >= FAILURES) {
-                    throw e;
-                }
             }
-            at += c.count;          // (what the player has got of it is right)
+            at = last + 1;
+            piece = Math.min(PIECE, piece * 2);
         }
         out.close();         // (only when it is whole: see Server.relay)
         return true;
@@ -188,22 +205,55 @@ final class SongStart {
     }
 
     private static Part part(final Ahead.Song song, final long from, final long to) throws Exception {
-        final HttpResponse<InputStream> r = open(song, from, to);
         final ByteArrayOutputStream all = new ByteArrayOutputStream();
-        try (InputStream in = r.body()) {
-            Net.copy(in, all);
+        final HttpResponse<InputStream> r = pass(song, from, to, all);
+        return new Part(from, all.toByteArray(), number(r, 3), r.headers().firstValue("content-type").orElse(null));
+    }
+
+    /**
+     * Fetches {@code from}..{@code to}, or what the file has of it, and passes it on as it comes. When
+     * a connection hangs or breaks off, the next one goes on from there: what is only slow is never
+     * fetched twice.
+     *
+     * @return the last answer (read to its end)
+     */
+    private static HttpResponse<InputStream> pass(final Ahead.Song song, final long from, final long to,
+                                                  final OutputStream out) throws Exception {
+        long at = from;
+        int failures = 0;
+        while (true) {
+            final long start = at;
+            final Counted c = new Counted(out);
+            try {
+                final HttpResponse<InputStream> r = AskAgain.ask(() -> open(song, start, to), SongStart::close);
+                try (InputStream in = r.body()) {
+                    Net.copy(in, c, stallMs);
+                }
+                if (start + c.count > Math.min(to, number(r, 3) - 1)) {
+                    return r;
+                }
+                throw new IOException("the server's answer ended early");
+            } catch (final Gone e) {
+                throw e;
+            } catch (final IOException e) {
+                failures = c.count > 0 ? 1 : failures + 1;
+                if (failures >= FAILURES) {
+                    throw e;
+                }
+            }
+            at += c.count;          // (what has come of it is right)
         }
+    }
+
+    /** Of "bytes 0-65535/2676306": 1 the first, 2 the last, 3 how many the file has. */
+    private static long number(final HttpResponse<InputStream> r, final int which) {
         final Matcher m = CONTENT_RANGE.matcher(r.headers().firstValue("content-range").orElse(""));
-        if (!m.matches() || all.size() != Long.parseLong(m.group(2)) - from + 1) {
-            throw new IOException("the server's answer ended early");
-        }
-        return new Part(from, all.toByteArray(), Long.parseLong(m.group(3)), r.headers().firstValue("content-type").orElse(null));
+        return m.matches() ? Long.parseLong(m.group(which)) : -1;
     }
 
     private static HttpResponse<InputStream> open(final Ahead.Song song, final long from, final long to) throws Exception {
         final HttpResponse<InputStream> r = song.open("bytes=" + from + "-" + to);
-        final Matcher m = CONTENT_RANGE.matcher(r.headers().firstValue("content-range").orElse(""));
-        if (r.statusCode() != 206 || !m.matches() || Long.parseLong(m.group(1)) != from) {
+        if (r.statusCode() != 206 || number(r, 1) != from) {
             close(r);
             throw new NoParts("the server doesn't send it in parts (HTTP " + r.statusCode() + ")");
         }

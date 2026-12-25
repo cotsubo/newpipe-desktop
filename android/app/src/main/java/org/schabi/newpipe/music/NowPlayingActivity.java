@@ -356,7 +356,7 @@ public final class NowPlayingActivity extends AppCompatActivity {
             }
             final MusicSong row = s;
             upNext.addView(MusicUi.songRow(this, row, false,
-                    RadioQueue.label(row),
+                    MusicGenres.label(row.flowGroup()),
                     () -> act(p -> p.selectQueueItem(next)),
                     () -> MusicUi.songMenu(this, row, () -> act(p -> p.selectQueueItem(next)),
                             () -> { })));

@@ -196,7 +196,7 @@ public final class HomeMediaConfig {
         return userId;
     }
 
-    static String deviceId() {
+    public static String deviceId() {
         return deviceId;
     }
 
@@ -269,7 +269,7 @@ public final class HomeMediaConfig {
     }
 
     /** Whether a link points at this server (by any of its addresses). */
-    static boolean isOurs(final String url) {
+    public static boolean isOurs(final String url) {
         final String host = host(url);
         if (host == null) {
             return false;
@@ -707,6 +707,19 @@ public final class HomeMediaConfig {
     }
 
     /**
+     * A conversion (its play session) isn't needed any more. The server would stop it by itself,
+     * a minute after the last piece was asked for. Network.
+     */
+    public static void stopConversion(final String playSession) {
+        try {
+            delete("/Videos/ActiveEncodings?deviceId=" + Utils.encodeUrlUtf8(deviceId)
+                    + "&playSessionId=" + Utils.encodeUrlUtf8(playSession));
+        } catch (final IOException | ExtractionException e) {
+            // then it does
+        }
+    }
+
+    /**
      * Tells the server about playback (start, progress, stop), so "Continue watching" and the
      * other apps (the TV) know where you stopped. Network: not on the UI thread.
      */
@@ -960,11 +973,17 @@ public final class HomeMediaConfig {
         }
     }
 
-    /** Where you stopped this item last (seconds, any device), or 0. Network. */
+    /** Where you stopped this item last ({@link #stoppedAt}). Network. */
     public static long resumeSeconds(final String itemId) throws IOException, ExtractionException {
-        final JsonObject item = getJson("/Items/" + itemId + "?userId=" + userId);
+        return stoppedAt(getJson("/Items/" + itemId + "?userId=" + userId));
+    }
+
+    /** Where you stopped, on any device, in seconds; 0: at the very beginning, or the end. */
+    static long stoppedAt(final JsonObject item) {
         final JsonObject data = item.getObject("UserData");
-        return data == null ? 0 : data.getLong("PlaybackPositionTicks", 0) / 10_000_000L;
+        final long at = data == null ? 0 : data.getLong("PlaybackPositionTicks", 0) / 10_000_000L;
+        final long all = HomeItems.seconds(item);
+        return at < 30 || all > 0 && at > all - 60 ? 0 : at;
     }
 
     /** The name of a library or folder by id (for "uploader" lines), or "". */

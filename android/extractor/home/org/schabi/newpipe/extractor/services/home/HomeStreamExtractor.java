@@ -46,7 +46,9 @@ import javax.annotation.Nullable;
  *     AAC itself only when the copy is clearly smaller.</li>
  * </ul>
  * Each stream's id says how many bits per second it needs ("original-2400000",
- * "h264-720-1960000"), which NewPipe Sync's Smart Play uses to plan playback.
+ * "h264-720-1960000"), which NewPipe Sync's Smart Play uses to plan playback. As its manifest,
+ * each has the address of the film in all sizes at once ({@link HomeFilm}): the player goes from
+ * one to another there as the connection changes ("Auto": NewPipe Sync's FilmPlay).
  */
 public class HomeStreamExtractor extends StreamExtractor {
     /** Converted qualities: label, height, width, video bits per second. */
@@ -68,18 +70,45 @@ public class HomeStreamExtractor extends StreamExtractor {
      */
     static final MediaFormat MATROSKA = formatWithSuffix("mkv");
 
+    /** What an app does as soon as a film's files are known: the rest of its page takes longer. */
+    public interface Opened {
+        /**
+         * @param id          the server's
+         * @param page        its address in the app
+         * @param film        the address of the film in all its sizes (its streams' "manifest")
+         * @param sizes       the same as streams to choose from
+         * @param originalBps of its own file, or 0 when that can't be played as it is
+         * @param stoppedAt   where you stopped watching it, on any device, in seconds, or 0
+         * @param begun       when its page was asked for (System.nanoTime())
+         */
+        void film(String id, String page, String film, List<VideoStream> sizes, long originalBps,
+                  long stoppedAt, long begun);
+    }
+
+    @Nullable
+    private static volatile Opened opened;
+
     private JsonObject item;
     @Nullable
     private JsonObject source;
     private String base;
+    /** The film in all its sizes, for the player to change between, or null. */
+    @Nullable
+    private String allSizes;
 
     public HomeStreamExtractor(final StreamingService service, final LinkHandler linkHandler) {
         super(service, linkHandler);
     }
 
+    /** Another one takes the place of the one before. (Called on the thread that loads the page.) */
+    public static void whenOpened(@Nonnull final Opened what) {
+        opened = what;
+    }
+
     @Override
     public void onFetchPage(@Nonnull final Downloader downloader)
             throws IOException, ExtractionException {
+        final long begun = System.nanoTime();
         item = HomeMediaConfig.getJson("/Items/" + getId() + "?userId="
                 + HomeMediaConfig.userId() + "&Fields=MediaSources,Overview,Genres,ParentId,"
                 + "People,PremiereDate,ProductionYear,OfficialRating,Chapters,Studios"
@@ -90,6 +119,33 @@ public class HomeStreamExtractor extends StreamExtractor {
         base = HomeMediaConfig.address();
         final JsonArray sources = item.getArray("MediaSources");
         source = sources == null || sources.isEmpty() ? null : sources.getObject(0);
+        final JsonObject video = firstStream("Video");
+        final HomeFilm film = source == null || HomeItems.isAudio(item) ? null
+                : HomeFilm.of(item, source, video, defaultAudio());
+        if (film == null) {
+            return;
+        }
+        // (the player gives each playing of it a name of its own)
+        allSizes = base + film.folder("any") + "film.m3u8";
+        final Opened then = opened;
+        if (then != null) {
+            then.film(item.getString("Id"), getUrl(), allSizes, getVideoStreams(),
+                    playsAsItIs(video) ? originalBps(video) : 0,
+                    HomeMediaConfig.stoppedAt(item), begun);
+        }
+    }
+
+    /** Whether the phone can play the file itself. */
+    private boolean playsAsItIs(final JsonObject video) {
+        final JsonObject audio = defaultAudio();
+        return containerFormat() != null
+                && PHONE_VIDEO.contains(lower(video.getString("Codec", "")))
+                && (audio == null || PHONE_AUDIO.contains(lower(audio.getString("Codec", ""))));
+    }
+
+    /** What the file itself takes of the connection. */
+    private long originalBps(final JsonObject video) {
+        return sourceVideoBitrate(video) + (defaultAudio() == null ? 0 : AUDIO_BPS);
     }
 
     @Nonnull
@@ -193,22 +249,20 @@ public class HomeStreamExtractor extends StreamExtractor {
             return List.of();
         }
         final JsonObject audio = defaultAudio();
-        final String vcodec = lower(video.getString("Codec", ""));
         final String label = label(video.getInt("Width", 0), video.getInt("Height", 0));
         final int labelHeight = Integer.parseInt(label.replace("p", ""));
         final long sourceBps = sourceVideoBitrate(video);
-        final MediaFormat container = containerFormat();
-        final boolean original = container != null && PHONE_VIDEO.contains(vcodec)
-                && (audio == null || PHONE_AUDIO.contains(lower(audio.getString("Codec", ""))));
+        final boolean original = playsAsItIs(video);
 
         final List<VideoStream> list = new ArrayList<>();
         if (original) {
             list.add(new VideoStream.Builder()
-                    .setId("original-" + (sourceBps + (audio == null ? 0 : AUDIO_BPS)))
+                    .setId("original-" + originalBps(video))
                     .setContent(base + "/Videos/" + getIdQuiet() + "/stream?static=true&MediaSourceId="
                             + source.getString("Id") + common(), true)
-                    .setMediaFormat(container)
+                    .setMediaFormat(containerFormat())
                     .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
+                    .setManifestUrl(allSizes)
                     .setResolution(label)
                     .setIsVideoOnly(false)
                     .build());
@@ -231,6 +285,7 @@ public class HomeStreamExtractor extends StreamExtractor {
                             + "&BreakOnNonKeyFrames=True" + common(), true)
                     .setMediaFormat(MediaFormat.MPEG_4)
                     .setDeliveryMethod(DeliveryMethod.HLS)
+                    .setManifestUrl(allSizes)
                     .setResolution(rungLabel)
                     .setIsVideoOnly(false)
                     .build());
@@ -337,7 +392,9 @@ public class HomeStreamExtractor extends StreamExtractor {
             final JsonArray siblings = HomeMediaConfig.items(HomeMediaConfig.getJson(
                     "/Items?userId=" + uid + "&ParentId=" + parent + "&IsFolder=false"
                             + "&SortBy=" + (song ? "ParentIndexNumber,IndexNumber,SortName"
-                            : "SortName") + "&Limit=400&" + HomeItems.FIELDS));
+                            : "SortName") + "&Limit=400&"
+                            // (the film waits for this: without the long descriptions)
+                            + HomeItems.FIELDS.replace("Overview,", "")));
             HomeItems.collectStreams(collector, after(siblings),
                     song ? null : HomeMediaConfig.parentName(parent));
         }

@@ -878,6 +878,8 @@ const P = {
   // Home Media and Internet Archive: the file or HLS address playing (one of info.player.sources),
   // a quality picked from the menu, and Home Media's play session (for the server's reports)
   source: null, sourceId: null, homeQuality: null, playSession: '', reported: false, reportAt: 0,
+  startAt: 0,                  // where playing started
+  askedAt: 0, loadingSince: 0, // performance.now(): when the video that isn't playing yet was asked for, and began to load
 };
 // music: the queue is songs from the music player (music.js), playing as 'sound' or with 'video'
 const Q = { items: [], index: -1, name: '', music: false };
@@ -929,6 +931,7 @@ async function ensurePlayer() {
     if (Q.music) return;      // songs play at their own speed, whatever videos play at
     rateTimer = setTimeout(() => { if (v.playbackRate > 0 && v.playbackRate !== S.speed) setSetting('speed', v.playbackRate); }, 500);
   });
+  wireFilm(P.player, v);
   wireMusic(v);
 }
 
@@ -1005,22 +1008,23 @@ function configurePlayer() {
       // (not for an archive.org MP3: WebKit's own player can't, so it goes through Media Source)
       // (Windows: its web engine is Chromium, where Media Source is the surer way)
       preferNativeHls: S.platform !== 'windows' && !!(P.info && P.info.player && P.info.player.sources) && !(P.source && P.source.mse),
-      retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000 },
+      retryParameters: { maxAttempts: 4, baseDelay: 600, backoffFactor: 2, timeout: 40000, stallTimeout: 5000, connectionTimeout: 10000 },
     },
     manifest: { retryParameters: { maxAttempts: 3, baseDelay: 600, backoffFactor: 2, timeout: 40000 } },
   });
+  P.player.configure(filmConfig(P.source));      // (Home Media's films follow the connection: film.js)
 }
 
 const NATIVE_AUDIO = { 'audio/mp4': 'audio/x-m4a', 'audio/flac': 'audio/x-flac', 'audio/wav': 'audio/x-wav' };
 
 // Home Media or Internet Archive: the quality to play. One picked from the menu for this video
 // first, then the one picked last time (the same or the next smaller), then the engine's choice
-// (Home Media: the best that keeps ahead of the connection, as Smart Play picks on the phone).
+// (Home Media: the original where it plays at once, else the quality follows the connection).
 function pickSource(info) {
   const list = info.player.sources || [];
   if (P.sourceId) { const s = list.find((x) => x.id === P.sourceId); if (s) return s; }
-  if (info.service === 'home' && P.homeQuality) {
-    if (P.homeQuality === 'original') { const s = list.find((x) => x.kind !== 'transcode'); if (s) return s; }
+  if (info.service === 'home' && !isAuto()) {
+    if (P.homeQuality === 'original') { const s = list.find((x) => x.kind === 'original' || x.kind === 'remux'); if (s) return s; }
     const hq = parseInt(P.homeQuality, 10);
     if (hq) { const s = list.filter((x) => x.height && x.height <= hq).sort((a, b) => b.height - a.height)[0]; if (s) return s; }
   }
@@ -1034,7 +1038,7 @@ function sourceFor(info, audioOnly) {
     P.source = audioOnly && pl.audio ? pl.audio : pickSource(info);
     if (!P.source) return [null, null];
     let url = abs(P.source.url);
-    if (info.service === 'home') url += (url.includes('?') ? '&' : '?') + 'PlaySessionId=' + P.playSession;
+    if (info.service === 'home' && P.source.kind !== 'film') url += (url.includes('?') ? '&' : '?') + 'PlaySessionId=' + P.playSession;
     // A sound file goes to the system's own player: given "audio/mpeg" and the like, the player
     // library cuts it into Media Source pieces itself, and in WebKit an MP3 then ends at once.
     // (These other names for the same formats it leaves to the system.)
@@ -1088,7 +1092,11 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   const seq = ++P.loadSeq;
   if (P.info && !sameVideo(P.info.url, info.url)) saveProgress();
   homeReport('stop');   // the one before (or this one in another quality)
+  filmEnd();
   autoNext = null;
+  const since = performance.now() - P.askedAt < 60000 ? P.askedAt : performance.now();
+  P.startAt = startAt;
+  newToTry(info.url);
   P.info = info;
   P.active = true;
   P.viewed = false;
@@ -1106,18 +1114,25 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   $('#shaka-box').style.backgroundImage = soundOnly && info.thumbnail ? `url("${img(info.thumbnail)}")` : '';
   P.video.poster = info.thumbnail ? img(info.thumbnail) : '';
   $('#mini-title').textContent = info.title;
-  const [src, mime] = sourceFor(info, P.audioOnly);
+  let [src, mime] = sourceFor(info, P.audioOnly);
   configurePlayer();   // (after the source: its player settings depend on it)
   if (!src) { playerMsg(h('div', { text: 'This video has nothing this app can play.' })); return; }
   playerMsg(h('div', { class: 'spinner' }));
+  P.loadingSince = performance.now();
   try {
+    if (P.source && P.source.kind === 'film') {
+      [src, startAt] = await filmBegin(P.source, P.playSession, startAt, since);
+      if (seq !== P.loadSeq) return;
+    }
     await loadSource(src, startAt, mime);
   } catch (e) {
     if (seq !== P.loadSeq || (e && e.code === 7000)) return; // replaced by a newer load
+    P.loadingSince = 0;
     onPlayerError(e);
     return;
   }
   if (seq !== P.loadSeq) return;
+  P.loadingSince = 0;
   playerMsg(null);
   applyQuality(info);
   P.video.playbackRate = Q.music ? 1 : S.speed || 1;
@@ -1170,24 +1185,29 @@ function applyQuality(info) {
 
 async function addTracks(info, seq) {
   const abs = (u) => new URL(u, location.href).href;
+  const from = new Map();
   try {
     for (const s of info.subtitles) {
       if (seq !== P.loadSeq) return;
-      await P.player.addTextTrackAsync(abs(`api/subtitle.vtt?url=${enc(info.url)}&i=${s.index}`), s.lang, 'subtitles',
-        'text/vtt', '', s.name + (s.auto ? ' (auto-generated)' : ''));
+      const address = abs(`api/subtitle.vtt?url=${enc(info.url)}&i=${s.index}`);
+      const track = await P.player.addTextTrackAsync(address, s.lang, 'subtitles', 'text/vtt', '', s.name + (s.auto ? ' (auto-generated)' : ''));
+      from.set(track.id, address);
     }
     if (info.player.chapters && seq === P.loadSeq) await P.player.addChaptersTrack(abs(info.player.chapters), 'en', 'text/vtt');
     if (S.captions && seq === P.loadSeq) {
       const t = P.player.getTextTracks().find((x) => (x.language || '').toLowerCase().startsWith(S.captions.toLowerCase()));
-      if (t) { P.player.selectTextTrack(t); P.player.setTextTrackVisibility(true); }
+      if (t && (!isFilm() || !from.has(t.id) || await filmCaptions(from.get(t.id)))) P.player.selectTextTrack(t);
     }
   } catch (e) {
     console.warn('captions/chapters', e);
   }
 }
 
+// Where it is. (A video that hasn't begun yet doesn't know that it begins somewhere in the middle.)
+const placeNow = () => P.video.currentTime || (P.viewed ? 0 : P.startAt);
+
 async function onPlayerError(err) {
-  if (!err || err.code === 7000) return;
+  if (!err || err.code === 7000 || filmTrouble(err)) return;
   const seq = P.loadSeq;
   itPlays();
   console.warn('player error', err);
@@ -1196,10 +1216,11 @@ async function onPlayerError(err) {
   // Home Media, Internet Archive: a quality this Mac can't play (or that failed to load) gives way
   // to the next one in the list
   const list = P.info && P.info.player.sources;
-  if (list && !P.audioOnly && P.source && list.indexOf(P.source) >= 0 && list.indexOf(P.source) + 1 < list.length) {
-    const next = list[list.indexOf(P.source) + 1];
-    toast(`${P.source.label} didn’t play here; trying ${next.label}.`);
-    startPlayback(P.info, { startAt: P.video.currentTime || 0, sourceId: next.id });
+  const next = !list || P.audioOnly || list.indexOf(P.source) < 0 ? null
+    : P.info.service === 'home' ? playsInstead(P.info, P.source, err) : list[list.indexOf(P.source) + 1];
+  if (next) {
+    if (next !== P.source) toast(`${P.source.label} didn’t play here; trying ${next.label}.`);
+    startPlayback(P.info, { startAt: placeNow(), sourceId: next.id });
     return;
   }
   // Stream addresses expire after a few hours: fetch fresh ones once and carry on.
@@ -1223,16 +1244,17 @@ async function onPlayerError(err) {
     }
   }
   const who = P.info && P.info.service === 'home' ? 'Your home media server' : P.info && P.info.service === 'archive' ? 'archive.org' : 'YouTube';
-  const msg = refused ? refused.message : err.code === 1001 ? `${who} refused the video data (HTTP ${status || 'error'}).`
+  const msg = refused ? refused.message : err.code === 1001 && status === 504 ? `${who} isn’t answering.`
+    : err.code === 1001 ? `${who} refused the video data (HTTP ${status || 'error'}).`
     : err.code === 4032 || err.code === 3016 ? 'This video’s format cannot be played on this system.'
       : (err.message || `Playback failed (code ${err.code}).`);
   // (videos can be looked up through this VPN, but not loaded)
   const route = refused ? refused.route : who === 'YouTube' && err.code === 1001 ? await api('route').catch(() => null) : null;
   playerMsg([h('div', { text: msg }),
     h('div', { style: { display: 'flex', gap: '8px' } },
-      canGoAround(route) ? h('button', { class: 'btn red', onclick: () => goAround(() => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); }) }, 'Use my normal connection for YouTube') : null,
-      h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); } }, 'Try again'),
-      !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
+      canGoAround(route) ? h('button', { class: 'btn red', onclick: () => goAround(() => { P.retried = false; startPlayback(P.info, { startAt: placeNow(), audioOnly: P.audioOnly }); }) }, 'Use my normal connection for YouTube') : null,
+      h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: placeNow(), audioOnly: P.audioOnly }); } }, 'Try again'),
+      !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: placeNow(), audioOnly: true }) }, 'Play audio only') : null)]);
 }
 
 // Something is started, and looked up first.
@@ -1248,9 +1270,16 @@ function itPlays() {
   post('started', {}).catch(() => {});
 }
 
+// It plays. (A film shares the connection only once it has some in store: film.js.)
+function playsOn() {
+  if (filmFirst()) return;
+  itPlays();
+  if (relatedNext()) completeInfo(P.info);
+}
+
 // That moment, or a while when it doesn't come.
 async function untilItPlays() {
-  for (let i = 0; P.starting && i < 120; i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; P.starting && i < (filmFirst() ? 720 : 120); i++) await new Promise((r) => setTimeout(r, 250));
 }
 
 // What something started without, for "Up next": the others of its album or series, those like it.
@@ -1263,8 +1292,8 @@ function completeInfo(info) {
 
 function onPlaying() {
   playerMsg(null);
-  itPlays();
-  if (relatedNext()) completeInfo(P.info);
+  P.askedAt = 0;
+  playsOn();
   if (P.info && !P.viewed) {
     P.viewed = true;
     post('history/viewed', { url: P.info.url, item: P.info.item }).catch(() => {});
@@ -1342,6 +1371,7 @@ async function closePlayer() {
   P.active = false;
   P.info = null;
   P.loadSeq++;
+  filmEnd();
   if (P.player) { try { await P.player.unload(); } catch { /* already empty */ } }
   if (P.box) { P.box.hidden = true; P.box.classList.remove('mini'); }
   emptyQueue();
@@ -1489,6 +1519,7 @@ async function playInBackground(item, audioOnly, keepQueue) {
   }
   if (!keepQueue) { emptyQueue(); Q.items = [item]; Q.index = 0; }
   const wanted = ++P.wanted;
+  P.askedAt = performance.now();
   const current = () => wanted === P.wanted && P.active;     // (another one may be picked meanwhile)
   try {
     await ensurePlayer();
@@ -1770,6 +1801,7 @@ async function viewHome(ctx, kiosk) {
   await kioskGrid(ctx, 'home', chosen, chosen, chosen === 'Continue watching'
     ? 'Nothing started and left part-way, here or on another device.' : 'Nothing here yet.');
   if (chosen === 'Movies' && ctx.alive()) drawMovieTools(ctx, tools);
+  post('home/speed').catch(() => {});      // how fast the server is from here, for films to start in the right quality
 }
 
 // Movies, as on the phone: a category (All movies, Kids & family, each genre the movies have,
@@ -2772,6 +2804,7 @@ async function viewWatch(ctx, url, t) {
   dockPlayer(slot);
   await ensurePlayer();
   P.wanted++;
+  P.askedAt = performance.now();
   let info = P.info;
   if (!same) {
     if (P.video && !P.video.paused) P.video.pause();
@@ -2822,15 +2855,17 @@ function drawWatchDetails(main, info) {
     const want = !P.audioOnly;
     if (want && !P.info.player.dashAudio && !P.info.player.audio) { toast('This video has no separate sound to play on its own.'); return; }
     audioBtn.classList.toggle('red', want);
-    await startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: want });
+    await startPlayback(P.info, { startAt: placeNow(), audioOnly: want });
     audioBtn.classList.toggle('red', P.audioOnly);
   } }, icon('headphones', 'i sm'), 'Audio only');
   if (P.audioOnly) audioBtn.classList.add('red');
   const sources = info.player.sources || [];
   // Home Media, Internet Archive: pick a quality (the original, or a smaller copy the server makes)
+  const qualities = () => (info.service === 'home' ? filmQualities(info, (src) => chooseQuality(info, src))
+    : sources.map((src) => ({ icon: P.info === info && P.source === src ? 'check' : 'tune', label: src.label, bps: src.bps, run: () => chooseQuality(info, src) })));
   const qualityBtn = sources.length > 1 ? h('button', { class: 'btn', title: 'Quality', onclick: (e) => openMenu(e.currentTarget,
-    sources.map((src) => ({ icon: P.info === info && P.source === src ? 'check' : 'tune', label: src.label + (src.bps > 0 ? ' · ' + fmtBitrate(src.bps) : ''),
-      run: () => chooseQuality(info, src) }))) }, icon('tune', 'i sm'), 'Quality') : null;
+    qualities().map((q) => ({ ...q, label: q.label + (q.bps > 0 ? ' · ' + fmtBitrate(q.bps) : '') }))) },
+  icon('tune', 'i sm'), h('span', {}, 'Quality', h('span', { id: 'quality-now', text: P.info === info ? qualityLine() : '' }))) : null;
   const channel = info.uploaderUrl
     ? h('div', { class: 'w-channel' },
       h('a', { href: channelHref(info.uploaderUrl) }, info.uploaderAvatar ? h('img', { src: info.uploaderAvatar, alt: '' }) : null),
@@ -2883,8 +2918,8 @@ function fmtBitrate(bps) {
 // A quality picked from the menu: plays on from the same moment, and is kept for the next ones.
 function chooseQuality(info, src) {
   if (!P.info || P.info !== info) return;
-  if (info.service === 'home') P.homeQuality = src.kind !== 'transcode' ? 'original' : String(src.height);
-  startPlayback(info, { startAt: P.video.currentTime || 0, sourceId: src.id, audioOnly: false });
+  if (info.service === 'home') P.homeQuality = src.id === 'auto' ? 'auto' : src.kind === 'original' || src.kind === 'remux' ? 'original' : String(src.height);
+  startPlayback(info, { startAt: placeNow(), sourceId: src.id === 'auto' ? null : src.id, audioOnly: false });
 }
 
 function commentsSection(info) {

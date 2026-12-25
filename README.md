@@ -61,9 +61,14 @@ What it does:
   each series as one entry, Category and Sort), Continue watching, Saved videos, Courses, Shows,
   Music (albums), Playlists and Recently added, and search. Films play as they are when the Mac
   can (MP4/MOV with H.264 or HEVC), else repackaged for the Mac without losing quality (an MKV,
-  or sound the Mac doesn't play, such as DTS), with smaller copies the server makes on the fly
-  (1080p to 360p) in the video page's **Quality** button. It starts with the best quality that
-  keeps ahead of your connection (measured, as Smart Play does on the phone). Captions, chapters,
+  or sound the Mac doesn't play, such as DTS). Where the connection isn't clearly faster than
+  that (away from home, say), the picture follows the connection: the server converts the film
+  while it plays, in sizes from 1080p to 144p, and the app loads each three seconds of it in the
+  best size that comes in time. So a film starts within about five seconds, at once in the best size
+  that won't make it wait, and gets smaller for a while instead of stopping when the connection
+  gets slow. How fast it is, is measured when you open Home Media, and on everything that loads.
+  The video page's **Quality** button says what plays, and has the sizes to choose one that
+  stays. NewPipe Sync does the same on the phone ("Auto"). Captions, chapters,
   "Next" (the next lesson, episode or song), background play and the queue work as for any video.
   The server is told where you are, so Continue watching, the TV and the phone pick up where you
   stopped, and a film you stopped part-way elsewhere picks up there. Download saves the original

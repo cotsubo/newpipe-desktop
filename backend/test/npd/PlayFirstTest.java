@@ -172,6 +172,22 @@ public final class PlayFirstTest {
         return o;
     }
 
+    private static JsonObject film(final String id) {
+        final JsonObject stream = new JsonObject();
+        stream.put("Type", "Video");
+        stream.put("Index", 0);
+        stream.put("Codec", "h264");
+        stream.put("Width", 1280);
+        stream.put("Height", 720);
+        final JsonObject o = song(id);
+        o.put("Name", "Film " + id.substring(28));
+        o.put("Type", "Movie");
+        o.put("MediaType", "Video");
+        o.remove("AlbumId");
+        o.getArray("MediaSources").getObject(0).put("MediaStreams", new JsonArray(List.of(stream)));
+        return o;
+    }
+
     private static void answer(final HttpExchange ex) throws IOException {
         final String path = ex.getRequestURI().getPath();
         final String query = String.valueOf(ex.getRequestURI().getQuery());
@@ -199,6 +215,11 @@ public final class PlayFirstTest {
                 await(detailsGate);
             }
             json(ex, JsonWriter.string(song(path.substring(7))));
+        } else if (path.matches("/Items/f0[0-9a-f]{30}")) {
+            await(detailsGate);
+            json(ex, JsonWriter.string(film(path.substring(7))));
+        } else if (path.matches("/Items/f0[0-9a-f]{30}/Similar")) {
+            json(ex, "{\"Items\":[" + JsonWriter.string(film("f1".repeat(16))) + "],\"TotalRecordCount\":1}");
         } else if (path.equals("/Items/" + GONE)) {
             send(ex, 404, "text/plain", new byte[0]);
         } else if (path.equals("/Items") && query.contains("ParentId=")) {
@@ -925,6 +946,34 @@ public final class PlayFirstTest {
         over(100_000_000);
     }
 
+    /**
+     * The click comes before the server has said what the pointer rests on: both make a short answer of what
+     * it says then, at the same moment. Neither is the whole one, else nothing would come up next.
+     */
+    private static void overtaken() throws Exception {
+        final List<String> whole = new ArrayList<>();
+        String id = "";
+        for (int i = 0; i < 24; i++) {
+            id = "f0" + String.format("%030x", i);
+            final String details = "/Items/" + id;
+            detailsGate = new CountDownLatch(1);
+            post("api/home/soon", "{\"url\":\"" + url(id) + "\"}");
+            until(() -> !asked(details).isEmpty());
+            final CompletableFuture<JsonObject> click = click(id);
+            Thread.sleep(10);
+            detailsGate.countDown();
+            if (!click.get(10, TimeUnit.SECONDS).getBoolean("lean")) {
+                whole.add(id.substring(30));
+            }
+            started();
+        }
+        check("a click before the answer to the early question says that something is missing", whole.isEmpty(), whole);
+        final JsonObject full = stream(id, null);
+        check("... which comes when it is asked for", !full.getBoolean("lean") && full.getArray("related").size() == 1, full.get("related"));
+        check("... and isn't missing then", !stream(id, "now").getBoolean("lean"), "");
+        started();
+    }
+
     /** The connection to the home media server is so fast, in bits per second. */
     private static void over(final long bps) {
         final HomeSpeed speed = new HomeSpeed();
@@ -1068,6 +1117,7 @@ public final class PlayFirstTest {
             enough();
             waiting();
             oneByOne();
+            overtaken();
             pointedAt();
             low();
             dropped();

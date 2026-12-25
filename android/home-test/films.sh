@@ -391,6 +391,7 @@ log "   … $(player | grep -o "enough.*" | tail -1)"
 adb shell cmd netpolicy set metered-network "$WIFI" false || true
 
 in_time
-CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+# (in the whole log: the phone's own was cleared on the way. Google's own programs do crash, now and then)
+CRASH=$(grep -a " E AndroidRuntime: " "$OUT/log.txt" | grep -F -A 12 "Process: $PKG," || true)
 if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 echo "FILM TEST PASSED"

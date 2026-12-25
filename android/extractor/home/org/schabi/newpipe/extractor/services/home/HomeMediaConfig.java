@@ -31,6 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nonnull;
 
@@ -107,6 +108,8 @@ public final class HomeMediaConfig {
     private static final int HEAD_START_MS = 400;
     /** All of asking an address, with looking up its name (which hangs without internet). */
     private static final int AWAY_LIMIT_MS = 4000;
+    /** The same where something took the connection: then the line is slow, not closed. */
+    private static final int SLOW_LIMIT_MS = 12_000;
     /** How long to leave the home network alone after the server wasn't found on it. */
     private static final long LOOK_AGAIN_MS = 10 * 60_000;
     private static final long SCAN_AGAIN_MS = 60_000;
@@ -398,7 +401,8 @@ public final class HomeMediaConfig {
             return a;
         }
         final long awayStart = System.currentTimeMillis();
-        final List<Future<String>> awayAnswers = ask(away);
+        final AtomicBoolean connected = new AtomicBoolean();
+        final List<Future<String>> awayAnswers = ask(away, () -> connected.set(true));
         // it wasn't here a moment ago: don't hold up the other addresses again
         if (start - lanMissedAt > LOOK_AGAIN_MS) {
             a = first(lanAnswers, start + PROBE_TIMEOUT_MS);
@@ -408,14 +412,20 @@ public final class HomeMediaConfig {
             lanMissedAt = lan.isEmpty() ? 0 : System.currentTimeMillis();
         }
         a = first(awayAnswers, awayStart + AWAY_LIMIT_MS);
-        if (a != null) {
-            if (home) {
-                learnSoon(a);
+        if (a == null) {
+            a = first(lanAnswers, start + PROBE_TIMEOUT_MS);
+            if (a == null && home) {
+                a = search();
             }
-            return a;
+            if (a != null || !connected.get()) {
+                return a;
+            }
+            a = first(awayAnswers, awayStart + SLOW_LIMIT_MS);
         }
-        a = first(lanAnswers, start + PROBE_TIMEOUT_MS);
-        return a != null || !home ? a : search();
+        if (a != null && home) {
+            learnSoon(a);
+        }
+        return a;
     }
 
     private static void sort(final List<String> lan, final List<String> away) {
@@ -431,14 +441,19 @@ public final class HomeMediaConfig {
     }
 
     private static List<Future<String>> ask(final List<String> bases) {
+        return ask(bases, () -> { });
+    }
+
+    /** {@code connected} runs when something takes the connection at one of them. */
+    private static List<Future<String>> ask(final List<String> bases, final Runnable connected) {
         // The sign-in goes to a home address in the clear, and someone else's network may have
         // another server at the same one: it must be the family's, by its id.
         final String wanted = isSignedIn() ? serverId : "";
         final List<Future<String>> answers = new ArrayList<>();
         for (final String b : bases) {
-            final String id = HomeNetwork.isLan(b) ? wanted : "";
-            answers.add(PROBES.submit(() -> HomeNetwork.answers(b, id, PROBE_TIMEOUT_MS,
-                    PROBE_TIMEOUT_MS) ? b : null));
+            final boolean lan = HomeNetwork.isLan(b);
+            answers.add(PROBES.submit(() -> HomeNetwork.answers(b, lan ? wanted : "",
+                    PROBE_TIMEOUT_MS, lan ? PROBE_TIMEOUT_MS : SLOW_LIMIT_MS, connected) ? b : null));
         }
         return answers;
     }

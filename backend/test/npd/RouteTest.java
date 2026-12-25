@@ -32,8 +32,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,10 +82,15 @@ public final class RouteTest {
         final int port;                      // of its proxy, which stands for the way
         volatile String player = "OK";       // OK, BOT, SIGN_IN, AGE, LATER, 429
         volatile boolean tooMany;            // everything else: 429
+        volatile boolean noSearch;           // … its search
         volatile boolean noData;             // looks videos up, but refuses their data
         volatile boolean closed;             // nothing gets through at all
         volatile boolean silent;             // … and nobody says so
+        volatile String sendsTo;             // where its search is now
+        volatile boolean breaksOff;          // its data ends halfway
+        volatile CountDownLatch gate;        // it answers when this opens
         private final List<Socket> open = Collections.synchronizedList(new ArrayList<>());
+        private final java.util.Set<Socket> dead = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         Side(final String ip, final SSLContext ssl) throws Exception {
             this.ip = ip;
@@ -131,18 +138,23 @@ public final class RouteTest {
                     return;
                 }
                 c.getOutputStream().write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                final Thread back = daemon(() -> pipe(s, c));
+                final Thread back = daemon(() -> pipe(s, c, c));
                 back.start();
-                pipe(c, s);
+                pipe(c, s, c);
                 back.join();
             } catch (final Exception e) {
                 // that connection is over
             }
         }
 
-        private static void pipe(final Socket from, final Socket to) {
+        private void pipe(final Socket from, final Socket to, final Socket connection) {
             try {
-                from.getInputStream().transferTo(to.getOutputStream());
+                final byte[] b = new byte[8192];
+                for (int n; (n = from.getInputStream().read(b)) >= 0; ) {
+                    if (!dead.contains(connection)) {
+                        to.getOutputStream().write(b, 0, n);
+                    }
+                }
                 to.shutdownOutput();
             } catch (final IOException e) {
                 try {
@@ -159,6 +171,10 @@ public final class RouteTest {
             final URI u = ex.getRequestURI();
             final String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             asked.add(host + u.getPath());
+            final CountDownLatch wait = gate;
+            if (wait != null && !u.getPath().equals("/generate_204")) {
+                sleep(() -> wait.await(60, TimeUnit.SECONDS));
+            }
             if (u.getPath().equals("/generate_204")) {
                 ex.sendResponseHeaders(204, -1);
             } else if (host.endsWith("googlevideo.com")) {
@@ -171,8 +187,13 @@ public final class RouteTest {
                 } else {
                     json(ex, player.equals("OK") ? video(id.group(1)) : refusal());
                 }
-            } else if (tooMany) {
+            } else if (tooMany || noSearch && u.getPath().equals("/results")) {
                 ex.sendResponseHeaders(429, -1);
+            } else if (sendsTo != null && u.getPath().equals("/results")) {
+                ex.getResponseHeaders().set("Location", sendsTo);
+                final byte[] b = "This page is somewhere else".getBytes(StandardCharsets.US_ASCII);
+                ex.sendResponseHeaders(302, b.length);
+                ex.getResponseBody().write(b);
             } else if (u.getPath().equals("/sw.js_data")) {
                 json(ex, ")]}'[[null,null,[[[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,"
                         + "\"2.20261201.01.00\"]]]]]");
@@ -189,9 +210,10 @@ public final class RouteTest {
             }
             if (u.getPath().contains("/hls_")) {
                 final boolean qualities = u.getPath().contains("hls_variant");
+                final String of = "/ip/" + ip + "/id/" + u.getPath().replaceAll(".*/id/([\\w-]+).*", "$1") + ".1/playlist/index.m3u8";
                 json(ex, "#EXTM3U\n" + (qualities ? "#EXT-X-STREAM-INF:BANDWIDTH=1\n" : "#EXTINF:5,\n") + "https://"
-                        + (qualities ? "manifest.googlevideo.com/api/manifest/hls_playlist/ip/" + ip + "/playlist/index.m3u8"
-                        : "rr1---sn-a.googlevideo.com/videoplayback/ip/" + ip + "/playlist/index.m3u8/sq/1/file/seg.ts") + "\n");
+                        + (qualities ? "manifest.googlevideo.com/api/manifest/hls_playlist" + of
+                        : "rr1---sn-a.googlevideo.com/videoplayback" + of + "/sq/1/file/seg.ts") + "\n");
                 return;
             }
             final Matcher r = Pattern.compile("bytes=(\\d+)-(\\d+)").matcher(
@@ -208,7 +230,23 @@ public final class RouteTest {
                 ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + DATA.length);
             }
             ex.sendResponseHeaders(r.matches() ? 206 : 200, to - from + 1);
-            ex.getResponseBody().write(DATA, from, to - from + 1);
+            if (u.getPath().contains("/id/stuck")) {
+                ex.getResponseBody().flush();
+                sleep(() -> Thread.sleep(60_000));
+            }
+            ex.getResponseBody().write(DATA, from, (to - from + 1) / (breaksOff ? 2 : 1));
+        }
+
+        private interface Wait {
+            void until() throws InterruptedException;
+        }
+
+        private static void sleep(final Wait w) {
+            try {
+                w.until();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         private String refusal() {
@@ -251,6 +289,13 @@ public final class RouteTest {
             }
         }
 
+        /** The computer slept: connections that are open lead nowhere any more, and nobody says so. */
+        void sleep() {
+            synchronized (open) {
+                dead.addAll(open);
+            }
+        }
+
         long lookups() {
             return count("youtubei.googleapis.com/youtubei/v1/player");
         }
@@ -265,7 +310,9 @@ public final class RouteTest {
             asked.clear();
             connected.clear();
             player = "OK";
-            tooMany = noData = closed = silent = false;
+            tooMany = noSearch = noData = closed = silent = breaksOff = false;
+            sendsTo = null;
+            gate = null;
         }
     }
 
@@ -368,6 +415,17 @@ public final class RouteTest {
         return o;
     }
 
+    /** What the page does when the player says that a stream failed. */
+    private static JsonObject playAgain(final String id) throws Exception {
+        return JsonParser.object().from(get("api/stream?fresh=1&url=" + URLEncoder.encode(VIDEO + id, StandardCharsets.UTF_8)).body());
+    }
+
+    private static void until(final java.util.function.BooleanSupplier done) throws Exception {
+        for (int i = 0; i < 500 && !done.getAsBoolean(); i++) {
+            Thread.sleep(10);
+        }
+    }
+
     /** What the player gets of a video's sound: "206", with the right bytes. */
     private static String sound(final JsonObject video) throws Exception {
         final String mpd = get(video.getObject("player").getString("dash")).body();
@@ -386,6 +444,11 @@ public final class RouteTest {
     }
 
     public static void main(final String[] args) throws Exception {
+        // (the made-up servers would keep this going)
+        Thread.currentThread().setUncaughtExceptionHandler((t, e) -> {
+            e.printStackTrace(System.out);
+            System.exit(1);
+        });
         final Path tmp = Files.createTempDirectory("route");
         final SSLContext ssl = certificate(tmp);
         final Side vpn = new Side("203.0.113.7", ssl);
@@ -399,11 +462,12 @@ public final class RouteTest {
         final AtomicLong time = new AtomicLong(1_000_000);
         final Path choice = tmp.resolve("youtube-route.json");
         final java.util.function.Function<InetAddress, HttpClient> clients = from -> HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5)).sslContext(ssl).followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(5)).sslContext(ssl).followRedirects(Route.redirects(from))
                 .proxy(ProxySelector.of(new InetSocketAddress(InetAddress.getLoopbackAddress(),
                         (from == null ? vpn : from.equals(wifi) ? home : dead).port))).build();
         final Route route = new Route(choice, me, clients, time::get);
         final HttpDownloader net = new HttpDownloader(route);
+        final var pool = Executors.newFixedThreadPool(12, RouteTest::daemon);
         NewPipe.init(net);
         final Settings settings = new Settings(tmp.resolve("settings.json"));
         settings.update(java.util.Map.of("feedAutoRefresh", false));
@@ -607,16 +671,32 @@ public final class RouteTest {
         check("no data anywhere: said", sound(v).startsWith("403"), true);
         check("no data anywhere: it isn't the VPN", route.now().own(), false);
 
+        // ---- the same with a live stream: the page has it looked up again, and that one plays
+        vpn.reset();
+        home.reset();
+        vpn.noData = true;
+        me.state = "vpn, no live data";
+        String id = next();
+        check("live, no data: said so", get(play(id).getObject("player").getString("hls")).statusCode(), 403);
+        final HttpResponse<String> lists = get(playAgain(id).getObject("player").getString("hls"));
+        check("live, no data: then it comes past the VPN", lists.statusCode() + " " + get(first(get(first(lists.body())).body())).statusCode()
+                + " " + route.now().own(), "200 200 true");
+        // … its list came, its pieces don't
+        vpn.reset();
+        me.state = "vpn, no live pieces";
+        final String refused = first(get(first(get(play(next()).getObject("player").getString("hls")).body())).body());
+        vpn.noData = true;
+        check("live, no pieces: past the VPN", get(refused).statusCode() + " " + route.now().own(), "403 true");
+
         // ---- many at once: all play, after one check
         vpn.reset();
         home.reset();
         vpn.player = "BOT";
         me.state = "vpn, many at once";
-        final var pool = Executors.newFixedThreadPool(12, RouteTest::daemon);
         final List<Future<Integer>> all = new ArrayList<>();
         for (int i = 0; i < 24; i++) {
-            final String id = next();
-            all.add(pool.submit(() -> play(id).getInt("http")));
+            final String one = next();
+            all.add(pool.submit(() -> play(one).getInt("http")));
         }
         int good = 0;
         for (final Future<Integer> f : all) {
@@ -624,6 +704,120 @@ public final class RouteTest {
         }
         check("at once: all play", good, 24);
         check("at once: one check", home.count("generate_204"), 1);
+
+        // ---- YouTube sends a request on: past the VPN only to itself
+        home.sendsTo = "https://archive.org/somewhere";
+        home.connected.clear();
+        check("sent on to another site: through the VPN", net.get("https://www.youtube.com/results").responseBody().contains(vpn.ip)
+                + " " + home.connected.contains("archive.org"), "true false");
+        home.sendsTo = "https://rr1---sn-a.googlevideo.com/videoplayback?ip=" + home.ip;
+        vpn.connected.clear();
+        check("sent on within YouTube: past the VPN too", net.get("https://www.youtube.com/results").responseCode() + " "
+                + vpn.connected, "200 []");
+        home.sendsTo = "/results?again";
+        home.asked.clear();
+        check("sent on in circles: that ends", net.get("https://www.youtube.com/results").responseCode() + " " + home.asked.size(), "302 6");
+        home.sendsTo = null;
+
+        // ---- too much past the VPN, for something else than a video: that goes through the VPN, videos stay
+        home.noSearch = true;
+        vpn.asked.clear();
+        check("429 past the VPN: asked through it", net.get("https://www.youtube.com/results").responseBody().contains(vpn.ip), true);
+        check("429 past the VPN: videos stay there", play(next()).getInt("http") + " " + vpn.lookups(), "200 0");
+        vpn.tooMany = true;
+        try {
+            net.get("https://www.youtube.com/results");
+            check("429 both ways", "answered", "refused");
+        } catch (final ReCaptchaException e) {
+            check("429 both ways: said so", route.status().getString("why"), "both");
+        }
+        final JsonObject other = JsonParser.object().from(get("api/stream?url=https%3A%2F%2Farchive.org%2Fdetails%2Fx").body());
+        check("429 from another site: not YouTube's", other.getString("kind") + " " + other.getString("error").startsWith("archive.org gets too many"),
+                "ReCaptchaException true");
+        home.noSearch = vpn.tooMany = false;
+
+        // ---- the data breaks off halfway: the player's connection ends with it, so that it asks again
+        v = play(next());
+        home.breaksOff = true;
+        final JsonObject broken = v;
+        final Future<String> half = pool.submit(() -> {
+            try {
+                return sound(broken);
+            } catch (final IOException e) {
+                return "ends";
+            }
+        });
+        check("breaks off: the player is told", half.get(10, TimeUnit.SECONDS), "ends");
+        home.breaksOff = false;
+        check("breaks off: asked again", sound(v), 206);
+
+        // ---- the computer slept, its connections are dead
+        home.sleep();
+        long began = System.nanoTime();
+        check("a dead connection: the way is open all the same", route.closed(route.now()) + " " + route.now().own(), "false true");
+        check("a dead connection: the next one plays", play(next()).getInt("http"), 200);
+        home.sleep();
+        vpn.sleep();
+        time.addAndGet(Route.REST_MS + 1);
+        check("after a night: plays past the VPN", play(next()).getInt("http") + " " + sound(v), "200 206");
+        check("after a night: other things through it", net.get("https://archive.org/details/x").responseCode(), 200);
+        began = (System.nanoTime() - began) / 1_000_000_000L;
+        check("after a night: at once", began < 4 ? "yes" : began + " s", "yes");
+
+        // ---- a request that was given up (an import stops the feeds) says nothing about the way
+        home.gate = new CountDownLatch(1);
+        home.asked.clear();
+        final Thread feed = daemon(() -> {
+            try {
+                net.get("https://www.youtube.com/feeds/videos.xml");
+            } catch (final Exception e) {
+                // given up
+            }
+        });
+        feed.start();
+        until(() -> home.count("feeds") > 0);
+        feed.interrupt();
+        feed.join(10_000);
+        home.gate.countDown();
+        home.gate = null;
+        check("given up: videos stay past the VPN", route.now().own() + " " + play(next()).getInt("http") + " "
+                + home.count("generate_204"), "true 200 0");
+        Thread.currentThread().interrupt();
+        final Route asking = new Route(choice, me, clients, time::get);
+        check("given up while looking for a way: no answer", asking.refused(Route.SYSTEM) + " " + Thread.interrupted(), "false true");
+        check("given up while looking for a way: the next one looks", asking.refused(Route.SYSTEM), true);
+
+        // ---- the line was down for a moment: as soon as it is back, all is as before
+        v = play(next());
+        home.cut(false);
+        vpn.cut(false);
+        check("line down", sound(v), "502 with the wrong data");
+        home.reset();
+        vpn.reset();
+        vpn.player = "BOT";
+        check("line back: the one that was playing", sound(v), 206);
+        check("line back: the next one", play(next()).getInt("http"), 200);
+
+        // ---- taken back while something is on its way past the VPN: that ends, and nothing more goes there
+        v = play(next());
+        sound(v);
+        home.gate = new CountDownLatch(1);
+        home.asked.clear();
+        final JsonObject last = v;
+        final Future<String> waiting = pool.submit(() -> sound(last));
+        until(() -> home.count("videoplayback") > 0);
+        home.asked.clear();
+        home.connected.clear();
+        choose("off");
+        if (Runtime.version().feature() < 21) {
+            home.cut(false);              // (Java can't end them itself)
+        }
+        check("taken back: what was on its way", waiting.get(20, TimeUnit.SECONDS).startsWith("429"), true);
+        check("taken back: nothing more past the VPN", home.asked + " " + home.connected, "[] []");
+        home.gate.countDown();
+        home.reset();
+        choose("on");
+        check("allowed again: plays", play(next()).getInt("http"), 200);
 
         // ---- no VPN: nothing to go around
         vpn.reset();
@@ -652,10 +846,19 @@ public final class RouteTest {
             check(u, Route.isYouTube(URI.create(u)), false);
         }
         check("robot check", Route.robotCheck(new RuntimeException(new SignInConfirmNotBotException("x"))), true);
-        check("429", Route.robotCheck(new ReCaptchaException("x", "y")), true);
+        check("429", Route.robotCheck(new ReCaptchaException("x", "https://www.youtube.com/y")), true);
+        check("429 from another site", Route.refusal(new ReCaptchaException("x", "https://archive.org/y")), false);
         check("private", Route.refusal(new ContentNotAvailableException("Got error LOGIN_REQUIRED: \"Private video\"")), false);
         check("a page, not an age", Route.refusal(new ContentNotAvailableException("Got error LOGIN_REQUIRED: \"Sign in to see this page\"")), true);
         check("gone", Route.refusal(new ContentNotAvailableException("Got error ERROR: \"This video is unavailable\"")), false);
+
+        // ---- a piece of a live stream that stops right after its headers
+        vpn.reset();
+        Net.stallMs = 500;
+        final String going = first(get(first(get(play(next()).getObject("player").getString("hls")).body())).body());
+        final Future<Integer> stuck = pool.submit(() ->
+                get(going.replace("%2Fvideoplayback%2F", "%2Fvideoplayback%2Fid%2Fstuck%2F")).statusCode());
+        check("live, a stuck piece: given up", stuck.get(10, TimeUnit.SECONDS), 504);
 
         thisComputer();
         engine.stop();

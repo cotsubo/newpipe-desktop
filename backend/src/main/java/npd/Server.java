@@ -20,12 +20,14 @@ import org.schabi.newpipe.extractor.channel.ChannelInfo;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo;
 import org.schabi.newpipe.extractor.comments.CommentsInfo;
 import org.schabi.newpipe.extractor.comments.CommentsInfoItem;
+import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
 import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 import org.schabi.newpipe.extractor.kiosk.KioskInfo;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler;
@@ -82,6 +84,7 @@ final class Server {
     static final String VERSION = "1.6.0";
     private static final StreamingService YT = ServiceList.YouTube;
     private static final long INFO_TTL_MS = 3L * 3600 * 1000; // stream addresses last about 6 h
+    private static final long LIVE_FRESH_MS = 10 * 60_000;    // a live stream's that are this young haven't run out
     // How the extractor passes on YouTube's own reason: Got error LIVE_STREAM_OFFLINE: "This live…"
     private static final java.util.regex.Pattern YT_REASON =
             java.util.regex.Pattern.compile("Got error ([A-Z_]+): \"(.*)\"", java.util.regex.Pattern.DOTALL);
@@ -290,6 +293,10 @@ final class Server {
         if (robotCheck) {
             code = 429;
             msg = downloader.route().words();
+        } else if (e instanceof ReCaptchaException x) {
+            code = 429;
+            msg = URI.create(x.getUrl()).getHost() + " gets too many requests from your internet connection right now."
+                    + " Try again in a few minutes.";
         } else if (e instanceof AgeRestrictedContentException || msg.contains("Sign in to confirm your age")) {
             code = 403;
             msg = "This video is age-restricted, and YouTube only shows it to signed-in accounts.";
@@ -430,6 +437,7 @@ final class Server {
                 // which way YouTube's requests go; POST {aroundVpn: on | off}: may they go around a VPN
                 if ("POST".equals(r.ex.getRequestMethod())) {
                     downloader.route().choose(r.json().getString("aroundVpn"));
+                    ahead.again();
                 }
                 ok(r, downloader.route().status());
             }
@@ -1673,7 +1681,13 @@ final class Server {
         final String url = r.need("u");
         checkHost(url);
         final URI base = URI.create(url);
-        final String text = downloader.get(url).responseBody();
+        final Response up = downloader.get(url);
+        if (up.responseCode() >= 300) {
+            liveRefused(url, up.responseCode());
+            send(r.ex, up.responseCode(), "text/plain", new byte[0]);     // the player then starts over
+            return;
+        }
+        final String text = up.responseBody();
         final StringBuilder out = new StringBuilder();
         final java.util.regex.Pattern attr = java.util.regex.Pattern.compile("URI=\"([^\"]+)\"");
         for (final String line : text.split("\n")) {
@@ -1695,6 +1709,21 @@ final class Server {
             }
         }
         send(r.ex, 200, "application/vnd.apple.mpegurl", out.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static final java.util.regex.Pattern LIVE_ID = java.util.regex.Pattern.compile("/id/([\\w-]{11})");
+
+    /**
+     * YouTube refused a piece of a live stream, or the list of them. The page then has the stream looked
+     * up again, as its addresses run out after some hours. But one that has only just been looked up is
+     * refused for the connection: the same past a VPN, as in {@link #youTube}.
+     */
+    private void liveRefused(final String url, final int code) {
+        final java.util.regex.Matcher m = code == 403 || code == 410 ? LIVE_ID.matcher(url) : null;
+        final Cached<StreamInfo> c = m != null && m.find() ? streams.get("https://www.youtube.com/watch?v=" + m.group(1)) : null;
+        if (c != null && System.currentTimeMillis() - c.at() < LIVE_FRESH_MS) {
+            downloader.route().mediaRefused(url);
+        }
     }
 
     private String rewriteHls(final String abs) {
@@ -1724,6 +1753,7 @@ final class Server {
         final boolean head = "HEAD".equals(r.ex.getRequestMethod());
         final String range = r.ex.getRequestHeaders().getFirst("Range");
         final HttpResponse<InputStream> up = fetchMedia(r.need("u"), range, head);
+        liveRefused(r.need("u"), up.statusCode());
         if (up.statusCode() >= 300 || range != null && !range.startsWith("bytes=0-")
                 || !"application/octet-stream".equals(up.headers().firstValue("content-type").orElse(""))) {
             relay(up, r);
@@ -1731,7 +1761,7 @@ final class Server {
         }
         final PushbackInputStream in = new PushbackInputStream(head
                 ? fetchMedia(r.need("u"), "bytes=0-15", false).body() : up.body(), 16);
-        final byte[] start = in.readNBytes(16);
+        final byte[] start = Net.start(in, 16);
         in.unread(start);
         relay(up, in, pieceType(start), r);
     }
@@ -1833,10 +1863,12 @@ final class Server {
             }
             r.ex.sendResponseHeaders(up.statusCode(), len < 0 ? 0 : (len == 0 ? -1 : len));
             if (len != 0) {
-                try (OutputStream o = r.ex.getResponseBody()) {
-                    // a stalled connection ends the answer early; the player then asks again
-                    Net.copy(in, o);
-                }
+                // (a connection that stalls or breaks off ends the answer early; the player then asks
+                // again. Closed here only when it is whole: else the player's connection would stay
+                // open, and it would go on waiting.)
+                final OutputStream o = r.ex.getResponseBody();
+                Net.copy(in, o);
+                o.close();
             }
         }
     }

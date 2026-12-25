@@ -21,7 +21,7 @@ import javax.net.ssl.SSLException;
  */
 final class Net {
     /** Give up on a download when no bytes have arrived for this long. */
-    static final long STALL_MS = 20_000;
+    static volatile long stallMs = 20_000;           // (less in RouteTest)
 
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
         final Thread t = new Thread(r, "stall-watchdog");
@@ -41,13 +41,13 @@ final class Net {
 
     /**
      * Copy {@code in} to {@code out}, closing {@code in} (which wakes up a blocked read) if no
-     * data arrives for {@link #STALL_MS}.
+     * data arrives for {@link #stallMs}.
      */
     static long copy(final InputStream in, final OutputStream out) throws IOException {
         final AtomicLong last = new AtomicLong(System.currentTimeMillis());
         final AtomicBoolean stalled = new AtomicBoolean();
         final ScheduledFuture<?> dog = WATCHDOG.scheduleWithFixedDelay(() -> {
-            if (System.currentTimeMillis() - last.get() > STALL_MS) {
+            if (System.currentTimeMillis() - last.get() > stallMs) {
                 stalled.set(true);
                 try {
                     in.close();
@@ -80,6 +80,32 @@ final class Net {
         return total;
     }
 
+    /** The first bytes of {@code in}, up to {@code n}, with the same patience. */
+    static byte[] start(final InputStream in, final int n) throws IOException {
+        final AtomicBoolean stalled = new AtomicBoolean();
+        final ScheduledFuture<?> dog = WATCHDOG.schedule(() -> {
+            stalled.set(true);
+            try {
+                in.close();
+            } catch (final IOException ignored) {
+                // closing anyway
+            }
+        }, stallMs, TimeUnit.MILLISECONDS);
+        try {
+            final byte[] b = in.readNBytes(n);
+            if (!stalled.get()) {
+                return b;
+            }
+        } catch (final IOException e) {
+            if (!stalled.get()) {
+                throw e;
+            }
+        } finally {
+            dog.cancel(false);
+        }
+        throw new StalledException();
+    }
+
     /** Connection-level failures worth one more try: the request most likely never got an answer. */
     static boolean retryable(final IOException e) {
         if (e instanceof HttpConnectTimeoutException || e instanceof ConnectException
@@ -91,7 +117,8 @@ final class Net {
             return false; // waited the full time already
         }
         final String m = String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
-        return m.contains("connection reset") || m.contains("connection closed") || m.contains("eof")
+        return m.equals("closed") || m.equals("shutdownnow")    // YouTube may not go around the VPN any more: Route.choose
+                || m.contains("connection reset") || m.contains("connection closed") || m.contains("eof")
                 || m.contains("goaway") || m.contains("stream closed") || m.contains("broken pipe")
                 || m.contains("connection abort") || m.contains("too many concurrent streams");
     }

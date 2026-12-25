@@ -159,6 +159,15 @@ final class Ahead {
         return state();
     }
 
+    /** What failed may work now: no more waiting. */
+    synchronized void again() {
+        for (final Entry e : entries.values()) {
+            e.failures = 0;
+            e.notBefore = 0;
+        }
+        notifyAll();
+    }
+
     /** The songs wanted, in order: {url, have, size, ready, whole, nothing}. */
     synchronized JsonArray state() {
         final JsonArray a = new JsonArray();
@@ -346,9 +355,11 @@ final class Ahead {
             } catch (final Exception ex) {
                 synchronized (this) {
                     e.failures++;
-                    // a network that is out comes back; a video that isn't there doesn't
-                    e.notBefore = System.currentTimeMillis() + (ex instanceof IOException
-                            ? Math.min(60_000, patience << Math.min(e.failures - 1, 4)) : 600_000);
+                    // a network that is out comes back, and YouTube's no to a connection (Route) passes
+                    // too; a video that isn't there doesn't come
+                    final boolean refused = Route.refusal(ex);
+                    e.notBefore = System.currentTimeMillis() + (refused || ex instanceof IOException
+                            ? Math.min(60_000, patience << (refused ? 4 : Math.min(e.failures - 1, 4))) : 600_000);
                     if (!stopped) {
                         System.err.println("songs ahead: " + e.url + ": " + ex);
                     }

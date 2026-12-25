@@ -110,6 +110,8 @@ class Line:
     """The way from the server: bps bits a second for everything together (0: as fast as it goes,
     less than 0: nothing gets through), trip seconds there and back."""
 
+    PIPE = 45_000        # bytes that are on their way: they still come when nobody wants them any more
+
     def __init__(self):
         self.bps, self.trip, self.free, self.lock = 0, 0.0, 0.0, threading.Lock()
 
@@ -135,7 +137,11 @@ class Line:
         step = 65536 if self.bps == 0 else 4096
         for i in range(0, len(data), step):
             self.wait(len(data[i:i + step]))
-            write(data[i:i + step])
+            try:
+                write(data[i:i + step])
+            except OSError:
+                self.wait(min(len(data) - i, self.PIPE))
+                raise
 
 
 class Conversion:

@@ -67,6 +67,8 @@ What it does:
   best size that comes in time. So a film starts within about five seconds, at once in the best size
   that won't make it wait, and gets smaller for a while instead of stopping when the connection
   gets slow. How fast it is, is measured when you open Home Media, and on everything that loads.
+  A film is looked up as soon as the pointer rests on it, so a click begins with the film itself;
+  and over a slow connection the pictures on the pages are smaller ones.
   The video page's **Quality** button says what plays, and has the sizes to choose one that
   stays. NewPipe Sync does the same on the phone ("Auto"). Captions, chapters,
   "Next" (the next lesson, episode or song), background play and the queue work as for any video.

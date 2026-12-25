@@ -4,7 +4,7 @@
    player's side of it: it says how much is loaded and does as it is told, and it keeps a film
    going when the connection is gone for a while. */
 'use strict';
-/* global P, post, startPlayback, playerMsg, playsOn, h, $, shaka */
+/* global P, post, startPlayback, playerMsg, playsOn, serviceOf, h, $, shaka */
 
 const FILM = {
   session: '',            // the film playing in pieces (its play session), or ''
@@ -43,6 +43,26 @@ const isFilm = () => !!FILM.session;
 
 /** Whether a film needs the connection for itself: it begins, or has little in store. */
 const filmFirst = () => isFilm() && FILM.first && !FILM.over;
+
+const POINTED = { url: '', timer: 0 };
+
+/**
+ * What a film's card does when the pointer stays on it for a moment: a click is likely to follow, so the
+ * engine looks the film up. Over a slow connection that takes a second or more, and the click would wait for it.
+ */
+function whenPointedAt({ url, streamType }) {
+  if (serviceOf(url) !== 'home' || streamType === 'AUDIO_STREAM') return null;
+  const leaves = () => { clearTimeout(POINTED.timer); POINTED.url = ''; };
+  return {
+    onpointermove: () => {
+      if (POINTED.url === url) return;
+      leaves();
+      POINTED.url = url;
+      POINTED.timer = setTimeout(() => { if (!filmFirst()) post('home/soon', { url }).catch(() => {}); }, 100);
+    },
+    onpointerleave: leaves,
+  };
+}
 
 /** How much is loaded ahead of where a video is, in seconds. */
 function loadedAhead(v) {

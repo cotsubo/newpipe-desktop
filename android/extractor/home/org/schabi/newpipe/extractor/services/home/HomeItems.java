@@ -138,12 +138,16 @@ final class HomeItems {
         } catch (final ExtractionException e) {
             return List.of();
         }
-        final String url = base + "/Items/" + itemId + "/Images/" + type + "?quality=85&tag="
-                + Utils.encodeUrlUtf8(tag) + "&fillWidth=";
+        final boolean small = HomePictures.small();
+        final String url = base + "/Items/" + itemId + "/Images/" + type + "?quality="
+                + (small ? "75&format=Webp" : "85") + "&tag=" + Utils.encodeUrlUtf8(tag)
+                + "&fillWidth=";
         return List.of(
                 new Image(url + 320, Image.HEIGHT_UNKNOWN, 320, Image.ResolutionLevel.LOW),
-                new Image(url + 720, Image.HEIGHT_UNKNOWN, 720, Image.ResolutionLevel.MEDIUM),
-                new Image(url + 1280, Image.HEIGHT_UNKNOWN, 1280, Image.ResolutionLevel.HIGH));
+                new Image(url + (small ? 480 : 720), Image.HEIGHT_UNKNOWN, 720,
+                        Image.ResolutionLevel.MEDIUM),
+                new Image(url + (small ? 720 : 1280), Image.HEIGHT_UNKNOWN, 1280,
+                        Image.ResolutionLevel.HIGH));
     }
 
     /**

@@ -109,10 +109,7 @@ public class HomeStreamExtractor extends StreamExtractor {
     public void onFetchPage(@Nonnull final Downloader downloader)
             throws IOException, ExtractionException {
         final long begun = System.nanoTime();
-        item = HomeMediaConfig.getJson("/Items/" + getId() + "?userId="
-                + HomeMediaConfig.userId() + "&Fields=MediaSources,Overview,Genres,ParentId,"
-                + "People,PremiereDate,ProductionYear,OfficialRating,Chapters,Studios"
-                + "&EnableImageTypes=Primary,Thumb,Backdrop&ImageTypeLimit=1");
+        item = about();
         if (!HomeItems.isStream(item)) {
             throw new HomeMediaException("This is a folder, not something to play");
         }
@@ -133,6 +130,18 @@ public class HomeStreamExtractor extends StreamExtractor {
                     playsAsItIs(video) ? originalBps(video) : 0,
                     HomeMediaConfig.stoppedAt(item), begun);
         }
+    }
+
+    /** What the server says about it, its files included. (NewPipe Desktop knows it by then.) */
+    JsonObject about() throws IOException, ExtractionException {
+        return about(getId());
+    }
+
+    static JsonObject about(final String id) throws IOException, ExtractionException {
+        return HomeMediaConfig.getJson("/Items/" + id + "?userId="
+                + HomeMediaConfig.userId() + "&Fields=MediaSources,Overview,Genres,ParentId,"
+                + "People,PremiereDate,ProductionYear,OfficialRating,Chapters,Studios"
+                + "&EnableImageTypes=Primary,Thumb,Backdrop&ImageTypeLimit=1");
     }
 
     /** Whether the phone can play the file itself. */

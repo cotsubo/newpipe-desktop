@@ -7,7 +7,11 @@ import com.grack.nanojson.JsonWriter;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.services.home.HomePictures;
+import org.schabi.newpipe.extractor.services.home.HomeSpeed;
 
+import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -333,7 +337,11 @@ public final class PlayFirstTest {
     }
 
     private static void started() throws Exception {
-        HTTP.send(HttpRequest.newBuilder(URI.create(base + "api/started")).POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
+        post("api/started", "{}");
+    }
+
+    private static void post(final String path, final String what) throws Exception {
+        HTTP.send(HttpRequest.newBuilder(URI.create(base + path)).POST(HttpRequest.BodyPublishers.ofString(what)).build(),
                 HttpResponse.BodyHandlers.discarding());
     }
 
@@ -358,7 +366,7 @@ public final class PlayFirstTest {
         final String at = s.getObject("player").getObject("audio").getString("url");
         check("a song to be played now says that something is missing", s.getBoolean("lean"), s);
         check("its album isn't asked for", asked("(the album)").isEmpty() && s.getArray("related").isEmpty(), ASKED);
-        check("two small questions", asked("/Items/" + SONG).size() == 2, ASKED);
+        check("one small question", asked("/Items/" + SONG).size() == 1, ASKED);
         final CompletableFuture<HttpResponse<byte[]>> picture = picture();
 
         // what Apple's player does: is it a file with parts, then all of it, then its end after all
@@ -568,6 +576,7 @@ public final class PlayFirstTest {
 
     /** The server takes its time to say what a song is, and another one is started meanwhile. */
     private static void late() throws Exception {
+        Thread.sleep(1000);                 // (what was asked a moment ago isn't asked again)
         ASKED.clear();
         detailsGate = new CountDownLatch(1);
         final CompletableFuture<JsonObject> slow = click(OTHER);
@@ -842,6 +851,87 @@ public final class PlayFirstTest {
         check("then the next", until(() -> in.get() == 5) && out.get() == 1, in + ", " + out);
     }
 
+    /** Over a slow connection a picture only goes on its way when the one before it is nearly here. */
+    private static void oneByOne() throws Exception {
+        over(500_000);
+        final PlayFirst f = new PlayFirst();
+        final AtomicInteger in = new AtomicInteger();
+        final Semaphore gate = new Semaphore(0);
+        for (int i = 0; i < 3; i++) {
+            final Thread t = new Thread(() -> {
+                try {
+                    f.picture(() -> null, q -> {
+                        in.incrementAndGet();
+                        gate.acquire();
+                        throw new IOException("no such picture");
+                    });
+                } catch (final Exception e) {
+                    // (as it should)
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        check("over a slow connection: one picture", until(() -> in.get() == 1), in);
+        Thread.sleep(200);
+        check("... at a time", in.get() == 1, in);
+        gate.release();
+        check("... then the next", until(() -> in.get() == 2), in);
+        Thread.sleep(200);
+        check("... and only that", in.get() == 2, in);
+        gate.release(2);
+        over(100_000_000);
+    }
+
+    /** The pointer rests on something, which is clicked then. */
+    private static void pointedAt() throws Exception {
+        final String that = "{\"url\":\"" + url(NEXT) + "\"}";
+        ASKED.clear();
+        post("api/home/soon", that);
+        check("what the pointer rests on is looked up", until(() -> asked("/Items/" + NEXT).size() == 1), ASKED);
+        final CompletableFuture<HttpResponse<byte[]>> picture = picture();
+        check("... and the pictures go on", until(picture::isDone), ASKED);
+        check("... then a click knows all about it", "Song 9".equals(stream(NEXT, "now").getString("title"))
+                && asked("/Items/" + NEXT).size() == 1, ASKED);
+        post("api/home/soon", "{\"url\":\"" + url(OTHER) + "\"}");
+        Thread.sleep(200);
+        check("while something is about to play, nothing is", asked("/Items/" + OTHER).stream().noneMatch(a -> a.endsWith(OTHER)), ASKED);
+        started();
+        post("api/home/playing", "{\"url\":\"" + url(NEXT) + "\",\"event\":\"stop\",\"ms\":5000}");
+        check("it was played", until(() -> !asked("/Sessions/Playing/Stopped").isEmpty()), ASKED);
+        Thread.sleep(100);
+        stream(NEXT, "now");
+        check("... so where to go on is asked anew", asked("/Items/" + NEXT).size() == 2, ASKED);
+        started();
+
+        final HomeSpeed slow = new HomeSpeed();
+        try (InputStream in = slow.measure(new FilterInputStream(new ByteArrayInputStream(new byte[60_000])) {
+            @Override
+            public int read(final byte[] b, final int off, final int len) throws IOException {
+                pause(50);
+                return super.read(b, off, Math.min(len, 10_000));       // 1.6 Mbit/s
+            }
+        })) {
+            in.readAllBytes();
+        }
+        HomePictures.over(slow);
+        Thread.sleep(1000);              // (until the engine is sure that the song has enough)
+        ASKED.clear();
+        post("api/home/soon", that);
+        final CompletableFuture<HttpResponse<byte[]>> later = picture();
+        Thread.sleep(500);
+        check("over a slow connection a picture waits meanwhile", asked("/Images/").isEmpty(), ASKED);
+        check("... but not for long", until(later::isDone), ASKED);
+        over(100_000_000);
+    }
+
+    /** The connection to the home media server is so fast, in bits per second. */
+    private static void over(final long bps) {
+        final HomeSpeed speed = new HomeSpeed();
+        speed.lastTime(bps);
+        HomePictures.over(speed);
+    }
+
     /** A film plays, and has little in store. */
     private static void low() throws Exception {
         final PlayFirst f = new PlayFirst(300);
@@ -971,11 +1061,14 @@ public final class PlayFirstTest {
         final Settings settings = new Settings(tmp.resolve("settings.json"));
         final Server engine = new Server(Db.open(tmp.resolve("newpipe.db")), settings, net, tmp, null);
         base = engine.start(0);
+        over(100_000_000);
         try {
             index();
             pictureInside();
             enough();
             waiting();
+            oneByOne();
+            pointedAt();
             low();
             dropped();
             askAgain();

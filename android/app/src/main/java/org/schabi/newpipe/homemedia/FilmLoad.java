@@ -17,6 +17,7 @@ import com.google.android.exoplayer2.upstream.HttpDataSource;
 import org.schabi.newpipe.extractor.services.home.HomeFilm;
 import org.schabi.newpipe.extractor.services.home.HomeFilms;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
+import org.schabi.newpipe.extractor.services.home.HomePictures;
 import org.schabi.newpipe.extractor.services.home.HomeSound;
 import org.schabi.newpipe.extractor.services.home.HomeSpeed;
 
@@ -71,7 +72,12 @@ public final class FilmLoad {
 
     static final HomeSpeed SPEED = new HomeSpeed();
     static final HomeFilms FILMS = new HomeFilms(SPEED, new Server());
+    private static final HomePictures PICTURES = new HomePictures();
     private static final HomeSound SOUND = new HomeSound();
+
+    static {
+        HomePictures.over(SPEED);
+    }
 
     @Nullable
     private static OkHttpClient client;
@@ -225,6 +231,7 @@ public final class FilmLoad {
     /**
      * A film goes before the pictures on the server's pages ({@link HomeFilms#goesFirst}): they
      * wait, and those that are on their way when it begins are given up, and asked for again.
+     * Over a slow connection they come one after the other ({@link HomePictures}).
      */
     public static Interceptor pictures() {
         return chain -> {
@@ -234,19 +241,31 @@ public final class FilmLoad {
                 return chain.proceed(request);
             }
             while (true) {
-                while (FILMS.goesFirst() && !chain.call().isCanceled()) {
-                    SystemClock.sleep(100);
+                HomePictures.Turn turn = null;
+                while (!chain.call().isCanceled()
+                        && (FILMS.goesFirst() || (turn = PICTURES.turn()) == null)) {
+                    SystemClock.sleep(50);
                 }
                 final int films = FILMS.begun();
                 try (Response response = chain.proceed(request)) {
                     final Buffer picture = new Buffer();
+                    if (turn != null) {
+                        turn.weighs(response.body().contentLength());
+                    }
                     long n = 0;
                     while (n >= 0 && films == FILMS.begun()) {
                         n = response.body().source().read(picture, 8192);
+                        if (n > 0 && turn != null) {
+                            turn.came(n);
+                        }
                     }
                     if (n < 0) {
                         return response.newBuilder().body(ResponseBody.create(
                                 picture.readByteArray(), response.body().contentType())).build();
+                    }
+                } finally {
+                    if (turn != null) {
+                        turn.done();
                     }
                 }
             }

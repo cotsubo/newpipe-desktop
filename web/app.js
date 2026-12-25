@@ -663,7 +663,7 @@ function playFromList(list, index, name) {
 function streamCard(it, ctx = {}) {
   const href = watchHref(it.url);
   const open = (e) => { if (ctx.list) { e.preventDefault(); playFromList(ctx.list, ctx.list.indexOf(it), ctx.queueName); } };
-  return h('div', { class: 'card' + (isFinished(it) ? ' watched' : '') },
+  return h('div', { class: 'card' + (isFinished(it) ? ' watched' : ''), ...whenPointedAt(it) },
     h('a', { href, onclick: open }, thumbEl(it)),
     h('div', { class: 'info' },
       it.uploaderAvatar && it.uploaderUrl && !ctx.noAvatar ? h('a', { href: channelHref(it.uploaderUrl) }, h('img', { class: 'avatar', src: it.uploaderAvatar, loading: 'lazy', alt: '' })) : null,
@@ -677,7 +677,7 @@ function streamCard(it, ctx = {}) {
 function streamRow(it, ctx = {}) {
   const href = watchHref(it.url);
   const open = (e) => { if (ctx.list) { e.preventDefault(); playFromList(ctx.list, ctx.list.indexOf(it), ctx.queueName); } };
-  const row = h('div', { class: 'row' + (ctx.compact ? ' compact' : '') + (isFinished(it) ? ' watched' : '') },
+  const row = h('div', { class: 'row' + (ctx.compact ? ' compact' : '') + (isFinished(it) ? ' watched' : ''), ...whenPointedAt(it) },
     ctx.lead || null,
     h('a', { href, onclick: open }, thumbEl(it)),
     h('div', { class: 'text' },

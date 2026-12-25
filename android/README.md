@@ -6,7 +6,9 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
   your Mac, both ways, over your home Wi-Fi, and shares the **music player's memory** with it
   (what played, the genres you chose), so the mixes follow your listening on every device;
 - **Home Media**: your own movies, courses, shows and music from the family's Jellyfin server, as
-  a service of its own beside YouTube and SoundCloud, with **Smart Play** (no pauses to buffer).
+  a service of its own beside YouTube and SoundCloud. Films play in **Auto**: they start within
+  about five seconds, in a picture that follows the connection instead of stopping to load; a size you
+  pick yourself plays with **Smart Play** (waits first, then no pauses).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
 - **The next three songs of a queue load ahead**, so they play on when the connection drops
   (below).
@@ -332,17 +334,69 @@ play of a film uses a sound-only AAC stream the server makes. A song plays as it
 is AAC (all that are saved from YouTube) a converted copy is offered only when that is clearly
 smaller, since NewPipe plays the one with more bits and would take "128" over the song's own 127.
 
-**Smart Play** (Settings → Home media, on by default) downloads ahead of the player into a cache
+**Auto** (from 0.29.3-sync.26; the same rules and code in NewPipe Desktop) is what a film plays in
+until you pick a size, on top of the list of sizes; the button says which size it is at the moment
+("Auto 480p").
+
+- *The film in pieces.* The server converts a film while it plays, cut every three seconds at the
+  same pictures in every size, and converts any piece it is asked for. Its own list of them is a
+  megabyte for a two-hour film and covers one size, so the lists are made on the device
+  (`HomeFilm`): seven qualities at most, 1080p to 144p, none with more than the original has, named
+  by the size the server really makes of them. Everything a piece needs is in its address.
+- *How fast the connection is* (`HomeSpeed`) is measured on all that comes from the server; only
+  the time spent waiting for bytes counts, not the server's thinking. Opening Home Media tests it
+  for 2.5 seconds at most (the server's own `/Playback/BitrateTest`), after the page's pictures (or
+  beside them: then all that comes counts); on mobile data only when nothing is known. It is kept
+  for three hours, for the next start.
+- *Which quality comes next* (`HomeQuality`): it starts in the best one that takes 60% of the
+  connection, and goes to a better one with a dozen seconds loaded ahead, to a smaller one when
+  less than fifteen are left and the connection can't carry it. A piece that won't come in time is
+  left for a smaller one while it loads. It plays once two pieces are there, or one when the next
+  will be in time even at half the speed, or after four seconds, counted from when you opened it.
+  When it is the server that can't keep up (it converts something else as well, say), the film goes
+  to a smaller size too, and stays there for two minutes.
+- *No gaps* (`HomeFilms`, `HomeNext`): the next piece is asked for while the end of the last one is
+  still coming. Each quality is a conversion of its own on the server; what isn't needed any more is
+  stopped, and all of them when the film is. Going back to before where one began takes a new one,
+  under a new name: the server deletes what it has under the old name, a moment later. So does a
+  jump while the last one still begins: under one name the server finishes one beginning after the
+  other. And of many jumps in a row (you drag the slider, say) it is asked for the first and the last
+  place only, once half a second has passed without another one.
+- *The connection is the film's* (`HomeFilms.goesFirst`): while it begins, the pictures on the app's
+  pages wait, and those on their way are given up and asked for again after that. Over a slow
+  connection (below 4 Mbit/s) they go on waiting until some 15 to 50 seconds are in store. Captions
+  come after the film has begun: the server may have to read through the whole file for them.
+- *On the phone* (`FilmPlay`, `FilmTrack`, `FilmLoad`): the first piece is asked for as soon as the
+  film's page is looked up, before there is a player, where you had stopped (here, or on another
+  device); a film that still plays then loads nothing more. A jump goes to the start of a piece. Up
+  to three minutes are loaded ahead, within 64 MB. When the server is gone the film plays what it
+  has, waits for up to ten minutes, and goes on by itself; when the server is there but won't convert
+  the film, its own file plays.
+- *The sound* of each conversion begins 45 ms before its picture, which the piece before has
+  already. A web engine goes by the times, but ExoPlayer would play both: later sound with every
+  change of the size. So the phone leaves that out (`HomeSound`).
+- Where the connection is 2.5 times as fast as the film's own file (at home), Auto plays that; when
+  it doesn't keep up after all, the film goes on in pieces. On mobile data Auto stays at or below the
+  size NewPipe would choose there. In the background a film is sound only, as before.
+
+To see the rules at work without a server: `bash backend/test/run.sh` (`FilmTest`: films over
+made-up connections; with `table` it prints them all). `home-test/films.sh` plays a film with the APK
+on an emulator, over a connection that gets slower and faster and is gone for a while
+(`home-test/server.py` is the server and the connection; GitHub runs it).
+
+**Smart Play** (Settings → Home media, on by default) is for a size you pick yourself (and songs, and
+films in the background): it downloads ahead of the player into a cache
 on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded (its reads
 wait for the download, so nothing is fetched twice). Like the web app, it **pauses** the player
 until the download will stay ahead to the end, says how long, and presses play itself: with r =
 bitrate / (85% of the measured speed), keep 30 s downloaded ahead, and when r > 1 wait until the
 rest will finish before playback gets there (the web app's planner, ported; its tests pass against
 the Java code). If the connection slows during a video it pauses once, early, rather than stutter.
-Pressing play during a wait plays at once. When you haven't picked a quality it picks the best one
-that starts within a minute at the speed it measured last (never above NewPipe's choice on mobile
-data). (Holding ExoPlayer in "buffering" instead doesn't work: it starts anyway once its memory
-buffer is full, and fails after 4 s if told not to load with nothing buffered.)
+Pressing play during a wait plays at once. For a video that can't be cut into pieces (the server
+doesn't know how long it is) and no size picked, it takes the best one that starts within a minute at
+the speed measured last (never above NewPipe's choice on mobile data). (Holding ExoPlayer in
+"buffering" instead doesn't work: it starts anyway once its memory buffer is full, and fails after 4 s
+if told not to load with nothing buffered.)
 
 **The home network comes first** (`HomeMediaConfig.address`), as it needs no internet: a fixed
 address if you set one (Settings → Home media → Server addresses; `home_media_lan` in
@@ -368,7 +422,8 @@ addresses on the Wi-Fi to the Wi-Fi). Android refuses that to apps inside a VPN 
 it, and Tailscale is one: with Tailscale *and* mobile data on during an outage, turn one of them
 off (the app says so).
 
-Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer) and
+Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer),
+`home-test/films.sh` (above) and
 `home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall, with a film and
 a queue of songs; GitHub runs both).
 
@@ -385,10 +440,12 @@ and 720p playback, background play, the not-signed-in message, and at 3 Mbit/s S
 Code: `extractor/home/` is the NewPipe Extractor service (id 5; links are the Jellyfin web app's
 own: `/web/#/details?id=`, `/web/#/list?parentId=`); `app/src/main/java/org/schabi/newpipe/homemedia/`
 is the settings screen (`HomeMediaSettingsFragment`), sign-in storage (`HomeMedia`),
-`SmartPlay` (cache, download ahead, the gate), and `LanRoute`, `HomeHttpDataSource` and
-`OfflineSwitch` (above). `apply.py` wires them in: ServiceList (+ an .mkv
-format, kiosks kept in order), the service icon and colour, category icons, `PlaybackResolver`,
-`VideoPlaybackResolver` (quality) and `LoadController` (the gate).
+`FilmPlay`, `FilmTrack` and `FilmLoad` (Auto), `SmartPlay` (cache, download ahead, the gate), and
+`LanRoute`, `HomeHttpDataSource` and `OfflineSwitch` (above). `apply.py` wires them in: ServiceList
+(+ an .mkv format, kiosks kept in order), the service icon and colour, category icons,
+`PlaybackResolver`, `VideoPlaybackResolver` (quality), and for Auto (`play_films_in_auto`) the
+player's track selector, where it starts and jumps to, the quality button, and `LoadController` (how
+far to load, and when there is enough to play).
 
 NewPipe Desktop (1.2.0 on) shows Home Media and the Internet Archive too, with this very code:
 its engine compiles `extractor/home`, `extractor/archive` and `homemedia/SaveProgress.java` as
@@ -409,7 +466,8 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
-| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, Smart Play, saving (and its bars) and the move/add menus |
+| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, films in Auto, Smart Play, saving (and its bars) and the move/add menus |
+| `home-test/films.sh` | plays films in Auto with the APK on an emulator, over a connection that is slow, slower, fast and gone, one film after the other (CI runs it) |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |

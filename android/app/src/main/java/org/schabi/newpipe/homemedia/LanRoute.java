@@ -163,6 +163,7 @@ public final class LanRoute implements HomeNetwork.Access {
     private void moved() {
         mayBind = null;
         HomeMediaConfig.networkChanged();
+        FilmPlay.moved();
         OfflineSwitch.changed();
     }
 

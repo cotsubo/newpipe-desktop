@@ -14,9 +14,14 @@ import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.database.StandaloneDatabaseProvider;
+import com.google.android.exoplayer2.source.CompositeSequenceableLoader;
+import com.google.android.exoplayer2.source.MediaPeriod;
 import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.MergingMediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
+import com.google.android.exoplayer2.source.SequenceableLoader;
 import com.google.android.exoplayer2.source.SingleSampleMediaSource;
+import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.source.hls.playlist.HlsMediaPlaylist;
 import com.google.android.exoplayer2.source.hls.playlist.HlsMultivariantPlaylist;
@@ -35,6 +40,7 @@ import com.google.android.exoplayer2.upstream.cache.SimpleCache;
 import com.google.android.exoplayer2.util.UriUtil;
 
 import org.schabi.newpipe.extractor.ServiceList;
+import org.schabi.newpipe.extractor.services.home.HomeFilm;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.Stream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -48,9 +54,11 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Smart Play for Home Media: download ahead of the player into a cache on the phone, and start
- * (or carry on after a stall) only when the download will stay ahead all the way to the end,
- * so a movie never pauses to buffer. The player reads only what is already downloaded.
+ * Smart Play for Home Media, for a size you picked yourself: download ahead of the player into a
+ * cache on the phone, and start (or carry on after a stall) only when the download will stay
+ * ahead all the way to the end, so a movie never pauses to buffer. The player reads only what is
+ * already downloaded. (In "Auto" a film starts at once instead, and its picture follows the
+ * connection: {@link FilmPlay}, which plays a film's own file through here, without the waiting.)
  *
  * <p>The rule (the same as the Smart Play web app's planner): with r = seconds of downloading
  * per second of video (bitrate / (85% of the measured speed)), keep LEAD seconds downloaded
@@ -58,10 +66,10 @@ import java.util.Map;
  * playback reaches the end.</p>
  *
  * <p>Wired into NewPipe in four places (android/apply.py): {@code PlaybackResolver} builds Home
- * Media sources here; {@code VideoPlaybackResolver} asks {@link #pickQuality}; {@code Player}
- * hands over its ExoPlayer ({@link #attach}: Smart Play pauses it while the download gets far
- * enough ahead, and presses play when it is safe); {@code LoadController} stops the download
- * when the player stops.</p>
+ * Media sources here; {@code VideoPlaybackResolver} asks {@link FilmPlay#pick}, and that
+ * {@link #pickQuality} for what isn't a film; {@code Player} hands over its ExoPlayer
+ * ({@link #attach}: Smart Play pauses it while the download gets far enough ahead, and presses
+ * play when it is safe); {@code LoadController} stops the download when the player stops.</p>
  */
 public final class SmartPlay {
     private static final String TAG = "SmartPlay";
@@ -70,6 +78,8 @@ public final class SmartPlay {
     /** Keep the player's reading this far behind the end of what is downloaded. */
     private static final long READ_MARGIN_BYTES = 4L << 20;
     private static final int CHUNK_BYTES = 2 << 20;
+    /** The first ones, when the player starts without waiting. */
+    private static final int FIRST_CHUNK_BYTES = 256 << 10;
     private static final long MIN_CACHE = 1L << 30;
     private static final long MAX_CACHE = 8L << 30;
 
@@ -136,6 +146,72 @@ public final class SmartPlay {
                 ? new SingleSampleMediaSource.Factory(http()) : usual;
     }
 
+    /**
+     * A video and its subtitles (and sound) as one, for the player (VideoPlaybackResolver). Home
+     * Media's videos don't wait for their subtitles, which show once they are here: when they are
+     * inside a film's file, the server has to read all of it to get them, the first time.
+     */
+    @NonNull
+    public static MediaSource together(@NonNull final StreamInfo info,
+                                       @NonNull final List<MediaSource> parts) {
+        final MediaSource[] all = parts.toArray(new MediaSource[0]);
+        return info.getServiceId() == ServiceList.HomeMedia.getServiceId()
+                ? new MergingMediaSource(true, false, SmartPlay::loading, all)
+                : new MergingMediaSource(true, all);
+    }
+
+    /** What loads of a video, for ExoPlayer: how far, by everything but the subtitles. */
+    private static SequenceableLoader loading(final SequenceableLoader... parts) {
+        final SequenceableLoader[] all = new SequenceableLoader[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            final TrackGroupArray groups = parts[i] instanceof MediaPeriod
+                    ? ((MediaPeriod) parts[i]).getTrackGroups() : TrackGroupArray.EMPTY;
+            all[i] = groups.length == 1 && groups.get(0).type == C.TRACK_TYPE_TEXT
+                    ? new Subtitles(parts[i]) : parts[i];
+        }
+        return new CompositeSequenceableLoader(all);
+    }
+
+    /** Subtitles that load: nothing has to wait for them. */
+    private static final class Subtitles implements SequenceableLoader {
+        private final SequenceableLoader text;
+
+        Subtitles(final SequenceableLoader text) {
+            this.text = text;
+        }
+
+        @Override
+        public long getBufferedPositionUs() {
+            return C.TIME_END_OF_SOURCE;
+        }
+
+        @Override
+        public long getNextLoadPositionUs() {
+            return text.getNextLoadPositionUs();
+        }
+
+        @Override
+        public boolean continueLoading(final long positionUs) {
+            return text.continueLoading(positionUs);
+        }
+
+        @Override
+        public boolean isLoading() {
+            return text.isLoading();
+        }
+
+        @Override
+        public void reevaluateBuffer(final long positionUs) {
+            text.reevaluateBuffer(positionUs);
+        }
+    }
+
+    /** Whether it is a video from Home Media, whose sound also comes alone (in the background). */
+    public static boolean hasSoundAlone(@NonNull final StreamInfo info) {
+        return info.getServiceId() == ServiceList.HomeMedia.getServiceId()
+                && !info.getVideoStreams().isEmpty() && !info.getAudioStreams().isEmpty();
+    }
+
     /*//////////////////////////////////////////////////////////////////////////
     // Media sources (PlaybackResolver)
     //////////////////////////////////////////////////////////////////////////*/
@@ -151,9 +227,18 @@ public final class SmartPlay {
                                                @NonNull final String cacheKey,
                                                @Nullable final Object tag,
                                                @Nullable final TransferListener listener) {
+        FilmLoad.SPEED.stopTest();             // the connection is for what is about to play
+        final MediaItem film = FilmPlay.item(stream, tag);
+        if (film != null) {
+            rememberStream(info.getUrl(), film.localConfiguration.uri.toString());
+            return FilmPlay.source(film);
+        }
+        FilmLoad.FILMS.otherwise(itemIdOf(info.getUrl()));
         final Uri uri = Uri.parse(stream.getContent());
         final boolean hls = stream.getDeliveryMethod() == DeliveryMethod.HLS;
         final long durationMs = info.getDuration() * 1000;
+        final String key = FilmPlay.isFree(stream.getContent())
+                ? FilmPlay.keyOfOwnFile(info, cacheKey) : cacheKey;
         final DataSource.Factory read = () -> {
             final CacheDataSource source = new CacheDataSource.Factory()
                     .setCache(cache())
@@ -164,11 +249,11 @@ public final class SmartPlay {
             if (listener != null) {
                 source.addTransferListener(listener);
             }
-            return new Tracking(source, uri.toString(), info.getUrl(), cacheKey, hls, durationMs,
+            return new Tracking(source, uri.toString(), info.getUrl(), key, hls, durationMs,
                     bitrateOf(stream));
         };
         rememberStream(info.getUrl(), stream.getContent());
-        final MediaItem item = new MediaItem.Builder().setUri(uri).setCustomCacheKey(cacheKey)
+        final MediaItem item = new MediaItem.Builder().setUri(uri).setCustomCacheKey(key)
                 .setTag(tag).build();
         if (hls) {
             return new HlsMediaSource.Factory(read).setAllowChunklessPreparation(true)
@@ -176,6 +261,12 @@ public final class SmartPlay {
         }
         return new ProgressiveMediaSource.Factory(read)
                 .setContinueLoadingCheckIntervalBytes(256 * 1024).createMediaSource(item);
+    }
+
+    /** Whether a file that is kept under that key is on the phone, all of it. */
+    static boolean isSaved(final String key) {
+        final long length = ContentMetadata.getContentLength(cache().getContentMetadata(key));
+        return length > 0 && cache().isCached(key, 0, length);
     }
 
     /** Bits per second the extractor wrote into the stream's id ("h264-720-1960000"). */
@@ -193,42 +284,20 @@ public final class SmartPlay {
     // Choosing the quality (VideoPlaybackResolver)
     //////////////////////////////////////////////////////////////////////////*/
 
-    private static final long SPEED_TTL_MS = 3 * 3600_000L;
     private static final double PATIENCE_SEC = 60;
-    private static volatile double lastSpeedBps;
-    private static volatile long lastSpeedAt;
-    private static volatile long lastSpeedSaved;
-
-    static void rememberSpeed(final double bps) {
-        lastSpeedBps = bps;
-        lastSpeedAt = System.currentTimeMillis();
-        if (appContext != null && lastSpeedAt - lastSpeedSaved > 30_000) {
-            lastSpeedSaved = lastSpeedAt;
-            HomeMedia.prefs(appContext).edit().putLong("speed_bps", (long) bps)
-                    .putLong("speed_at", lastSpeedAt).apply();
-        }
-    }
-
-    private static double knownSpeed() {
-        if (lastSpeedAt == 0 && appContext != null) {
-            lastSpeedBps = HomeMedia.prefs(appContext).getLong("speed_bps", 0);
-            lastSpeedAt = HomeMedia.prefs(appContext).getLong("speed_at", 0);
-        }
-        return System.currentTimeMillis() - lastSpeedAt < SPEED_TTL_MS ? lastSpeedBps : 0;
-    }
 
     /**
-     * Smart Play's choice when you haven't picked a quality: the best one that can start within
-     * about a minute on this connection (measured while downloading earlier videos). On mobile
-     * data it never goes above NewPipe's own choice (your data limit). Without a measurement
-     * yet, NewPipe's own choice.
+     * Smart Play's choice when you haven't picked a quality, for what has no "Auto"
+     * ({@link FilmPlay#pick}): the best one that can start within about a minute on this
+     * connection. On mobile data it never goes above NewPipe's own choice (your data limit).
+     * Without a measurement yet, NewPipe's own choice.
      *
      * @param streams highest quality first, as NewPipe sorts them
      */
     public static int pickQuality(@NonNull final StreamInfo info,
                                   @NonNull final List<? extends Stream> streams,
                                   final int newPipeChoice) {
-        final double speed = knownSpeed();
+        final double speed = FilmLoad.SPEED.bps();
         if (info.getServiceId() != org.schabi.newpipe.extractor.ServiceList.HomeMedia
                 .getServiceId() || !HomeMedia.smartPlayOn(appContext) || speed <= 0
                 || streams.isEmpty() || info.getDuration() <= 0) {
@@ -245,7 +314,7 @@ public final class SmartPlay {
         return streams.size() - 1;
     }
 
-    private static boolean metered() {
+    static boolean metered() {
         try {
             final android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
                     appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -293,10 +362,16 @@ public final class SmartPlay {
         }
     };
 
-    /** From NewPipe's Player, right after it makes its ExoPlayer (main thread). */
-    public static void attach(@NonNull final com.google.android.exoplayer2.ExoPlayer exoPlayer) {
+    /**
+     * From NewPipe's Player, right after it makes its ExoPlayer (main thread).
+     *
+     * @param again looks up what plays anew, and goes on from where it is ({@link FilmPlay})
+     */
+    public static void attach(@NonNull final com.google.android.exoplayer2.ExoPlayer exoPlayer,
+                              @NonNull final Runnable again) {
         player = new java.lang.ref.WeakReference<>(exoPlayer);
         autoPaused = false;
+        FilmPlay.attach(exoPlayer, again);
         exoPlayer.addListener(new com.google.android.exoplayer2.Player.Listener() {
             @Override
             public void onPlayWhenReadyChanged(final boolean playWhenReady, final int reason) {
@@ -319,11 +394,14 @@ public final class SmartPlay {
             return;
         }
         reportPlayback(exo);
-        if (p == null || !HomeMedia.smartPlayOn(appContext)
+        FilmPlay.tick(exo);
+        if (p == null || !HomeMedia.smartPlayOn(appContext) || FilmPlay.isFree(p.uri)
                 || !p.isFor(currentItem(exo)) || p.uri.equals(userPlaysAnyway)) {
-            if (autoPaused && (p == null || !p.isFor(currentItem(exo)))) {
+            if (autoPaused && (p == null || FilmPlay.isFree(p.uri)
+                    || !p.isFor(currentItem(exo)))) {
                 // Nothing to wait for any more: the download goes on to another item only when
-                // this one is here whole (music/QueueAhead loads the next songs).
+                // this one is here whole (music/QueueAhead loads the next songs). Or a film in
+                // "Auto" plays now, which doesn't wait.
                 resume(exo);
             }
             return;
@@ -363,20 +441,38 @@ public final class SmartPlay {
         }
     }
 
+    /** The one NewPipe plays with, or null. */
     @Nullable
-    private static String currentItem(final com.google.android.exoplayer2.ExoPlayer exo) {
+    static com.google.android.exoplayer2.ExoPlayer player() {
+        return player.get();
+    }
+
+    @Nullable
+    static String currentItem(final com.google.android.exoplayer2.ExoPlayer exo) {
         final MediaItem item = exo.getCurrentMediaItem();
         final MediaItem.LocalConfiguration local = item == null ? null : item.localConfiguration;
         return local == null ? null : local.uri.toString();
     }
 
-    /** The player stopped or was released: stop downloading, and tell the server where. */
-    public static void stop() {
+    /** Something else plays now, which needs the connection for itself. */
+    static void stopDownload() {
         final Prefetch p = active;
         active = null;
         if (p != null) {
             p.cancel();
         }
+    }
+
+    /** The player was released (its thread; the main one waits for it). */
+    public static void released() {
+        stop();
+        FilmPlay.released();
+    }
+
+    /** The player stopped or was released: stop downloading, and tell the server where. */
+    public static void stop() {
+        stopDownload();
+        FilmLoad.FILMS.endAll();
         if (Looper.myLooper() == Looper.getMainLooper()) {
             reportStopped();
         } else {
@@ -405,11 +501,27 @@ public final class SmartPlay {
     private static long positionTicks;
 
     private static synchronized void rememberStream(final String pageUrl, final String streamUrl) {
-        STREAM_OF.put(pageUrl, streamUrl);
+        STREAM_OF.put(keyOf(pageUrl), streamUrl);
     }
 
     private static synchronized String streamOf(final String pageUrl) {
-        return STREAM_OF.get(pageUrl);
+        return STREAM_OF.get(keyOf(pageUrl));
+    }
+
+    /** The same for a page under any of the server's addresses (an old one in a playlist, say). */
+    private static String keyOf(final String pageUrl) {
+        final String id = itemIdOf(pageUrl);
+        return id == null ? pageUrl : id;
+    }
+
+    /**
+     * The address that is played for an item of the player's queue, which has either that or the
+     * page it is from; null when it isn't known.
+     */
+    @Nullable
+    static String playedAt(@Nullable final String item) {
+        return item == null || item.contains("/Videos/") || item.contains("/Audio/") ? item
+                : streamOf(item);
     }
 
     /** The Jellyfin item id in a Home Media page or stream link, or null. */
@@ -430,6 +542,19 @@ public final class SmartPlay {
         return m.find() ? m.group(1) : null;
     }
 
+    /** What the server is told about what plays from that address, each time. */
+    private static String about(final String id, final String stream) {
+        final HomeFilm.Asked film = HomeFilm.asked(stream);
+        final String source = film != null ? film.film.sourceId()
+                : param(stream, "MediaSourceId");
+        final String session = film != null ? FilmLoad.conversionOf(film)
+                : param(stream, "PlaySessionId");
+        return "\"ItemId\":\"" + id + "\",\"CanSeek\":true,\"PlayMethod\":\""
+                + (stream.contains("static=true") ? "DirectPlay" : "Transcode") + "\""
+                + (source == null ? "" : ",\"MediaSourceId\":\"" + source + "\"")
+                + (session == null ? "" : ",\"PlaySessionId\":\"" + session + "\"");
+    }
+
     private static void reportPlayback(final com.google.android.exoplayer2.ExoPlayer exo) {
         final String current = currentItem(exo);
         final String id = itemIdOf(current);
@@ -442,27 +567,24 @@ public final class SmartPlay {
         positionTicks = Math.max(0, exo.getCurrentPosition()) * 10_000L;
         final long now = System.currentTimeMillis();
         final boolean paused = !exo.isPlaying();
+        final String stream = playedAt(current);
         if (!id.equals(reportingItem)) {
             if (reportingItem != null) {
                 reportStopped();
             }
-            final String stream = current.contains("/Videos/") || current.contains("/Audio/")
-                    ? current : streamOf(current);
             if (stream == null) {
                 return;
             }
-            final String source = param(stream, "MediaSourceId");
-            final String session = param(stream, "PlaySessionId");
-            reportBase = "\"ItemId\":\"" + id + "\",\"CanSeek\":true,\"PlayMethod\":\""
-                    + (stream.contains("static=true") ? "DirectPlay" : "Transcode") + "\""
-                    + (source == null ? "" : ",\"MediaSourceId\":\"" + source + "\"")
-                    + (session == null ? "" : ",\"PlaySessionId\":\"" + session + "\"");
+            reportBase = about(id, stream);
             reportingItem = id;
             reportedAt = now;
             reportedPaused = paused;
             send("/Sessions/Playing", positionTicks, paused);
             resumeFromElsewhere(exo, id);
         } else if (now - reportedAt > 15_000 || paused != reportedPaused) {
+            if (stream != null) {
+                reportBase = about(id, stream);      // (a film changes its size)
+            }
             reportedAt = now;
             reportedPaused = paused;
             send("/Sessions/Playing/Progress", positionTicks, paused);
@@ -490,10 +612,16 @@ public final class SmartPlay {
 
     /**
      * Started from the beginning here, but stopped part-way on another device (the TV, say):
-     * pick up there, as Prime Video does. NewPipe's own resume point wins when it has one.
+     * pick up there, as Prime Video does. NewPipe's own resume point wins when it has one. (A
+     * film whose page was opened just now began there: {@link FilmPlay#goes}.)
      */
     private static void resumeFromElsewhere(final com.google.android.exoplayer2.ExoPlayer exo,
                                             final String id) {
+        final long known = FilmPlay.stoppedAt(id);
+        if (known >= 0) {
+            pickUp(exo, id, known);
+            return;
+        }
         NET.execute(() -> {
             final long seconds;
             try {
@@ -502,20 +630,27 @@ public final class SmartPlay {
             } catch (final Exception e) {
                 return;
             }
-            main().post(() -> {
-                final long durationMs = exo.getDuration();
-                if (!id.equals(reportingItem) || seconds < 30 || exo.getCurrentPosition() > 5000
-                        || durationMs > 0 && seconds * 1000 > durationMs - 60_000) {
-                    return;
-                }
-                exo.seekTo(seconds * 1000);
-                if (appContext != null) {
-                    Toast.makeText(appContext, String.format(Locale.ROOT,
-                            "Picking up at %d:%02d, where you stopped last time.", seconds / 60,
-                            seconds % 60), Toast.LENGTH_LONG).show();
-                }
-            });
+            main().post(() -> pickUp(exo, id, seconds));
         });
+    }
+
+    private static void pickUp(final com.google.android.exoplayer2.ExoPlayer exo,
+                               final String id, final long seconds) {
+        final long durationMs = exo.getDuration();
+        if (!id.equals(reportingItem) || seconds < 30 || exo.getCurrentPosition() > 5000
+                || durationMs > 0 && seconds * 1000 > durationMs - 60_000) {
+            return;
+        }
+        FilmPlay.begins(exo, seconds);
+        sayPickedUp(seconds);
+    }
+
+    static void sayPickedUp(final long seconds) {
+        if (appContext != null) {
+            Toast.makeText(appContext, String.format(Locale.ROOT,
+                    "Picking up at %d:%02d, where you stopped last time.", seconds / 60,
+                    seconds % 60), Toast.LENGTH_LONG).show();
+        }
     }
 
     private static void toast(final double waitSec, final boolean slowedDown) {
@@ -528,8 +663,8 @@ public final class SmartPlay {
         final String text = (slowedDown ? "The connection slowed down. Smart Play is waiting "
                 : "Smart Play: starting in ") + wait(waitSec)
                 + (slowedDown ? " so the rest plays without pausing."
-                : " so it plays to the end without pausing. A lower quality starts sooner, "
-                + "or press play to start now.");
+                : " so it plays to the end without pausing. Auto starts sooner (the quality "
+                + "button), or press play to start now.");
         main().post(() -> Toast.makeText(appContext, text, Toast.LENGTH_LONG).show());
     }
 
@@ -888,11 +1023,6 @@ public final class SmartPlay {
             final double bps = bytes * 8.0 / (nanos / 1e9);
             speedBps = speedBps <= 0 ? bps : speedBps * 0.7 + bps * 0.3;
             progressAt = System.currentTimeMillis();
-            if (bytes >= 512 * 1024) {
-                // Small pieces (sound-only segments) say more about the delay of each request
-                // than about the connection: only big ones choose the next video's quality.
-                rememberSpeed(speedBps);
-            }
         }
 
         private CacheDataSource writeSource() {
@@ -928,11 +1058,16 @@ public final class SmartPlay {
                     cache().applyContentMetadataMutations(cacheKey, m);
                 }
             }
+            // What the player can read is what has been written whole: small chunks at first,
+            // when it doesn't wait for more anyway.
+            final int first = FilmPlay.isFree(uri) ? FIRST_CHUNK_BYTES : CHUNK_BYTES;
+            int most = first;
             long position = readerAt;
             while (!cancelled) {
                 if (wantMoved) {
                     wantMoved = false;
                     position = wantFrom;
+                    most = first;
                 }
                 // skip what is saved already
                 final long have = cache().getCachedLength(cacheKey, position, Long.MAX_VALUE);
@@ -952,8 +1087,7 @@ public final class SmartPlay {
                         continue;
                     }
                 }
-                final long chunk = length > 0 ? Math.min(CHUNK_BYTES, length - position)
-                        : CHUNK_BYTES;
+                final long chunk = length > 0 ? Math.min(most, length - position) : most;
                 final DataSpec spec = new DataSpec.Builder().setUri(uri).setKey(cacheKey)
                         .setPosition(position).setLength(chunk).build();
                 final long start = System.nanoTime();
@@ -970,6 +1104,7 @@ public final class SmartPlay {
                 }
                 measured(got[0], System.nanoTime() - start);
                 position += got[0];
+                most = Math.min(most * 2, CHUNK_BYTES);
                 if (got[0] == 0) {
                     Thread.sleep(500);
                 }

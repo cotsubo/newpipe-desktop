@@ -232,6 +232,7 @@ def main():
     #     (android/app/.../menus)
     add_music(np, edit)
     load_queue_ahead(np, edit)
+    play_films_in_auto(np, edit)
     explain_refused_vpn(np, edit)
     fit_menus(np, edit)
 
@@ -367,7 +368,13 @@ def add_home_media_to_app(np, edit, p):
     edit(java + "DownloaderImpl.java",
          "                builder != null ? builder : new OkHttpClient.Builder());\n",
          "                (builder != null ? builder : new OkHttpClient.Builder())\n"
-         "                        // NewPipe Sync: addresses on the Wi-Fi go over the Wi-Fi\n"
+         "                        // NewPipe Sync: addresses on the Wi-Fi go over the Wi-Fi, and\n"
+         "                        // what the home media server sends says how fast it gets here.\n"
+         "                        // Its pictures wait for a film that begins\n"
+         "                        .addInterceptor(\n"
+         "                                org.schabi.newpipe.homemedia.FilmLoad.pictures())\n"
+         "                        .addNetworkInterceptor(\n"
+         "                                org.schabi.newpipe.homemedia.FilmLoad.meter())\n"
          "                        .socketFactory(\n"
          "                                org.schabi.newpipe.homemedia.LanRoute.sockets()));\n")
     edit(java + "player/resolver/VideoPlaybackResolver.java",
@@ -389,12 +396,6 @@ def add_home_media_to_app(np, edit, p):
          "            errorInfo.serviceId,\n"
          "            errorInfo.getMessage(context).toString() == context.getString(R.string.network_error)\n"
          "        )\n")
-    # when you haven't picked a quality, Smart Play picks the best one that starts within a minute
-    edit(java + "player/resolver/VideoPlaybackResolver.java",
-         "            videoIndex = qualityResolver.getDefaultResolutionIndex(videoStreamsList);\n",
-         "            videoIndex = org.schabi.newpipe.homemedia.SmartPlay.pickQuality(info,\n"
-         "                    videoStreamsList,\n"
-         "                    qualityResolver.getDefaultResolutionIndex(videoStreamsList));\n")
     # Home Media's errors say what to do ("Sign in first: Settings → Home media"), not
     # "Content unavailable", and offer no "Report" button
     info = java + "error/ErrorInfo.kt"
@@ -684,8 +685,16 @@ def add_home_media_to_app(np, edit, p):
     edit(java + "player/Player.java",
          "        simpleExoPlayer.addListener(this);\n",
          "        simpleExoPlayer.addListener(this);\n"
-         "        // NewPipe Sync: Smart Play for Home Media\n"
-         "        org.schabi.newpipe.homemedia.SmartPlay.attach(simpleExoPlayer);\n")
+         "        // NewPipe Sync: Smart Play for Home Media, and its films in Auto. They may ask for\n"
+         "        // the video to be looked up anew, to go on from where it is. (setRecovery() loses\n"
+         "        // the place while the player doesn't know the video's length.)\n"
+         "        org.schabi.newpipe.homemedia.SmartPlay.attach(simpleExoPlayer, () -> {\n"
+         "            if (playQueue != null && !exoPlayerIsNull()) {\n"
+         "                setRecovery(playQueue.getIndex(),\n"
+         "                        Math.max(0, simpleExoPlayer.getCurrentPosition()));\n"
+         "                reloadPlayQueueManager();\n"
+         "            }\n"
+         "        });\n")
     edit(load,
          "    public void onStopped() {\n        preloadingEnabled = true;\n",
          "    public void onStopped() {\n        preloadingEnabled = true;\n"
@@ -693,7 +702,7 @@ def add_home_media_to_app(np, edit, p):
     edit(load,
          "    public void onReleased() {\n        preloadingEnabled = true;\n",
          "    public void onReleased() {\n        preloadingEnabled = true;\n"
-         "        org.schabi.newpipe.homemedia.SmartPlay.stop();\n")
+         "        org.schabi.newpipe.homemedia.SmartPlay.released();\n")
 
     # the default addresses (upstream.properties), so signing in is one step
     values = np / "app/src/main/res/values/home_media_defaults.xml"
@@ -1166,6 +1175,192 @@ def load_queue_ahead(np, edit):
          "        if (item == playQueue.getItem()) {\n"
          "            loadDebounced();    // NewPipe Sync: now the songs after it\n"
          "        }\n")
+
+
+def play_films_in_auto(np, edit):
+    """Home Media's films play in "Auto", on top of their list of qualities: they start at once in
+    the best size the connection carries, which changes while they play (android/app/.../homemedia:
+    FilmPlay, FilmTrack, FilmLoad). Everything else plays as before."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    film = "org.schabi.newpipe.homemedia."
+    # the choice, when you haven't picked a size, and to go back to when you have
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "        } else if (playbackQuality == null) {\n"
+         "            videoIndex = qualityResolver.getDefaultResolutionIndex(videoStreamsList);\n"
+         "        } else {\n"
+         "            videoIndex = qualityResolver.getOverrideResolutionIndex(videoStreamsList,\n"
+         "                    getPlaybackQuality());\n"
+         "        }\n",
+         "        } else if (playbackQuality == null\n"
+         f"                || {film}FilmPlay.AUTO.equals(playbackQuality)) {{\n"
+         "            // NewPipe Sync: \"Auto\", the size that follows the connection (Home Media)\n"
+         f"            videoIndex = {film}FilmPlay.pick(info, videoStreamsList,\n"
+         "                    qualityResolver.getDefaultResolutionIndex(videoStreamsList));\n"
+         "        } else {\n"
+         f"            videoIndex = {film}FilmPlay.picked(info, videoStreamsList,\n"
+         "                    qualityResolver.getOverrideResolutionIndex(videoStreamsList,\n"
+         "                            getPlaybackQuality()));\n"
+         "        }\n")
+    # its sound is in it: a language that was picked for another video is no reason to load it twice
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "        if (audio != null && (video == null || video.isVideoOnly() || audioTrack != null)) {\n",
+         "        if (audio != null && (video == null || video.isVideoOnly() || audioTrack != null\n"
+         f"                && !{film}SmartPlay.hasSoundAlone(info))) {{ // (NewPipe Sync)\n")
+    # nor does it wait for its subtitles
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "            return new MergingMediaSource(true, mediaSources.toArray(new MediaSource[0]));\n",
+         "            // NewPipe Sync: a video from Home Media doesn't wait for its subtitles\n"
+         f"            return {film}SmartPlay.together(info, mediaSources);\n")
+    edit(java + "player/resolver/VideoPlaybackResolver.java",
+         "import com.google.android.exoplayer2.source.MergingMediaSource;\n", "")
+    player = java + "player/Player.java"
+    # in the background, only the sound of it is loaded, also after a video from elsewhere
+    edit(player,
+         "        if (isAudioOnly && videoResolver.getStreamSourceType().orElse(\n"
+         "                SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY)\n"
+         "                == SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY) {\n",
+         f"        if (isAudioOnly && ({film}SmartPlay.hasSoundAlone(info)\n"
+         "                || videoResolver.getStreamSourceType().orElse(   // (NewPipe Sync)\n"
+         "                SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY)\n"
+         "                == SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY)) {\n")
+    edit(player,
+         "        // The content's source is a video with separated audio or a video with audio -> the video\n"
+         "        // and its fetch may be disabled\n",
+         f"        if ({film}SmartPlay.hasSoundAlone(streamInfo)) {{\n"
+         "            return true;        // NewPipe Sync: from its sound to its picture, or back\n"
+         "        }\n\n"
+         "        // The content's source is a video with separated audio or a video with audio -> the video\n"
+         "        // and its fetch may be disabled\n")
+    edit(player,
+         "        trackSelector = new DefaultTrackSelector(context, PlayerHelper.getQualitySelector());\n",
+         "        // NewPipe Sync: a film's pieces come in the size its connection carries\n"
+         "        trackSelector = new DefaultTrackSelector(context,\n"
+         f"                {film}FilmTrack.factory(\n"
+         "                        PlayerHelper.getQualitySelector()));\n")
+    # a film goes on at the start of a piece, where that one is enough to play; and one that wasn't
+    # begun on this phone, where you stopped on another device. The player knows that before it
+    # loads anything
+    edit(player,
+         "        simpleExoPlayer.setMediaSource(mediaSource, false);\n",
+         "        simpleExoPlayer.setMediaSource(mediaSource, false);\n"
+         "        // NewPipe Sync: where a film goes on, before the player asks for its beginning\n"
+         f"        {film}FilmPlay.prepares(simpleExoPlayer, playQueue);\n")
+    edit(player,
+         "                simpleExoPlayer.seekTo(playQueueIndex, item.getRecoveryPosition());\n",
+         f"                {film}FilmPlay.goes(     // (NewPipe Sync)\n"
+         "                        simpleExoPlayer, playQueueIndex, item);\n")
+    edit(player,
+         "                simpleExoPlayer.seekToDefaultPosition(playQueueIndex);\n",
+         f"                {film}FilmPlay.goes(     // (NewPipe Sync)\n"
+         "                        simpleExoPlayer, playQueueIndex, item);\n")
+    edit(player,
+         "            simpleExoPlayer.seekTo(MathUtils.clamp(positionMillis, 0,\n"
+         "                    simpleExoPlayer.getDuration()));\n",
+         f"            simpleExoPlayer.seekTo({film}FilmPlay.to(\n"
+         "                    simpleExoPlayer, MathUtils.clamp(positionMillis, 0,\n"
+         "                    simpleExoPlayer.getDuration())));\n")
+    # the button says "Auto 480p", the list "Auto"
+    ui = java + "player/ui/VideoPlayerUi.java"
+    edit(ui, "import org.schabi.newpipe.extractor.MediaFormat;\n", "")
+    edit(ui,
+         "            qualityPopupMenu.getMenu().add(POPUP_MENU_ID_QUALITY, i, Menu.NONE, MediaFormat\n"
+         "                    .getNameById(videoStream.getFormatId()) + \" \" + videoStream.getResolution());\n",
+         "            qualityPopupMenu.getMenu().add(POPUP_MENU_ID_QUALITY, i, Menu.NONE,\n"
+         f"                    {film}FilmPlay.name(videoStream));\n")
+    edit(ui,
+         "        qualityPopupMenu.setOnDismissListener(this);\n\n"
+         "        player.getSelectedVideoStream()\n"
+         "                .ifPresent(s -> binding.qualityTextView.setText(s.getResolution()));\n",
+         "        qualityPopupMenu.setOnDismissListener(this);\n\n"
+         "        showQuality();\n")
+    edit(ui,
+         "        isSomePopupMenuVisible = false; //TODO check if this works\n"
+         "        player.getSelectedVideoStream()\n"
+         "                .ifPresent(s -> binding.qualityTextView.setText(s.getResolution()));\n",
+         "        isSomePopupMenuVisible = false; //TODO check if this works\n"
+         "        showQuality();\n")
+    edit(ui,
+         "                .map(s -> MediaFormat.getNameById(s.getFormatId()) + \" \" + s.getResolution())\n",
+         f"                .map({film}FilmPlay::name)\n")
+    edit(ui,
+         "    private void buildQualityMenu() {\n",
+         "    /** NewPipe Sync: what plays; in \"Auto\" also the size of the picture now. */\n"
+         "    private void showQuality() {\n"
+         "        player.getSelectedVideoStream().ifPresent(s -> binding.qualityTextView.setText(\n"
+         f"                {film}FilmPlay.label(s)));\n"
+         "    }\n\n"
+         "    private void buildQualityMenu() {\n")
+    edit(ui,
+         "        binding.surfaceView.setAspectRatio(((float) videoSize.width) / videoSize.height);\n"
+         "    }\n",
+         "        binding.surfaceView.setAspectRatio(((float) videoSize.width) / videoSize.height);\n"
+         "        showQuality();\n"
+         "    }\n")
+    # how far a film is loaded, and how much of it is enough to start
+    load = java + "player/helper/LoadController.java"
+    edit(load,
+         "    private boolean pictures = true;\n",
+         "    private boolean pictures = true;\n"
+         "    // … and the film in Auto it is, if it is one\n"
+         f"    private {film}FilmTrack film;\n")
+    edit(load,
+         "        super.onTracksSelected(timeline, period, renderers, groups, chosen);\n",
+         f"        film = {film}FilmTrack.in(chosen);\n"
+         "        super.onTracksSelected(timeline, period, renderers, groups, chosen);\n")
+    edit(load,
+         "        // NewPipe Sync: sound loads further, into the next songs of the queue\n",
+         "        if (film != null) {\n"
+         "            return film.mayLoad(bufferedDurationUs,\n"
+         "                    getAllocator().getTotalBytesAllocated());\n"
+         "        }\n"
+         "        // NewPipe Sync: sound loads further, into the next songs of the queue\n")
+    edit(load,
+         "    public void disablePreloadingOfCurrentTrack() {\n",
+         "    @Override\n"
+         "    public boolean shouldStartPlayback(\n"
+         "            final com.google.android.exoplayer2.Timeline timeline,\n"
+         "            final com.google.android.exoplayer2.source.MediaPeriodId period,\n"
+         "            final long bufferedDurationUs, final float playbackSpeed,\n"
+         "            final boolean rebuffering, final long targetLiveOffsetUs) {\n"
+         f"        final {film}FilmTrack plays =\n"
+         f"                {film}FilmTrack.at(timeline, period);\n"
+         "        return plays != null ? plays.mayPlay(bufferedDurationUs)\n"
+         "                : super.shouldStartPlayback(timeline, period, bufferedDurationUs,\n"
+         "                        playbackSpeed, rebuffering, targetLiveOffsetUs);\n"
+         "    }\n\n"
+         "    public void disablePreloadingOfCurrentTrack() {\n")
+    # the server begins with a film as soon as its page is looked up, if that is to play it now: the
+    # page was opened, or it is the film's turn in the queue (which looks up the next one as well)
+    detail = java + "fragments/detail/VideoDetailFragment.java"
+    edit(detail,
+         "        currentWorker = ExtractorHelper.getStreamInfo(serviceId, url, forceLoad)\n",
+         "        // NewPipe Sync: the server begins with a film that plays as soon as it is open\n"
+         f"        {film}FilmPlay.opens(serviceId,\n"
+         "                autoPlayEnabled || forceFullscreen ? url : null);\n"
+         "        currentWorker = ExtractorHelper.getStreamInfo(serviceId, url, forceLoad)\n")
+    edit(java + "player/playback/MediaSourceManager.java",
+         "        maybeLoadItem(itemsToLoad.center);\n",
+         f"        {film}FilmPlay.turnOf(itemsToLoad.center);     // NewPipe Sync\n"
+         "        maybeLoadItem(itemsToLoad.center);\n")
+    # opening Home Media finds out how fast the connection is, before a film is started
+    pages = java + "fragments/list/kiosk/"
+    edit(pages + "KioskFragment.java",
+         "        super.onResume();\n",
+         "        super.onResume();\n"
+         f"        {film}FilmPlay.opened(serviceId);     // NewPipe Sync\n")
+    edit(pages + "DefaultKioskFragment.java",
+         "            updateSelectedDefaultKiosk();\n"
+         "            reloadContent();\n",
+         "            updateSelectedDefaultKiosk();\n"
+         "            reloadContent();\n"
+         f"            {film}FilmPlay.opened(serviceId); // NewPipe Sync\n")
+    edit(detail,
+         "        currentInfo = info;\n"
+         "        setInitialData(info.getServiceId(), info.getOriginalUrl(), info.getName(), playQueue);\n",
+         "        currentInfo = info;\n"
+         "        // NewPipe Sync: a film opened from the history, say\n"
+         f"        {film}FilmPlay.opened(info.getServiceId());\n"
+         "        setInitialData(info.getServiceId(), info.getOriginalUrl(), info.getName(), playQueue);\n")
 
 
 def explain_refused_vpn(np, edit):

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -360,19 +361,24 @@ public final class HomeMediaConfig {
         if (known != null) {
             return known;
         }
-        final Future<String> look = finding();
-        String a = null;
-        try {
-            a = look.get();
-        } catch (final InterruptedException e) {     // (what comes next still needs to know)
-            Thread.currentThread().interrupt();
-        } catch (final ExecutionException e) {
-            // then it isn't found
+        while (true) {
+            final int on = network;
+            try {
+                final String a = finding().get();
+                if (a != null) {
+                    return a;
+                }
+            } catch (final InterruptedException e) { // (what comes next still needs to know)
+                Thread.currentThread().interrupt();
+                throw unreachable();
+            } catch (final ExecutionException | CancellationException e) {
+                // then it isn't found
+            }
+            if (on == network) {
+                throw unreachable();
+            }
+            // you came home while it was looked for from outside: now it is looked for at home
         }
-        if (a == null) {
-            throw unreachable();
-        }
-        return a;
     }
 
     /** Many ask at once: one looks. */
@@ -563,14 +569,17 @@ public final class HomeMediaConfig {
 
     /** The device joined or left a network: everything known about this one is out of date. */
     public static void networkChanged() {
-        network++;
         synchronized (FINDING) {
-            finding = null;                          // (it looks on the one before)
+            network++;
+            chosen = null;
+            lanMissedAt = 0;
+            learnedAt = 0;
+            scannedAt = 0;
+            if (finding != null) {                   // it looks on the one before:
+                finding.cancel(false);               // who waits for it looks again (reach)
+                finding = null;
+            }
         }
-        chosen = null;
-        lanMissedAt = 0;
-        learnedAt = 0;
-        scannedAt = 0;
     }
 
     static void forgetAddress() {

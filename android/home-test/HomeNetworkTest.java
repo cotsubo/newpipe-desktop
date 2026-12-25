@@ -13,6 +13,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -237,6 +238,52 @@ public final class HomeNetworkTest {
         check("nobody there: soon", System.currentTimeMillis() - t < 4500, true);
         me.wifi = true;
 
+        // you press play just before the phone joins your Wi-Fi, while Tailscale hangs: whoever is
+        // waiting is told as soon as you are home, after one look there
+        fresh(away, home);
+        away.slowMs = 60_000;
+        me.wifi = false;
+        Waiting all = new Waiting(20);
+        Thread.sleep(300);
+        final int homeLooks = home.asked.get();
+        me.wifi = true;
+        t = System.currentTimeMillis();
+        HomeMediaConfig.networkChanged();
+        check("home while it is looked for: all reach it", all.told(), List.of("reached " + home.base));
+        check("home while it is looked for: at once", System.currentTimeMillis() - t < 1000, true);
+        check("home while it is looked for: one look", home.asked.get() - homeLooks, 1);
+        // … and when you leave while it is looked for at home
+        away.stop();
+        away.slowMs = 0;
+        home.slowMs = 60_000;
+        fresh(away, home);
+        all = new Waiting(1);
+        Thread.sleep(300);
+        me.wifi = false;
+        away.start();
+        t = System.currentTimeMillis();
+        HomeMediaConfig.networkChanged();
+        check("away while it is looked for: reached", all.told(), List.of("reached " + away.base));
+        check("away while it is looked for: at once", System.currentTimeMillis() - t < 1000, true);
+        // … on a Wi-Fi without it, that is said, and not looked for on and on
+        away.stop();
+        home.slowMs = 0;
+        home.stop();
+        fresh(away, home);
+        all = new Waiting(3);
+        for (int i = 0; i < 5; i++) {
+            Thread.sleep(20);
+            me.wifi = !me.wifi;
+            HomeMediaConfig.networkChanged();
+        }
+        t = System.currentTimeMillis();
+        final List<String> told = all.told();
+        check("on a Wi-Fi without it: said so", told.size() + " " + told.get(0).startsWith("Can't reach"), "1 true");
+        check("on a Wi-Fi without it: soon", System.currentTimeMillis() - t < 4500, true);
+        me.wifi = true;
+        away.start();
+        home.start();
+
         // you skip a song while it is looked up: the server isn't lost by that
         fresh(away, home);
         HomeMediaConfig.address();
@@ -355,6 +402,28 @@ public final class HomeNetworkTest {
                 "192.168.0.7"), List.of("http://192.168.0.7:9000"));
         check("discovery names nothing", HomeNetwork.places("", "192.168.0.7"),
                 List.of("http://192.168.0.7:8096"));
+    }
+
+    /** So many that ask at once, and what they are told (each answer once). */
+    private static final class Waiting {
+        private final List<String> answers = Collections.synchronizedList(new ArrayList<>());
+        private final List<Thread> all = new ArrayList<>();
+
+        Waiting(final int many) {
+            for (int i = 0; i < many; i++) {
+                final Thread th = new Thread(() -> answers.add(why()));
+                all.add(th);
+                th.start();
+            }
+        }
+
+        List<String> told() throws InterruptedException {
+            for (final Thread th : all) {
+                th.join(20_000);
+            }
+            return answers.size() < all.size() ? List.of("still waiting")
+                    : new ArrayList<>(new LinkedHashSet<>(answers));
+        }
     }
 
     private static String why() {

@@ -1303,6 +1303,14 @@ def add_backup(np, edit):
          "        // NewPipe Sync: Export database asks what of its own goes into the file too, and\n"
          "        // \"Import NewPipe Sync's data only\" gets a row (backup/BackupUi)\n"
          "        org.schabi.newpipe.backup.BackupUi.addTo(this);\n")
+    # Nothing else may have opened the database yet: Android started the app anew right in its
+    # settings, and without Wi-Fi no sync has run. NewPipe's export then failed ("database is not
+    # initialized") and left an empty file
+    edit(backup,
+         "            //checkpoint before export\n",
+         "            // NewPipe Sync: nothing else may have opened the database yet\n"
+         "            NewPipeDatabase.getInstance(requireContext());\n"
+         "            //checkpoint before export\n")
     # Import database: before anything is replaced, ask which of NewPipe Sync's own data in the
     # file to bring (it is brought on the way out, in finishImport: see main(), step 3)
     edit(backup,

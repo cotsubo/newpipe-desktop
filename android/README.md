@@ -453,8 +453,8 @@ named under `<queries>` in the manifest, so Android says whether it is there); f
 menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the
 mini player's long-press in `VideoDetailFragment`); has `ImportExportManager` add NewPipe Sync's
 entry to the export and give each imported setting its own kind of number, and
-`BackupRestoreSettingsFragment` ask what to export and what to bring, bring it on the way out of
-an import, and show the row "Import NewPipe Sync's data only" (below). It also clones the NewPipe
+`BackupRestoreSettingsFragment` open the database before an export (nothing else may have yet),
+ask what to export and what to bring, bring it on the way out of an import, and show the row "Import NewPipe Sync's data only" (below). It also clones the NewPipe
 Extractor version NewPipe uses (from `gradle/libs.versions.toml`; or `extractor_tag` in
 `upstream.properties`, a newer one NewPipe hasn't shipped yet) next to the checkout, applies
 `extractor/*.patch` to it, adds Home Media and the Internet Archive to its list of services
@@ -811,12 +811,22 @@ old values out of the export (`preferences.json` in the zip).
 Not reported to TeamNewPipe (the user decides when fixes are shared). What they would need is
 small: a `Double` case and a way to tell a Long from an Int in `loadJsonPrefs`.
 
+### NewPipe's export needs an open database
+
+`exportDatabase` first has the database's log written into the database file
+(`NewPipeDatabase.checkpoint`). That fails with "database is not initialized" when nothing in the
+app has opened the database yet. NewPipe's own pages open it. But when Android has stopped the app
+in the background, it later starts it anew right in the screen it was left in, the settings too.
+Export database then showed an error and left an empty file, unless a sync had already run (there
+is none without Wi-Fi). From sync.24 the export opens the database itself. Not reported to
+TeamNewPipe either.
+
 Tests: `backup-test/run.sh` on a computer, with NewPipe's own JSON library: NewPipe's way of
 importing loses the decimals and the fix keeps every setting's kind; what goes into the file
 and what never does; onto a new phone, onto one in use, twice; another server; a file made by
 hand to get a token onto a phone; files it can't read; the zip as official NewPipe reads it.
 `backup-test/phone.sh` with the APK on an emulator: a phone in use is exported through the
-screens, wiped, and imported again, and the settings files are checked for their kinds
+screens (right after a start, without Wi-Fi), wiped, and imported again, and the settings files are checked for their kinds
 (`<float name="playback_speed_key" …>`, `<long name="update_expiry_key" …>`), for what came and
 for what didn't; then a phone that imported before the fix, and Import NewPipe Sync's data
 only. GitHub runs both.

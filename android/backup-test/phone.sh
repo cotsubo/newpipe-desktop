@@ -202,7 +202,9 @@ make "$DATA/no_backup/npd-sync.json" <<JSON
 {"device":"old-phone-sync-id","seq":0,"ids":{},"pairing":{"k":"PAIRING-KEY-ID","s":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","m":"a-mac","n":"Test Mac","p":47321,"h":[]}}
 JSON
 
-log "Export database asks what of NewPipe Sync's own goes into the file"
+log "Export database asks what of NewPipe Sync's own goes into the file (right after a start, without Wi-Fi)"
+# so nothing but the export itself opens the database: no other screen of NewPipe, and no sync
+adb shell "svc wifi disable; svc data disable"
 backup_screen
 tap "Export database" || fail "no Export database"
 shows "one file moves your whole phone" 20 || fail "Export didn't ask what goes into the file"
@@ -216,12 +218,14 @@ await 30 picking || fail "Android's file picker didn't open"
 tap Save 10 || true
 if ! await 8 not picking; then downloads; tap Save 10 || fail "can't save in the file picker"; fi
 await 20 not picking || fail "the file picker stays open"
-sleep 3
-FILE=$(adb shell "ls -t /sdcard/Download/NewPipeData-*.zip 2> /dev/null | head -1" | tr -d '\r')
-[ -n "$FILE" ] || fail "no export file in the Download folder"
+SAID=$(texts)                   # (an error is only shown for a moment)
+newest() { FILE=$(adb shell "ls -t /sdcard/Download/NewPipeData-*.zip 2> /dev/null | head -1" | tr -d '\r'); [ -n "$FILE" ]; }
+await 10 newest || fail "no export file in the Download folder"
 NAME=$(basename "$FILE")
-adb pull "$FILE" "$WORK/export.zip" > /dev/null
-unzip -q -o "$WORK/export.zip" -d "$WORK/export" || fail "the export isn't a zip"
+whole() { adb pull "$FILE" "$WORK/export.zip" > /dev/null 2>&1 && unzip -tq "$WORK/export.zip" > /dev/null 2>&1; }
+await 20 whole || { echo "$SAID"; fail "the export isn't a whole zip: $(wc -c < "$WORK/export.zip") bytes"; }
+adb shell "svc wifi enable; svc data enable"
+unzip -q -o "$WORK/export.zip" -d "$WORK/export"
 
 log "the file: NewPipe's three entries, then NewPipe Sync's own, without what never travels"
 [ "$(unzip -Z1 "$WORK/export.zip" | tr '\n' ' ')" = "newpipe.db newpipe.settings preferences.json newpipe-sync.json " ] \

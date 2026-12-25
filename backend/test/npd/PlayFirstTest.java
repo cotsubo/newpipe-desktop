@@ -842,6 +842,33 @@ public final class PlayFirstTest {
         check("then the next", until(() -> in.get() == 5) && out.get() == 1, in + ", " + out);
     }
 
+    /** A film plays, and has little in store. */
+    private static void low() throws Exception {
+        final PlayFirst f = new PlayFirst(300);
+        final AtomicInteger in = new AtomicInteger();
+        f.starts();
+        final long start = System.nanoTime();
+        f.runsLow();
+        final Thread t = new Thread(() -> {
+            try {
+                f.picture(() -> null, q -> {
+                    in.incrementAndGet();
+                    throw new IOException("no such picture");
+                });
+            } catch (final Exception e) {
+                // (as it should)
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        Thread.sleep(400);
+        f.plays();
+        f.runsLow();
+        check("pictures wait while a film has little in store", until(() -> in.get() == 1), in);
+        final long ms = (System.nanoTime() - start) / 1_000_000;
+        check("... and until it hasn't said so for two seconds", ms >= 400 + PlayFirst.LOW - 10 && ms < 4000, ms);
+    }
+
     /** A picture that has no answer yet: its connection is closed, not just forgotten. */
     private static void dropped() throws Exception {
         final PlayFirst f = new PlayFirst();
@@ -949,6 +976,7 @@ public final class PlayFirstTest {
             pictureInside();
             enough();
             waiting();
+            low();
             dropped();
             askAgain();
             song();

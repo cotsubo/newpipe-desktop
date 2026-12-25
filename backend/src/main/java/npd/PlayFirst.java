@@ -14,7 +14,8 @@ import java.util.concurrent.Callable;
  * where they are (a page of them is many times the size of what a song needs to begin, and away
  * from home they share one slow connection). Those on their way already are dropped, and fetched
  * again: usually a song is started just after its list came up, while the pictures still load.
- * After that they come a few at a time.
+ * After that they come a few at a time. A film goes on needing the connection: they also wait while
+ * it has little in store ({@link #runsLow}).
  *
  * <p>The window says when it looks something up to play it now ({@code api/stream?start=now}) and
  * when it plays ({@code POST api/started}). What never plays holds nothing up for longer than
@@ -27,6 +28,8 @@ import java.util.concurrent.Callable;
 final class PlayFirst {
     /** Long: over a very slow connection the pictures would else come in the way just the same. */
     static final long LONGEST = 30_000;
+    /** For this long, once a film was found to have little in store. (It is looked at all the time.) */
+    static final long LOW = 2_000;
     private static final int AT_ONCE = 4;
 
     /** A picture that is here: the server's answer, and all of what came with it. */
@@ -35,6 +38,11 @@ final class PlayFirst {
 
     interface Network {
         HttpResponse<InputStream> ask(HttpRequest question) throws Exception;
+
+        /** What comes with the answer. */
+        default InputStream body(final HttpResponse<InputStream> answer) {
+            return answer.body();
+        }
     }
 
     /** A picture on its way. */
@@ -48,6 +56,7 @@ final class PlayFirst {
     private final Set<Load> loads = new HashSet<>();
     private long until;                  // System.nanoTime()
     private boolean starting;
+    private long lowUntil = System.nanoTime();
 
     PlayFirst() {
         this(LONGEST);
@@ -68,6 +77,11 @@ final class PlayFirst {
                 l.asking.interrupt();
             }
         }
+    }
+
+    /** A film that plays has little in store: no more pictures for now. */
+    synchronized void runsLow() {
+        lowUntil = System.nanoTime() + LOW * 1_000_000;
     }
 
     synchronized void plays() {
@@ -105,16 +119,17 @@ final class PlayFirst {
 
     private synchronized Load turn() throws InterruptedException {
         while (true) {
-            final long left = starting ? (until - System.nanoTime()) / 1_000_000 + 1 : 0;
+            final long now = System.nanoTime();
+            starting = starting && until - now > 0;
+            final long left = Math.max(starting ? until - now : 0, lowUntil - now);
             if (left <= 0) {
-                starting = false;
                 if (loads.size() < AT_ONCE) {
                     final Load l = new Load();
                     loads.add(l);
                     return l;
                 }
             }
-            wait(Math.max(0, left));     // (0: until another one is done)
+            wait(left <= 0 ? 0 : left / 1_000_000 + 1);      // (0: until another one is done)
         }
     }
 
@@ -122,7 +137,7 @@ final class PlayFirst {
         asks(l);
         final HttpResponse<InputStream> r = network.ask(question);
         final ByteArrayOutputStream all = new ByteArrayOutputStream();
-        try (InputStream in = r.body()) {
+        try (InputStream in = network.body(r)) {
             answered(l, in);
             Net.copy(in, all);
         }

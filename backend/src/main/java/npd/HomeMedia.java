@@ -6,9 +6,12 @@ import com.grack.nanojson.JsonParser;
 import com.grack.nanojson.JsonWriter;
 
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.services.home.HomeFilm;
 import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
 import org.schabi.newpipe.extractor.services.home.HomeMediaException;
 import org.schabi.newpipe.extractor.services.home.HomeNetwork;
+import org.schabi.newpipe.extractor.services.home.HomeQuality;
+import org.schabi.newpipe.extractor.services.home.HomeSpeed;
 import org.schabi.newpipe.extractor.services.home.MacHome;
 
 import java.io.IOException;
@@ -42,15 +45,6 @@ import java.util.concurrent.Executors;
  * telling the server where you are, so Continue watching and the TV pick up where you stopped.
  */
 final class HomeMedia {
-    /** Converted qualities, as on the phone: label, height, width, video bits per second. */
-    private static final Object[][] LADDER = {
-            {"1080p", 1080, 1920, 4_000_000},
-            {"720p", 720, 1280, 1_800_000},
-            {"480p", 480, 854, 1_000_000},
-            {"360p", 360, 640, 600_000},
-    };
-    private static final int AUDIO_BPS = 160_000;
-    private static final long SPEED_TTL_MS = 10 * 60_000;
     private static final long CODE_TTL_MS = 10 * 60_000;
 
     private final Path file;
@@ -63,8 +57,8 @@ final class HomeMedia {
         return t;
     });
     private JsonObject state;
-    private volatile long speedBps;
-    private volatile long speedAt;
+    /** How fast the server sends to this computer (measured by {@link Films}). */
+    final HomeSpeed speed = new HomeSpeed();
     private String codeSecret;
     private String codeAddress;
     private String code;
@@ -95,6 +89,7 @@ final class HomeMedia {
             state.put("deviceId", "newpipe-desktop-" + HexFormat.of().formatHex(new SecureRandom().generateSeed(8)));
             save();
         }
+        speed.lastTime(state.getLong("speed", 0));
         HomeNetwork.setAccess(new HomeNetwork.Computer() {
             @Override
             public void found(final String base) {
@@ -451,70 +446,57 @@ final class HomeMedia {
         return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : null;
     }
 
-    /** How fast the server sends to this computer (bits per second; 0 when unknown). Network. */
-    long speed() {
-        if (System.currentTimeMillis() - speedAt < SPEED_TTL_MS && speedBps > 0) {
-            return speedBps;
+    /** Keeps the speed for the next start of the app, when nothing has been measured yet. */
+    synchronized void rememberSpeed() {
+        final long now = speed.known() ? speed.bps() : 0;
+        final long was = state.getLong("speed", 0);
+        if (now > 0 && Math.abs(now - was) > was / 5) {
+            state.put("speed", now);
+            save();
         }
-        try {
-            final String base = address();
-            final long size = 2_000_000;
-            final long start = System.nanoTime();
-            final HttpResponse<InputStream> r = downloader.send(HttpRequest.newBuilder(
-                            URI.create(base + "/Playback/BitrateTest?size=" + size)).timeout(Duration.ofSeconds(20))
-                    .header("Authorization", authorization(token())).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
-            long got = 0;
-            try (InputStream in = r.body()) {
-                final byte[] buf = new byte[64 * 1024];
-                for (int n; (n = in.read(buf)) > 0; ) {
-                    got += n;
-                }
-            }
-            final double seconds = Math.max((System.nanoTime() - start) / 1e9, 0.001);
-            if (r.statusCode() == 200 && got > 100_000) {
-                speedBps = (long) (got * 8 / seconds);
-                speedAt = System.currentTimeMillis();
-            }
-        } catch (final Exception e) {
-            System.err.println("home media speed test: " + e.getMessage());
-        }
-        return speedBps;
     }
 
     /**
-     * What the Mac's player can play of one movie, episode, lesson or song, best first, and which
-     * of them to start with. {@code caps}: what this Mac's web engine plays besides H.264 and AAC
-     * ("hevc", "av1", "ac3", "eac3", "flac", "opus"), as the window found out. Paths go through
-     * this engine ("hm/…", which adds the sign-in and follows the server to its current address).
+     * What this computer's player can play of one movie, episode, lesson or song, and which of
+     * them to start with. {@code caps}: what its web engine plays besides H.264 and AAC ("hevc",
+     * "av1", "ac3", "eac3", "flac", "opus"), as the window found out. Paths go through this
+     * engine ("hm/…", which adds the sign-in and follows the server to its current address).
      */
     JsonObject player(final String id, final Set<String> caps) throws Exception {
+        speed.stopTest();              // the connection is for this now
         address();
-        final JsonObject item = AskAgain.ask(() -> MacHome.item(id));
-        final JsonObject out = sources(item, caps, deviceId());
-        if (out.getArray("sources").size() > 1) {
-            // start with the best that keeps ahead of the connection (Smart Play's choice on the phone)
-            final long speed = speed();
-            out.put("default", pick(out.getArray("sources"), speed));
-            out.put("speed", speed);
-        }
+        final JsonObject out = sources(AskAgain.ask(() -> MacHome.item(id)), caps, deviceId());
+        out.put("default", start(out, speed.known() ? speed.bps() : 0));
         return out;
     }
 
-    /** The first source whose bits per second fit 85% of {@code speed} (any when unknown), else the smallest. */
-    static String pick(final JsonArray list, final long speed) {
+    /**
+     * What to start with at this speed (0: unknown): the file as it is where it begins at once and
+     * stays well ahead (at home), else the qualities that follow the connection. A video without a
+     * length has none of those: the smallest there is.
+     */
+    static String start(final JsonObject out, final long speed) {
+        final JsonArray list = out.getArray("sources");
         for (final Object o : list) {
             final JsonObject s = (JsonObject) o;
-            if (speed <= 0 || s.getLong("bps", 0) <= speed * 0.85) {
+            if (!"film".equals(s.getString("kind")) && speed > 0
+                    && HomeQuality.originalFits(speed, s.getLong("bps", 0), out.getLong("seconds", 0))) {
                 return s.getString("id");
             }
         }
-        return list.isEmpty() ? null : ((JsonObject) list.get(list.size() - 1)).getString("id");
+        if (list.isEmpty()) {
+            return null;
+        }
+        final boolean follows = "film".equals(list.getObject(0).getString("kind"));
+        return list.getObject(follows || speed <= 0 ? 0 : list.size() - 1).getString("id");
     }
 
     /**
-     * What the Mac's player can play of {@code item} (the server's description of it, with
-     * MediaSources), best first: {sources, audio, default, itemId, mediaSourceId, serverResumeMs}.
-     * No network: the tests check it with made-up items (backend/test).
+     * What this computer's player can play of {@code item} (the server's description of it, with
+     * MediaSources): {sources, audio, default, itemId, mediaSourceId, serverResumeMs, seconds}.
+     * First of the sources, "auto": the server converts the film while it plays, in whichever
+     * quality the connection carries at the moment (HomeFilm, Films). Then the original, and each
+     * size by itself. No network: the tests check it with made-up items (backend/test).
      */
     static JsonObject sources(final JsonObject item, final Set<String> caps, final String deviceId) {
         final String id = item.getString("Id", "");
@@ -569,12 +551,13 @@ final class HomeMedia {
             return out;
         }
 
+        out.put("seconds", item.getLong("RunTimeTicks", source.getLong("RunTimeTicks", 0)) / 10_000_000L);
         final String vcodec = lower(video.getString("Codec", ""));
         final int width = video.getInt("Width", 0);
         final String label = MacHome.label(width, video.getInt("Height", 0));
         final int labelHeight = Integer.parseInt(label.replace("p", ""));
         final long audioBps = audio == null ? 0 : Math.max(audio.getLong("BitRate", 0), 128_000);
-        final long sourceBps = sourceVideoBitrate(item, source, video);
+        final long sourceBps = HomeFilm.pictureBps(item, source, video);
         final Set<String> macVideo = new LinkedHashSet<>(List.of("h264"));
         if (caps.contains("hevc")) {
             macVideo.add("hevc");
@@ -605,21 +588,32 @@ final class HomeMedia {
                             + "&TranscodingMaxAudioChannels=6&SegmentContainer=mp4&MinSegments=1" + common,
                     "mime", "application/x-mpegurl", "height", labelHeight, "bps", sourceBps + audioBps));
         }
-        final boolean original = direct || copy;
-        for (final Object[] rung : LADDER) {
-            final String rungLabel = (String) rung[0];
-            final int height = (int) rung[1];
-            final int bps = (int) rung[3];
-            if (height > Math.max(labelHeight, 360)
-                    || original && (rungLabel.equals(label) || bps >= sourceBps * 0.9)) {
-                continue;   // no bigger than the original, and one entry per quality
-            }
-            list.add(obj("id", "h264-" + height, "kind", "transcode", "label", rungLabel,
+        final long originalBps = list.isEmpty() ? 0 : list.getObject(0).getLong("bps", 0);
+        final HomeFilm film = HomeFilm.of(item, source, video, audio);
+        if (film == null) {
+            // (the server doesn't know how long it is, so it can't be cut into pieces here)
+            list.add(obj("id", "h264", "kind", "transcode", "label", "720p",
                     "url", "hm/Videos/" + id + "/master.m3u8?VideoCodec=h264&AudioCodec=aac" + audioIndex
-                            + "&VideoBitrate=" + bps + "&AudioBitrate=" + AUDIO_BPS + "&MaxWidth=" + rung[2]
-                            + "&MaxHeight=" + height + "&TranscodingMaxAudioChannels=2&SegmentContainer=ts"
+                            + "&VideoBitrate=1800000&AudioBitrate=160000&MaxWidth=1280&MaxHeight=720"
+                            + "&TranscodingMaxAudioChannels=2&SegmentContainer=ts"
                             + "&MinSegments=1&BreakOnNonKeyFrames=True" + common,
-                    "mime", "application/x-mpegurl", "height", height, "bps", bps + AUDIO_BPS));
+                    "mime", "application/x-mpegurl", "height", 720, "bps", 2_206_000));
+        } else {
+            // ({session}: the window's name for this playing of it)
+            final String url = "hm" + film.folder("{session}") + "film.m3u8";
+            list.add(0, obj("id", "auto", "kind", "film", "label", "Automatic", "url", url,
+                    "mime", "application/x-mpegurl", "height", 0, "bps", 0));
+            for (final int lines : film.sizes()) {
+                long bps = 0;                          // of the smallest of this size
+                for (final HomeFilm.Quality q : film.qualities()) {
+                    bps = q.lines == lines ? q.bps() : bps;
+                }
+                if (lines == labelHeight && originalBps > 0 && originalBps < bps * 1.3) {
+                    continue;                          // the original is as good, and no bigger
+                }
+                list.add(obj("id", "h264-" + lines, "kind", "film", "label", lines + "p", "url", url,
+                        "mime", "application/x-mpegurl", "height", lines, "bps", bps));
+            }
         }
         out.put("default", list.isEmpty() ? null : ((JsonObject) list.get(0)).getString("id"));
         return out;
@@ -664,24 +658,6 @@ final class HomeMedia {
             }
         }
         return first(source, "Audio");
-    }
-
-    /** The original's video bits per second: file size over length, less its sound. */
-    private static long sourceVideoBitrate(final JsonObject item, final JsonObject source, final JsonObject video) {
-        final long seconds = item.getLong("RunTimeTicks", 0) / 10_000_000L;
-        final long fromSize = seconds > 0 ? source.getLong("Size", 0) * 8 / seconds : 0;
-        final long total = Math.max(fromSize, source.getLong("Bitrate", 0));
-        long audioBps = 0;
-        final JsonArray streams = source.getArray("MediaStreams");
-        if (streams != null) {
-            for (final Object o : streams) {
-                if (o instanceof JsonObject s && "Audio".equals(s.getString("Type"))) {
-                    audioBps += s.getLong("BitRate", 0);
-                }
-            }
-        }
-        final long estimate = total > 0 ? total - audioBps : video.getLong("BitRate", 0);
-        return Math.max(Math.max(estimate, video.getLong("BitRate", 0)), 100_000);
     }
 
     /** The original file, for Downloads: its address now (with the sign-in) and its extension. */

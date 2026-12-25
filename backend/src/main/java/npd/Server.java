@@ -23,6 +23,7 @@ import org.schabi.newpipe.extractor.comments.CommentsInfoItem;
 import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
+import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.ParsingException;
@@ -35,7 +36,10 @@ import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
 import org.schabi.newpipe.extractor.services.archive.MacArchive;
+import org.schabi.newpipe.extractor.services.home.HomeFilm;
+import org.schabi.newpipe.extractor.services.home.HomeFilms;
 import org.schabi.newpipe.extractor.services.home.HomeLibrary;
+import org.schabi.newpipe.extractor.services.home.HomeMediaConfig;
 import org.schabi.newpipe.extractor.services.home.MacHome;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -106,6 +110,7 @@ final class Server {
     private volatile Set<String> aheadCaps = Set.of();     // what the window plays (its CAPS)
     private final Internet internet = new Internet();
     private final HomeMedia home;
+    private final Films films;
     private final HomeSaves saves;
     private final Torrents torrents;
     private final Music music;
@@ -154,6 +159,10 @@ final class Server {
         this.feed = new FeedUpdater(db);
         this.backups = new BackupIO(db, dataDir);
         this.home = new HomeMedia(dataDir, downloader);
+        this.films = new Films(home.speed, at -> {
+            final int q = at.indexOf('?');
+            return homeMedia(q < 0 ? at : at.substring(0, q), q < 0 ? null : at.substring(q + 1), null, false);
+        }, HomeMediaConfig::stopConversion, () -> first.starting() || starting.hungry(SongStart.STORE));
         this.saves = new HomeSaves(dataDir, home);
         this.torrents = new Torrents(dataDir, saves);
         this.music = new Music(dataDir, db, home, new Music.NewSongs() {
@@ -659,8 +668,34 @@ final class Server {
                 ok(r, home.signOut());
             }
             case "/api/home/playing" -> {
-                home.report(r.json());
+                final JsonObject j = r.json();
+                films.reported(j);
+                home.report(j);
+                if ("stop".equals(j.getString("event"))) {
+                    home.rememberSpeed();
+                }
                 ok(r, obj("ok", true));
+            }
+            case "/api/home/film" -> {
+                final JsonObject j = r.json();
+                ok(r, films.begin(j.getString("url", ""), j.getInt("lines", 0)));
+            }
+            case "/api/home/film/next" -> {
+                final JsonObject a = films.next(r.json());
+                if (a.getBoolean("first", false)) {
+                    first.runsLow();
+                }
+                ok(r, a);
+            }
+            case "/api/home/film/end" -> {
+                films.end(r.json().getString("session", ""));
+                ok(r, obj("ok", true));
+            }
+            case "/api/home/speed" -> {
+                if (home.signedIn()) {
+                    films.test();
+                }
+                ok(r, obj("speed", home.speed.bps(), "known", home.speed.known()));
             }
             case "/api/home/save/choices" -> ok(r, HomeSaves.choices(r.need("url"), r.b("playlist"), r.b("sound")));
             case "/api/home/movies" -> {
@@ -1451,6 +1486,11 @@ final class Server {
             send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
             return;
         }
+        final HomeFilm.Asked film = HomeFilm.asked(path);
+        if (film != null) {
+            film(r, film);
+            return;
+        }
         if (r.b("static") && r.p("MediaSourceId") != null) {
             final String key = homeKey(path, r.p("MediaSourceId"));
             final String range = r.ex.getRequestHeaders().getFirst("Range");
@@ -1472,12 +1512,33 @@ final class Server {
         }
         if ("GET".equals(r.ex.getRequestMethod()) && path.startsWith("/Items/") && path.contains("/Images/")) {
             final PlayFirst.Picture p = first.picture(
-                    () -> homeRequest(path, r.ex.getRequestURI().getRawQuery(), null, false), this::askHome);
+                    () -> homeRequest(path, r.ex.getRequestURI().getRawQuery(), null, false), pictures);
             relay(p.answer(), new ByteArrayInputStream(p.data()), null, r);
             return;
         }
-        relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), r.ex.getRequestHeaders().getFirst("Range"),
-                "HEAD".equals(r.ex.getRequestMethod())), r);
+        final HttpResponse<InputStream> up = homeMedia(path, r.ex.getRequestURI().getRawQuery(),
+                r.ex.getRequestHeaders().getFirst("Range"), "HEAD".equals(r.ex.getRequestMethod()));
+        relay(up, films.measure(up.body()), null, r);
+    }
+
+    /** A film the server converts while it plays: its lists are made here, its pieces come from there. */
+    private void film(final Req r, final HomeFilm.Asked asked) throws Exception {
+        final String list = asked.list(r.i("start", 0), r.i("lines", 0));
+        if (list != null) {
+            send(r.ex, 200, "application/vnd.apple.mpegurl", list.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        final HomeFilms.Piece piece;
+        try {
+            piece = films.piece(asked, home.deviceId());
+        } catch (final IOException | ExtractionException e) {
+            // no answer, or the server isn't where it was (the window goes on trying: web/film.js)
+            send(r.ex, 504, "text/plain", "no answer".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        try (piece) {
+            relay(((Films.Answer) piece.answer()).http(), piece.body(), "video/mp2t", r);
+        }
     }
 
     private HttpResponse<InputStream> homeMedia(final String path, final String raw, final String range,
@@ -1488,6 +1549,7 @@ final class Server {
     private HttpRequest homeRequest(final String path, final String raw, final String range, final boolean head)
             throws Exception {
         final String base = home.address();
+        films.goesTo(base);
         final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path + (raw == null ? "" : "?" + raw)))
                 .timeout(Duration.ofSeconds(60))
                 .header("Authorization", home.authorization(home.token()));
@@ -1496,6 +1558,19 @@ final class Server {
         }
         return b.method(head ? "HEAD" : "GET", HttpRequest.BodyPublishers.noBody()).build();
     }
+
+    /** (What the pictures bring also tells how fast the connection is.) */
+    private final PlayFirst.Network pictures = new PlayFirst.Network() {
+        @Override
+        public HttpResponse<InputStream> ask(final HttpRequest question) throws Exception {
+            return askHome(question);
+        }
+
+        @Override
+        public InputStream body(final HttpResponse<InputStream> answer) {
+            return films.measure(answer.body());
+        }
+    };
 
     private HttpResponse<InputStream> askHome(final HttpRequest question) throws Exception {
         try {
@@ -1824,17 +1899,33 @@ final class Server {
 
     private void chaptersVtt(final Req r) throws Exception {
         send(r.ex, 200, "text/vtt; charset=utf-8",
-                Dash.chapters(info(r.need("url"), false)).getBytes(StandardCharsets.UTF_8));
+                Dash.chapters(playInfo(r.need("url"))).getBytes(StandardCharsets.UTF_8));
     }
 
+    /** The captions used last, by their addresses (the window fetches a film's before its player does). */
+    private final Map<String, String> captions = Collections.synchronizedMap(new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+            return size() > 8;
+        }
+    });
+
     private void subtitle(final Req r) throws Exception {
-        final StreamInfo i = info(r.need("url"), false);
+        final StreamInfo i = playInfo(r.need("url"));
         final int n = Integer.parseInt(r.need("i"));
         if (n < 0 || n >= i.getSubtitles().size()) {
             throw new IllegalArgumentException("no such captions");
         }
-        final SubtitlesStream s = i.getSubtitles().get(n);
-        final String text = Captions.toVtt(downloader.get(s.getContent()).responseBody());
+        final String from = i.getSubtitles().get(n).getContent();
+        String text = captions.get(from);
+        if (text == null) {
+            final Response a = downloader.get(from);
+            if (a.responseCode() >= 400) {
+                throw new IOException("HTTP " + a.responseCode());
+            }
+            text = Captions.toVtt(a.responseBody());
+            captions.put(from, text);
+        }
         send(r.ex, 200, "text/vtt; charset=utf-8", text.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -2425,6 +2516,7 @@ final class Server {
     void stop() {
         saves.shutdown();
         music.shutdown();
+        films.shutdown();
         home.shutdown();
         upstream.stop();
         phoneSync.shutdown();

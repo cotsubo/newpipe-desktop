@@ -17,7 +17,7 @@ const SETUP = path.join(DIST, `NewPipe-${VERSION}-windows-setup.exe`);
 const INSTALLED = path.join(process.env.LOCALAPPDATA, 'Programs', 'NewPipe');
 const EXE = path.join(INSTALLED, 'NewPipe.exe');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'NewPipe tëst '));
-const CDP = 9333, FEED = 8099, FAMILY = 8098, NEXT = '99.0.0';
+const CDP = 9333, FEED = 8099, FAMILY = 8098, FILMS = 8097, NEXT = '99.0.0';
 const LIST = 'ab'.repeat(16);
 const env = {
   ...process.env, NPD_DATA_DIR: DATA, NPD_UPDATE_FEED: `http://127.0.0.1:${FEED}/latest.json`,
@@ -287,6 +287,53 @@ async function main() {
   await p.run("closePlayer().then(() => post('home/signout', {}))").catch(() => {});
   family.close();
   family.closeAllConnections();
+
+  // ---- Home Media: a film follows its connection. Another made-up server converts it while it
+  // plays, over a line as slow as is wanted (android/home-test/server.py)
+  const converts = spawn('python', [path.join(ROOT, 'android', 'home-test', 'server.py'), String(FILMS)], { stdio: 'ignore' });
+  const line = (bps) => fetch(`http://127.0.0.1:${FILMS}/test/line?bps=${bps}&trip=0.2`).then((x) => x.json());
+  await until(30, () => line(2500000));
+  const moves = `let was = -1;
+    const moves = () => {
+      const v = P.video, at = v.seeking || v.paused || P.player.isBuffering() ? -1 : v.currentTime, on = was >= 0 && at > was && at < was + 1;
+      was = at;
+      return on;
+    };`;
+  const film = await p.run(`(async () => {
+    ${tools} ${moves}
+    await post('home/address', { address: 'http://127.0.0.1:${FILMS}' });
+    await post('home/signin', { user: 'tester', password: 'made up' });
+    location.hash = '#/home/Movies';
+    const card = () => $$('#view a').find((x) => x.href.includes('c'.repeat(32)));
+    await until(card);
+    for (let i = 0; i < 30 && !(await post('home/speed')).known; i++) await wait(300);
+    const t = performance.now();
+    card().click();
+    await until(() => isFilm() && moves());
+    const starts = (performance.now() - t) / 1000;
+    window.filmStops = 0;
+    P.player.addEventListener('buffering', (e) => { if (e.buffering) window.filmStops++; });
+    return { starts, width: P.video.videoWidth, says: ($('#quality-now') || {}).textContent };
+  })()`).catch((e) => ({ error: e.message }));
+  check('a film starts within five seconds, as big as its connection carries', film.starts > 0 && film.starts < 5 && film.width === 854, film);
+  const now = '[P.video.videoWidth, Math.round(P.video.currentTime), window.filmStops]';
+  await line(800000);
+  const slower = await until(70, () => p.run(`P.video.videoWidth < 640 && ${now}`)) || await p.run(now);
+  check('the connection gets slower: a smaller picture, and no stop', slower[0] < 640 && slower[2] === 0, slower);
+  await line(12000000);
+  const faster = await until(70, () => p.run(`P.video.videoWidth > 1200 && ${now}`)) || await p.run(now);
+  check('it gets faster: a better one', faster[0] > 1200 && faster[2] === 0, faster);
+  screenshot('newpipe-windows-film.png');
+  const jump = await p.run(`(async () => {
+    ${tools} ${moves}
+    const t = performance.now();
+    P.video.currentTime = 2700;
+    const plays = await until(moves);
+    return { plays, takes: (performance.now() - t) / 1000, at: P.video.currentTime };
+  })()`).catch((e) => ({ error: e.message }));
+  check('a jump to a place that is not loaded takes no longer than a start', jump.plays && jump.takes < 5 && jump.at > 2699 && jump.at < 2710, jump);
+  await p.run("closePlayer().then(() => post('home/signout', {}))").catch(() => {});
+  converts.kill();
 
   // ---- update from a feed on this computer
   const next = path.join(ROOT, 'build', 'windows', 'next', `NewPipe-${NEXT}-windows-setup.exe`);

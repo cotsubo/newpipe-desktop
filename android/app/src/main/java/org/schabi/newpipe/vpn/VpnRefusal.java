@@ -34,6 +34,7 @@ import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -74,20 +75,27 @@ public final class VpnRefusal {
                 }
             };
 
-    private static WeakReference<Fragment> page = new WeakReference<>(null);
-    private static WeakReference<View> retry = new WeakReference<>(null);
-    @Nullable
-    private static ErrorInfo refusal;       // the last one
-    private static long refusedAt;
     /** The connection that each page's last load began over. */
     private static final Map<Fragment, String> BEGAN = new WeakHashMap<>();
-    @Nullable
-    private static String triedOn;          // the one that the refused page was last loaded over
+    /**
+     * The pages that YouTube refused, each by itself: some addresses are refused everything, and a
+     * video's comments, which load by themselves behind its page, a moment after the video.
+     */
+    private static final Map<Fragment, Refused> REFUSED = new WeakHashMap<>();
     private static boolean soon;            // a look is on its way
     @Nullable
     private static ConnectivityManager.NetworkCallback watch;
 
     private VpnRefusal() {
+    }
+
+    /** What is known of a refused page. (Not the page itself: it would never be forgotten.) */
+    private static final class Refused {
+        private WeakReference<View> retry = new WeakReference<>(null);
+        private ErrorInfo error;            // its last refusal
+        private long at;
+        @Nullable
+        private String triedOn;             // the connection that it was last loaded over
     }
 
     /** What to say of a refusal now (ErrorInfo), or 0: it isn't a VPN's address. */
@@ -120,18 +128,22 @@ public final class VpnRefusal {
             action.setText(proton ? R.string.vpn_open_proton : R.string.vpn_open_settings);
             action.setOnClickListener(v -> openVpn(context, proton));
         }
+        Refused page = REFUSED.get(on);
         if (vpn || isRefusal(error)) {
-            if (error != refusal) {         // (not the same one, on coming back to the page)
-                refusal = error;
-                refusedAt = SystemClock.elapsedRealtime();
-                // (the VPN may have gone on or off while it was loading)
-                triedOn = BEGAN.containsKey(on) ? BEGAN.get(on) : connection(true);
+            if (page == null) {
+                page = new Refused();
+                REFUSED.put(on, page);
             }
-        } else if (page.get() != on || SystemClock.elapsedRealtime() - refusedAt > FOLLOW_MS) {
+            if (error != page.error) {      // (not the same one, on coming back to the page)
+                page.error = error;
+                page.at = SystemClock.elapsedRealtime();
+                // (the VPN may have gone on or off while it was loading)
+                page.triedOn = BEGAN.containsKey(on) ? BEGAN.get(on) : connection(true);
+            }
+        } else if (page == null || SystemClock.elapsedRealtime() - page.at > FOLLOW_MS) {
             return;
         }
-        page = new WeakReference<>(on);
-        retry = new WeakReference<>(again);
+        page.retry = new WeakReference<>(again);
         final BottomSheetBehavior<View> sheet = sheet(on);
         if (sheet != null) {
             sheet.addBottomSheetCallback(UNFOLDED);         // (it takes the same one only once)
@@ -160,25 +172,32 @@ public final class VpnRefusal {
         });
     }
 
-    /** Another connection than the page was last loaded over: load it again. */
+    /** Another connection than a page that is open was last loaded over: load it again. */
     private static void look() {
         soon = false;
-        final Fragment on = page.get();
-        final View again = retry.get();
-        if (on == null || again == null) {
-            stopWatching();
-            return;
-        }
-        final BottomSheetBehavior<View> sheet = sheet(on);
-        final boolean open = on.isResumed() && again.isShown()
-                && (sheet == null || sheet.getState() == BottomSheetBehavior.STATE_EXPANDED);
         final String now = connection(false);
-        // (refused over a connection that Android calls unchecked: it is the same one, and some
-        // never get checked, so trying it again would go on for ever)
-        if (open && now != null && !now.equals(triedOn) && !now.equals(triedOn + UNCHECKED)) {
-            Log.i(TAG, "loading again: " + now + ", not " + triedOn);
-            triedOn = now;
-            again.performClick();
+        boolean any = false;
+        for (final Fragment on : new ArrayList<>(REFUSED.keySet())) {
+            final Refused page = REFUSED.get(on);
+            final View again = page == null ? null : page.retry.get();
+            if (again == null) {
+                continue;
+            }
+            any = true;
+            final BottomSheetBehavior<View> sheet = sheet(on);
+            final boolean open = on.isResumed() && again.isShown()
+                    && (sheet == null || sheet.getState() == BottomSheetBehavior.STATE_EXPANDED);
+            // (refused over a connection that Android calls unchecked: it is the same one, and
+            // some never get checked, so trying it again would go on for ever)
+            if (open && now != null && !now.equals(page.triedOn)
+                    && !now.equals(page.triedOn + UNCHECKED)) {
+                Log.i(TAG, "loading again: " + now + ", not " + page.triedOn);
+                page.triedOn = now;
+                again.performClick();
+            }
+        }
+        if (!any) {
+            stopWatching();
         }
     }
 
@@ -292,6 +311,6 @@ public final class VpnRefusal {
             cm.unregisterNetworkCallback(watch);
         }
         watch = null;
-        refusal = null;
+        REFUSED.clear();
     }
 }

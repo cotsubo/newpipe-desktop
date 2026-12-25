@@ -25,6 +25,7 @@ import org.schabi.newpipe.extractor.stream.VideoStream;
 import org.schabi.newpipe.extractor.utils.Utils;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URL;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -32,6 +33,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.function.Consumer;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -61,6 +65,8 @@ public class HomeStreamExtractor extends StreamExtractor {
     static final int AUDIO_BPS = 160_000;
     /** The converted sound-only copy. */
     private static final int SOUND_BPS = 128_000;
+    /** How long an answer that was asked for early is good. */
+    private static final long EARLY_NS = 10_000_000_000L;
     private static final Set<String> PHONE_VIDEO = Set.of("h264", "hevc", "av1", "vp9", "vp8");
     private static final Set<String> PHONE_AUDIO = Set.of(
             "aac", "mp3", "opus", "flac", "vorbis", "alac", "mp2");
@@ -87,6 +93,11 @@ public class HomeStreamExtractor extends StreamExtractor {
 
     @Nullable
     private static volatile Opened opened;
+    /** Hears of songs that were looked up; null while they come with their albums. */
+    @Nullable
+    private static volatile Consumer<String> songs;
+    @Nullable
+    private static volatile Early early;
 
     private JsonObject item;
     @Nullable
@@ -105,6 +116,76 @@ public class HomeStreamExtractor extends StreamExtractor {
         opened = what;
     }
 
+    /**
+     * From now on a song is looked up without the others of its album: hundreds, sometimes, and
+     * all it takes to play this one waits for them. {@link #album} has them, for later.
+     *
+     * @param found gets the server's id of each when it is here (on the thread that loads it)
+     */
+    public static void songsAlone(@Nonnull final Consumer<String> found) {
+        songs = found;
+    }
+
+    /** An item's page that was asked for before NewPipe did. */
+    private static final class Early {
+        final String id;
+        final long at = System.nanoTime();
+        final FutureTask<JsonObject> page;
+
+        Early(final String id) {
+            this.id = id;
+            this.page = new FutureTask<>(() -> about(id));
+        }
+    }
+
+    /** Looks up what NewPipe will look up in a moment: it gets that answer. (Network.) */
+    public static void ask(@Nonnull final String id) {
+        final Early e = new Early(id);
+        early = e;
+        e.page.run();
+    }
+
+    private static JsonObject page(final String id) throws IOException, ExtractionException {
+        final Early e = early;
+        if (e != null && e.id.equalsIgnoreCase(id) && System.nanoTime() - e.at < EARLY_NS) {
+            early = null;
+            try {
+                return e.page.get();
+            } catch (final InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("not wanted any more");
+            } catch (final ExecutionException failed) {
+                if (failed.getCause() instanceof IOException) {
+                    throw (IOException) failed.getCause();
+                } else if (failed.getCause() instanceof ExtractionException) {
+                    throw (ExtractionException) failed.getCause();
+                }
+            }
+        }
+        return about(id);
+    }
+
+    /** Where the file of a song is, by its id alone. (Network.) */
+    @Nonnull
+    public static String fileOf(@Nonnull final String id) throws ExtractionException {
+        return file(HomeMediaConfig.address(), id, id);
+    }
+
+    private static String file(final String base, final String id, final String source) {
+        return base + "/Audio/" + id + "/stream?static=true&MediaSourceId=" + source + common();
+    }
+
+    /** What comes after a song on its album, then what came before; nothing for a film. */
+    @Nonnull
+    public static List<InfoItem> album(@Nonnull final StreamingService homeMedia,
+                                       @Nonnull final String page)
+            throws IOException, ExtractionException {
+        final HomeStreamExtractor song = (HomeStreamExtractor) homeMedia.getStreamExtractor(page);
+        song.fetchPage();
+        return HomeItems.isAudio(song.item) ? new ArrayList<>(song.related().getItems())
+                : new ArrayList<>();
+    }
+
     @Override
     public void onFetchPage(@Nonnull final Downloader downloader)
             throws IOException, ExtractionException {
@@ -117,6 +198,10 @@ public class HomeStreamExtractor extends StreamExtractor {
         final JsonArray sources = item.getArray("MediaSources");
         source = sources == null || sources.isEmpty() ? null : sources.getObject(0);
         final JsonObject video = firstStream("Video");
+        final Consumer<String> found = songs;
+        if (found != null && HomeItems.isAudio(item)) {
+            found.accept(getIdQuiet());
+        }
         final HomeFilm film = source == null || HomeItems.isAudio(item) ? null
                 : HomeFilm.of(item, source, video, defaultAudio());
         if (film == null) {
@@ -134,7 +219,7 @@ public class HomeStreamExtractor extends StreamExtractor {
 
     /** What the server says about it, its files included. (NewPipe Desktop knows it by then.) */
     JsonObject about() throws IOException, ExtractionException {
-        return about(getId());
+        return page(getId());
     }
 
     static JsonObject about(final String id) throws IOException, ExtractionException {
@@ -321,8 +406,7 @@ public class HomeStreamExtractor extends StreamExtractor {
             if (format != null) {      // a song or audiobook file the phone plays as it is
                 list.add(new AudioStream.Builder()
                         .setId("original-" + Math.max(audio.getInt("BitRate", 0), 1))
-                        .setContent(base + "/Audio/" + getIdQuiet() + "/stream?static=true"
-                                + "&MediaSourceId=" + source.getString("Id") + common(), true)
+                        .setContent(file(base, getIdQuiet(), source.getString("Id")), true)
                         .setMediaFormat(format)
                         .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
                         .setAverageBitrate(audio.getInt("BitRate", 0) / 1000)
@@ -383,6 +467,10 @@ public class HomeStreamExtractor extends StreamExtractor {
     @Override
     public InfoItemsCollector<? extends InfoItem, ? extends InfoItemExtractor> getRelatedItems()
             throws IOException, ExtractionException {
+        return songs != null && HomeItems.isAudio(item) ? null : related();
+    }
+
+    private StreamInfoItemsCollector related() throws IOException, ExtractionException {
         final StreamInfoItemsCollector collector = new StreamInfoItemsCollector(getServiceId());
         final String uid = HomeMediaConfig.userId();
         final String type = item.getString("Type", "");

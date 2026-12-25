@@ -10,8 +10,9 @@ NewPipe Sync is the official [NewPipe](https://github.com/TeamNewPipe/NewPipe) w
   about five seconds, in a picture that follows the connection instead of stopping to load; a size you
   pick yourself plays with **Smart Play** (waits first, then no pauses).
 - **Smart shuffle** on every playlist, and in the player's shuffle button (below).
-- **The next three songs of a queue load ahead**, so they play on when the connection drops
-  (below).
+- **A song starts with its first seconds**, also on a slow connection: pictures and everything else
+  come after them (below). The next three songs of a queue load ahead, so they play on when the
+  connection drops.
 - **Music player** (☰ → Music player): a music player in the style of Spotify, with mixes made for you
   for right now and for the season, your songs sorted into genres, and Now Playing (below).
 - Long-press menus that fit what you hold (no "Show channel details" on a movie; below).
@@ -388,8 +389,43 @@ made-up connections; with `table` it prints them all). `home-test/films.sh` play
 on an emulator, over a connection that gets slower and faster and is gone for a while
 (`home-test/server.py` is the server and the connection; GitHub runs it).
 
-**Smart Play** (Settings → Home media, on by default) is for a size you pick yourself (and songs, and
-films in the background): it downloads ahead of the player into a cache
+**Songs** (from 0.29.3-sync.27, `SongPlay`) are heard as soon as their first seconds are here. What a
+song brings along that isn't sound comes after them:
+
+- *A tap* in the music player asks for the song's page and its file at once, side by side, while the
+  player is still being made. (A song that the queue comes to, or whose page you open, is asked for
+  as soon as it is looked up. And what the phone has kept of songs is looked through when the music
+  player opens, not at the tap.)
+- *Looking it up* asks for the song alone. NewPipe looks up a song together with all others of its
+  album (for "Up next", and for its auto-queue at the end of a queue) and with the songs before and
+  after it: now the album comes when the song plays, and its neighbours once it is looked up itself.
+- *Its file* comes in the order the player needs it (`HomeSongFile`). A song saved from YouTube has
+  the list of its sounds at the end of the file, and inside that its cover, often bigger than the
+  list. Three things are asked for: the first three seconds; the list, as soon as the first bytes say
+  where it is; the rest, when those two are here. The cover stays on the server: the player gets
+  empty bytes in its place, so everything else is where it was. MP3 and FLAC files have their cover
+  before the sound: there the rest is asked for from behind it.
+- *The player gets every byte when it arrives* and the phone keeps it, for the next time. (Smart Play,
+  below, hands it nothing before it has two megabytes, which is most of a song; songs still play that
+  way on a connection slower than the song itself.)
+- *The connection is the song's* until ten seconds of it are loaded, fifteen seconds at most: the
+  song before stops loading, the next ones wait, and so do the pictures. Pictures that are on their
+  way when you tap a song are given up, and asked for again after that. (So are YouTube's, also with
+  a song from YouTube. Its neighbours in the queue are looked up after it, too.)
+- *NewPipe's page of the song*, which it makes for the bar at the bottom of its main screen when a
+  player starts, is made once the song is heard, when the music player is in front of that screen.
+  It kept the main thread busy just when the song was to begin.
+- *Where the server is* the app looks up again every two minutes. A tap no longer waits for that: it
+  goes where the server was, as long as the phone is on the same network, and that is checked on the
+  side (`HomeMediaConfig.address`).
+- *Skipping* on through songs drops what the one before was still asking for. Until sync.26 the app
+  took such a dropped question for a lost connection, and looked for the server again each time.
+
+`home-test/songs.py` times all of that with the APK on an emulator, over connections of 2.5 and 0.8
+Mbit/s and one like the Wi-Fi at home (GitHub runs it; `--measure` prints what was loaded when).
+
+**Smart Play** (Settings → Home media, on by default) is for a size you pick yourself (and films in
+the background): it downloads ahead of the player into a cache
 on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded (its reads
 wait for the download, so nothing is fetched twice). Like the web app, it **pauses** the player
 until the download will stay ahead to the end, says how long, and presses play itself: with r =
@@ -427,9 +463,9 @@ it, and Tailscale is one: with Tailscale *and* mobile data on during an outage, 
 off (the app says so).
 
 Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer),
-`home-test/films.sh` (above) and
+`home-test/films.sh` and `home-test/songs.py` (above) and
 `home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall, with a film and
-a queue of songs; GitHub runs both).
+a queue of songs; GitHub runs them all).
 
 Testing on this laptop's emulator (no phone needed): an Android SDK with an emulator image in
 `~/.local/opt/android-sdk` (AVD `npsync`), started with `-dns-server 100.100.100.100` so it
@@ -470,8 +506,9 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `extractor/*.patch` | our fixes to NewPipe Extractor (applied to a copy of the version NewPipe uses) |
 | `extractor/home/` | Home Media: the extractor service (copied into that same copy) |
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
-| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, films in Auto, Smart Play, saving (and its bars) and the move/add menus |
+| `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, films in Auto, songs, Smart Play, saving (and its bars) and the move/add menus |
 | `home-test/films.sh` | plays films in Auto with the APK on an emulator, over a connection that is slow, slower, fast and gone, one film after the other (CI runs it) |
+| `home-test/songs.py` | how soon a song is heard, with the APK on an emulator over slow connections (CI runs it) |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |
 | `app/src/main/…/music/` | the music player: the sorting, holidays, patterns and mixes (plain Java), its screens, the play log |
@@ -510,6 +547,8 @@ the page after the ones on screen (NewPipe hands it the first page's next page, 
 scrolling played those pages twice); adds Music to the menu and its three screens to the
 manifest, has `Player.updateMetadataWith` tell the music player what started (`PlayLog`),
 has `MediaSourceManager` look up the next three songs and `LoadController` load them (`QueueAhead`),
+has it look up the song to play before the ones next to it, and `RelatedItemsFragment` and `Player`
+get a Home Media song's album once it plays (`SongPlay`),
 has `ErrorInfo` and `ErrorPanelHelper` explain a refused VPN (`VpnRefusal`; Proton VPN's package is
 named under `<queries>` in the manifest, so Android says whether it is there); fits the long-press
 menus (`InfoItemDialog.Builder.create()`, `QueueItemMenuUtil`, the

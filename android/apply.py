@@ -233,6 +233,7 @@ def main():
     add_music(np, edit)
     load_queue_ahead(np, edit)
     play_films_in_auto(np, edit)
+    start_songs_at_once(np, edit)
     explain_refused_vpn(np, edit)
     fit_menus(np, edit)
 
@@ -1155,11 +1156,12 @@ def load_queue_ahead(np, edit):
          "        for (final PlayQueueItem item : itemsToLoad.neighbors) {\n"
          "            maybeLoadItem(item);\n"
          "        }\n",
-         "        for (final PlayQueueItem item : itemsToLoad.neighbors) {\n"
-         "            maybeLoadItem(item);\n"
-         "        }\n"
-         "        // NewPipe Sync: the next songs too, once the one to play now has been looked up\n"
+         "        // NewPipe Sync: the one to play now is looked up first; then the ones next to it, and\n"
+         "        // the next songs\n"
          "        if (!isCorrectionNeeded(itemsToLoad.center)) {\n"
+         "            for (final PlayQueueItem item : itemsToLoad.neighbors) {\n"
+         "                maybeLoadItem(item);\n"
+         "            }\n"
          "            for (final PlayQueueItem item : org.schabi.newpipe.music.QueueAhead\n"
          "                    .next(playbackListener, playQueue)) {\n"
          "                maybeLoadItem(item);\n"
@@ -1361,6 +1363,40 @@ def play_films_in_auto(np, edit):
          "        // NewPipe Sync: a film opened from the history, say\n"
          f"        {film}FilmPlay.opened(info.getServiceId());\n"
          "        setInitialData(info.getServiceId(), info.getOriginalUrl(), info.getName(), playQueue);\n")
+
+
+def start_songs_at_once(np, edit):
+    """A song is heard as soon as its first seconds are here (android/app/.../homemedia/SongPlay):
+    what isn't sound waits until they are. That is the pictures, NewPipe's page of the song behind
+    the music player, and of a song from Home Media the others of its album, which NewPipe looks up
+    with it for "Up next" and its auto-queue."""
+    java = "app/src/main/java/org/schabi/newpipe/"
+    song = "org.schabi.newpipe.homemedia.SongPlay"
+    edit(java + "MainActivity.java",
+         "                            && PlayerHolder.getInstance().isPlayerOpen()) {\n"
+         "                        openMiniPlayerIfMissing();\n",
+         "                            && PlayerHolder.getInstance().isPlayerOpen()) {\n"
+         "                        // NewPipe Sync: as long as nobody sees it, the song comes first\n"
+         f"                        {song}.onceHeard(getLifecycle(), () -> {{\n"
+         "                            if (!isDestroyed()) {\n"
+         "                                openMiniPlayerUponPlayerStarted();\n"
+         "                            }\n"
+         "                        });\n")
+    edit(java + "player/playback/MediaSourceManager.java",
+         "        maybeLoadItem(itemsToLoad.center);\n",
+         f"        {song}.turnOf(playbackListener, itemsToLoad.center);\n"
+         "        maybeLoadItem(itemsToLoad.center);\n")
+    edit(java + "fragments/list/videos/RelatedItemsFragment.java",
+         "        return Single.fromCallable(() -> relatedItemsInfo);\n",
+         "        // NewPipe Sync: next to a song the others of its album, once it plays\n"
+         "        return Single.fromCallable(() ->\n"
+         f"                {song}.upNext(relatedItemsInfo));\n")
+    edit(java + "player/Player.java",
+         "        // auto queue when starting playback on the last item when not repeating\n",
+         "        // NewPipe Sync: after a song comes its album, which is here once the song plays\n"
+         f"        {song}.album(info, () -> getCurrentStreamInfo()\n"
+         "                .filter(now -> now == info).ifPresent(this::maybeAutoQueueNextStream));\n"
+         "        // auto queue when starting playback on the last item when not repeating\n")
 
 
 def explain_refused_vpn(np, edit):

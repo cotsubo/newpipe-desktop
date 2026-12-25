@@ -87,6 +87,7 @@ public final class HomeNetworkTest {
     private static final class Device extends HomeNetwork.Computer {
         volatile boolean wifi = true;
         volatile String obstacle;
+        volatile boolean notices;
         final List<String> kept = Collections.synchronizedList(new ArrayList<>());
 
         @Override
@@ -120,6 +121,11 @@ public final class HomeNetworkTest {
         @Override
         public String obstacle() {
             return obstacle;
+        }
+
+        @Override
+        public boolean noticesChanges() {
+            return notices;
         }
     }
 
@@ -230,6 +236,74 @@ public final class HomeNetworkTest {
         check("nobody there: said so", why().startsWith("Can't reach"), true);
         check("nobody there: soon", System.currentTimeMillis() - t < 4500, true);
         me.wifi = true;
+
+        // you skip a song while it is looked up: the server isn't lost by that
+        fresh(away, home);
+        HomeMediaConfig.address();
+        home.slowMs = 400;
+        final int looks = home.asked.get();
+        final Thread skipped = new Thread(() -> {
+            try {
+                HomeMediaConfig.getJson("/Items/1");
+                failed++;
+                System.out.println("FAIL a skipped song was looked up to the end");
+            } catch (final Exception e) {
+                // that's it
+            }
+        });
+        skipped.start();
+        Thread.sleep(100);
+        skipped.interrupt();
+        skipped.join();
+        home.slowMs = 0;
+        check("a skipped song: asked for once", home.asked.get() - looks, 1);
+        HomeMediaConfig.getJson("/Items/2");
+        check("… and nobody looks for the server again", home.asked.get() - looks, 2);
+        // … nor is it gone for the others when the one who looks for it is skipped
+        fresh(away, home);
+        home.slowMs = 400;
+        away.slowMs = 400;
+        final Thread looking = new Thread(HomeNetworkTest::why);
+        looking.start();
+        Thread.sleep(100);
+        final Thread waits = new Thread(looking::interrupt);
+        waits.start();
+        check("… also while it is looked for", why(), "reached " + home.base);
+        looking.join();
+        home.slowMs = 0;
+        away.slowMs = 0;
+
+        // it was found a while ago: a phone, which notices when its network changes, goes there at
+        // once, and looks on the side whether there is a better way now
+        me.notices = true;
+        home.stop();
+        fresh(away, home);
+        check("home isn't up yet: Tailscale", HomeMediaConfig.address(), away.base);
+        home.start();
+        HomeMediaConfig.chosenAt -= 150_000;
+        away.slowMs = 300;
+        t = System.currentTimeMillis();
+        check("after a while: where it was", HomeMediaConfig.address(), away.base);
+        check("after a while: at once", System.currentTimeMillis() - t < 100, true);
+        for (int i = 0; i < 40 && !HomeMediaConfig.overLan(); i++) {
+            Thread.sleep(50);
+        }
+        check("… and home from then on", HomeMediaConfig.address(), home.base);
+        final int found = home.asked.get();
+        HomeMediaConfig.address();
+        check("… which holds for two minutes", home.asked.get(), found);
+        HomeMediaConfig.chosenAt -= 150_000;
+        home.slowMs = 300;
+        t = System.currentTimeMillis();
+        check("who needs to know that it is there", HomeMediaConfig.reach(), home.base);
+        check("… waits for the answer", System.currentTimeMillis() - t >= 290, true);
+        me.notices = false;
+        HomeMediaConfig.chosenAt -= 150_000;
+        t = System.currentTimeMillis();
+        HomeMediaConfig.address();
+        check("a computer looks first", System.currentTimeMillis() - t >= 290, true);
+        home.slowMs = 0;
+        away.slowMs = 0;
 
         // many ask at once (a page of pictures): one looks
         fresh(away, home);

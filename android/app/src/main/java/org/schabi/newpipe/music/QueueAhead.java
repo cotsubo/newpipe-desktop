@@ -61,7 +61,7 @@ public final class QueueAhead {
             return songs;
         }
         final Player player = (Player) listener;
-        if (!player.isAudioOnly() && now.getStreamType() != StreamType.AUDIO_STREAM) {
+        if (!isSound(player, now)) {
             return songs;
         }
         final List<PlayQueueItem> all = queue.getStreams();
@@ -75,6 +75,13 @@ public final class QueueAhead {
         }
         Log.i(TAG, songs.size() + " songs after " + (queue.getIndex() + 1) + " of " + all.size());
         return songs;
+    }
+
+    /** Whether that one plays without a picture. */
+    public static boolean isSound(@NonNull final PlaybackListener listener,
+                                  @NonNull final PlayQueueItem item) {
+        return item.getStreamType() == StreamType.AUDIO_STREAM
+                || listener instanceof Player && ((Player) listener).isAudioOnly();
     }
 
     /** Which places of the queue come after {@code index}, once more from the top if it repeats. */

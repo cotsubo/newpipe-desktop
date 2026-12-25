@@ -139,7 +139,7 @@ public final class OfflineSwitch implements Application.ActivityLifecycleCallbac
         new Thread(() -> {
             boolean there = false;
             try {
-                HomeMediaConfig.address();
+                HomeMediaConfig.reach();
                 there = true;
             } catch (final ExtractionException | RuntimeException e) {
                 Log.i(TAG, "the internet is out, and so is the server: " + e.getMessage());

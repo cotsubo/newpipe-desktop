@@ -58,6 +58,11 @@ public final class HomeNetwork {
 
         /** What keeps this device off it, in words for the user; null when nothing does. */
         String obstacle();
+
+        /** Whether it says so when it joins or leaves one (HomeMediaConfig.networkChanged). */
+        default boolean noticesChanges() {
+            return false;
+        }
     }
 
     /** A computer: the system sends each connection the right way by itself. */

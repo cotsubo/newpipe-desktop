@@ -23,6 +23,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import org.schabi.newpipe.R;
+import org.schabi.newpipe.homemedia.SongPlay;
 import org.schabi.newpipe.player.Player;
 import org.schabi.newpipe.player.playqueue.PlayQueueItem;
 import org.schabi.newpipe.util.ServiceHelper;
@@ -68,6 +69,7 @@ public final class MusicActivity extends AppCompatActivity {
     protected void onCreate(@Nullable final Bundle savedInstanceState) {
         ThemeHelper.setTheme(this, ServiceHelper.getSelectedServiceId(this));
         super.onCreate(savedInstanceState);
+        SongPlay.ready();
         final LinearLayout root = MusicUi.screen(this, "Music");
         final FrameLayout body = new FrameLayout(this);
         final ScrollView scroll = new ScrollView(this);

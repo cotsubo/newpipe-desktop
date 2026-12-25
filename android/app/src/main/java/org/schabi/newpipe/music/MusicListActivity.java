@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.schabi.newpipe.R;
+import org.schabi.newpipe.homemedia.SongPlay;
 import org.schabi.newpipe.util.Localization;
 import org.schabi.newpipe.util.ServiceHelper;
 import org.schabi.newpipe.util.ThemeHelper;
@@ -84,6 +85,7 @@ public final class MusicListActivity extends AppCompatActivity {
     protected void onCreate(@Nullable final Bundle savedInstanceState) {
         ThemeHelper.setTheme(this, ServiceHelper.getSelectedServiceId(this));
         super.onCreate(savedInstanceState);
+        SongPlay.ready();
         kind = getIntent().getStringExtra(EXTRA_KIND);
         key = getIntent().getStringExtra(EXTRA_KEY);
         title = getIntent().getStringExtra(EXTRA_TITLE);

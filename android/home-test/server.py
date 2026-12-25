@@ -11,7 +11,8 @@ file is said to be that big, with /test/stopped?at=1800 the long one was watched
 another device, and with /test/short?seconds=4 there is that much less of it than the server
 says. The long one has subtitles; with /test/captions?wait=20 it takes the server that long to
 find them, and with &fail=1 it can't. With /test/page?kb=90 pictures are as big as real ones, and
-there are ten films like each one.
+there are ten films like each one. With /test/saved?on=1 the songs are as those saved from YouTube
+(saved()), and with /test/album?songs=400 there are that many of them, on one album.
 
 One of the films is long, and its original is nothing to play as it is: the server converts it
 while it plays (pieces.py). /test/line?bps=2500000&trip=0.2 makes the connection that slow (bps=0:
@@ -20,13 +21,19 @@ seconds of film a second it makes in these sizes; /test/film lists the pieces as
 
     python3 android/home-test/server.py PORT [--discovery]
 
-/test/log lists the requests so far (one per line; with "+token" when signed in).
+/test/log lists the requests so far (one per line; with "+token" when signed in), /test/times
+those since it was asked last: when each began and ended, which part of a file it was for, and how
+much of the answer went out.
 """
+import gzip
+import hashlib
 import json
 import os
 import pathlib
+import random
 import re
 import socket
+import struct
 import sys
 import threading
 import time
@@ -39,6 +46,46 @@ import pieces
 HERE = pathlib.Path(__file__).resolve().parent
 FILM = (HERE / "film.mp4").read_bytes()
 SONG = (HERE / "song.m4a").read_bytes()     # 150 seconds of a made-up tune
+
+
+def boxes(b, at, end):
+    """The boxes of an MP4 file (or of a box): type, start, end."""
+    while at + 8 <= end:
+        size = struct.unpack(">I", b[at:at + 4])[0]
+        yield b[at + 4:at + 8].decode("latin1"), at, at + size
+        at += size
+
+
+def box(kind, *inside):
+    data = b"".join(inside)
+    return struct.pack(">I", len(data) + 8) + kind + data
+
+
+def saved(song, bps=127_000, cover=95_000):
+    """The song as those that were saved from YouTube are: its index ("moov") comes after the
+    sound ("mdat"), with the cover at its end, and it has that many bits per second (between its
+    pieces of sound lies what nobody plays)."""
+    top = {kind: song[a:b] for kind, a, b in boxes(song, 0, len(song))}
+    end = next(b for kind, a, b in boxes(song, 0, len(song)) if kind == "mdat")
+    index = b"".join(top["moov"][a:b] for kind, a, b in boxes(top["moov"], 8, len(top["moov"]))
+                     if kind != "udta")
+    table = index.index(b"stco") + 8             # where each piece of the sound begins
+    count = struct.unpack(">I", index[table:table + 4])[0]
+    were = struct.unpack(f">{count}I", index[table + 4:table + 4 + 4 * count])
+    room = max(0, SONG_SECONDS * bps // 8 - (end - were[0])) // count
+    at, sound, are = len(top["ftyp"]) + 8, [], []
+    for a, b in zip(were, were[1:] + (end,)):
+        are.append(at)
+        sound.append(song[a:b] + bytes(room))
+        at += len(sound[-1])
+    index = index[:table + 4] + struct.pack(f">{count}I", *are) + index[table + 4 + 4 * count:]
+    picture = box(b"data", struct.pack(">II", 13, 0), random.Random(7).randbytes(cover))
+    tags = box(b"udta", box(b"meta", bytes(4), box(b"ilst", box(b"covr", picture))))
+    return top["ftyp"] + box(b"mdat", *sound) + box(b"moov", index, tags)
+
+
+SONG_SECONDS = 150
+SAVED = saved(SONG)
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 FILM_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TITLE = "Snowed In"
@@ -48,11 +95,13 @@ LONG_TITLE = "The Long Way Home"
 LONG_SECONDS = 99 * 60 + 7.5
 LINE = pieces.Line()
 CONVERSIONS = pieces.Conversions()
-SONG_SECONDS = 150
+ALBUM = "ab" * 16
 SONGS = {f"{n:x}" * 32: f"Test Song {n}" for n in range(1, 7)}
 STATE = {"internet": True, "songs": True, "films": True, "refuse": False, "convert": False,
-         "own": 100_000, "stopped": 0, "short": 0, "wait": 0, "fail": False, "page": 0}
+         "own": 100_000, "stopped": 0, "short": 0, "wait": 0, "fail": False, "page": 0,
+         "saved": False}
 LOG = []
+TIMES = []
 CAPTIONS = b"WEBVTT\n\n" + b"\n".join(
     b"%02d:%02d:%02d.000 --> %02d:%02d:%02d.900\nAt %d:%02d:%02d\n" % ((s // 3600, s // 60 % 60, s % 60) * 3)
     for s in range(0, 99 * 60))
@@ -111,16 +160,26 @@ def song(item):
         "Id": item, "Name": SONGS[item], "SortName": SONGS[item].lower(), "Type": "Audio",
         "MediaType": "Audio", "IsFolder": False, "ProductionYear": 2026, "Genres": ["Folk"],
         "Artists": ["The Stand-ins"], "AlbumArtist": "The Stand-ins", "Album": "Made Up",
-        "AlbumId": "ab" * 16, "IndexNumber": int(item[0], 16),
+        "AlbumId": ALBUM, "IndexNumber": int(SONGS[item].split()[-1]),
         "RunTimeTicks": SONG_SECONDS * 10_000_000, "DateCreated": "2026-12-01T00:00:00.0000000Z",
         "ImageTags": {"Primary": "p"}, "UserData": {"PlaybackPositionTicks": 0, "PlayCount": 0},
         "MediaSources": [{
-            "Id": item, "Container": "m4a", "Size": len(SONG),
+            "Id": item, "Container": "m4a", "Size": len(SAVED if STATE["saved"] else SONG),
             "Path": f"/srv/media/music/{SONGS[item]}.m4a",
             "RunTimeTicks": SONG_SECONDS * 10_000_000,
             "MediaStreams": [{"Type": "Audio", "Index": 0, "Codec": "aac", "BitRate": 127_000,
                               "Channels": 1, "SampleRate": 22_050}]}],
     }
+
+
+def listed(item):
+    """A song as it is in a list: without what is known of its file, but with all the names the
+    server has for things, which make a long list a big one."""
+    names = [hashlib.md5(f"{item} {n}".encode()).hexdigest() for n in range(3)]
+    return {**{k: v for k, v in song(item).items() if k != "MediaSources"},
+            "ServerId": SERVER_ID, "ImageTags": {"Primary": names[0]},
+            "ImageBlurHashes": {"Primary": {names[0]: names[1][:28]}},
+            "ArtistItems": [{"Name": "The Stand-ins", "Id": names[2]}]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -132,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", kind="application/json", extra=()):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
+            if len(body) > 1000 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body, extra = gzip.compress(body), [("Content-Encoding", "gzip")]
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -139,7 +200,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
-            LINE.send(self.wfile.write, body)
+            LINE.send(self.goes, body)
+
+    def goes(self, data):
+        self.wfile.write(data)
+        self.time["sent"] += len(data)
 
     def answer(self):
         said = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -148,6 +213,16 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         if p.startswith("/test/"):
             return self.test(p, q)
+        self.time = {"at": round(time.time(), 3), "until": None, "sent": 0,
+                     "what": f"{self.command} {p}", "of": (self.headers.get("Range") or "")[6:],
+                     "asked": {k: q[k] for k in ("limit", "parentid", "searchterm") if k in q}}
+        TIMES.append(self.time)
+        try:
+            self.serve(p, q, said)
+        finally:
+            self.time["until"] = round(time.time(), 3)
+
+    def serve(self, p, q, said):
         LINE.wait(500)
         time.sleep(LINE.trip)
         if p == "/generate_204":
@@ -173,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             if not STATE["songs"]:
                 self.close_connection = True      # hangs up without an answer
                 return
-            return self.file(SONG, "audio/mp4")
+            return self.file(SAVED if STATE["saved"] else SONG, "audio/mp4")
         if p.startswith("/Videos/") and self.command != "DELETE" and not STATE["films"]:
             self.close_connection = True
             return
@@ -201,13 +276,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, song(p[7:]))
         if p == "/Playback/BitrateTest":
             return self.send(200, bytes(int(q.get("size", 1000))), "application/octet-stream")
+        if p == "/Items" and q.get("parentid") == ALBUM:
+            items = [listed(s) for s in SONGS][:int(q.get("limit", len(SONGS)))]
+            return self.send(200, {"Items": items, "TotalRecordCount": len(SONGS)})
         if p == "/Items":
             types = q.get("includeitemtypes", "Movie")
             term = q.get("searchterm", "").lower()
             films = [f() for f in FILMS.values()] if "Movie" in types else []
             items = [f for f in films if term in f["Name"].lower()]
             if "Audio" in types.split(","):
-                items += [song(s) for s in SONGS if term in SONGS[s].lower()]
+                items += [listed(s) for s in SONGS if term in SONGS[s].lower()]
             return self.send(200, {"Items": items if q.get("limit") != "0" else [],
                                    "TotalRecordCount": len(items)})
         if p.startswith("/Sessions/"):
@@ -220,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
     def test(self, p, q):
         if p == "/test/internet":
             STATE["internet"] = q.get("on") == "1"
-        if p in ("/test/songs", "/test/films", "/test/refuse", "/test/convert"):
+        if p in ("/test/songs", "/test/films", "/test/refuse", "/test/convert", "/test/saved"):
             STATE[p[6:]] = q.get("on") == "1"
         if p == "/test/own":
             STATE["own"] = int(q.get("bps", 100_000))
@@ -243,6 +321,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.plain({"pieces": CONVERSIONS.log, "converting": list(CONVERSIONS.all),
                                "stopped": CONVERSIONS.stopped, "runs": CONVERSIONS.runs,
                                "again": CONVERSIONS.again})
+        if p == "/test/album":
+            for n in range(7, int(q["songs"]) + 1):
+                SONGS[hashlib.md5(f"song {n}".encode()).hexdigest()] = f"Test Song {n}"
+        if p == "/test/times":
+            now, TIMES[:] = TIMES[:], []
+            return self.plain(now)
         if p == "/test/log":
             return self.plain("\n".join(LOG).encode(), "text/plain")
         return self.plain(STATE)

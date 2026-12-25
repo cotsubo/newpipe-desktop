@@ -33,6 +33,10 @@ public final class MusicTest {
         seasons();
         mixes();
         patterns();
+        radioAsks();
+        radioTakes();
+        radioPlaces();
+        radioPlayed();
         if (failures > 0) {
             System.out.println(failures + " of " + checks + " checks FAILED");
             System.exit(1);
@@ -486,6 +490,253 @@ public final class MusicTest {
         // the transitions you make are learned
         check(p.transition("hymns", "hymns") > 0 || p.transition("rock", "rock") > 0,
                 "what follows what is learned");
+    }
+
+    private static void radioAsks() {
+        for (final String key : List.of("now", "christmas", "easter", "genre:worship")) {
+            check(MusicRadio.isRadio(key), key + " is a mix the app makes up");
+        }
+        for (final String key : List.of("rediscover", "recent", "")) {
+            check(!MusicRadio.isRadio(key), key + " is only your own songs");
+        }
+        final List<MusicSong> coming = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            coming.add(one(song("Alan Jackson - Song Number " + i, "Alan Jackson", 200)));
+        }
+        coming.add(one(song("George Strait - Amarillo By Morning", "George Strait", 175)));
+        coming.add(one(song("Chris Tomlin - How Great Is Our God", "Chris Tomlin", 260)));
+        final MusicSong playing = one(song("Johnny Cash - Ring of Fire", "Johnny Cash", 160));
+        for (int i = 0; i < 20; i++) {
+            final List<MusicSong> seeds = MusicRadio.seeds(playing, coming, new Random(i));
+            check(seeds.get(0) == playing, "the song playing is asked about first");
+            check(seeds.contains(coming.get(31)), "and one of every other genre: " + seeds);
+            check(seeds.contains(coming.get(30)), "and other artists: " + seeds);
+            check(seeds.size() <= MusicRadio.MOST_SEEDS, "but few: " + seeds.size());
+            check(new HashSet<>(seeds).size() == seeds.size(), "each once");
+        }
+        check(MusicRadio.seeds(playing, List.of(), new Random(1)).equals(List.of(playing)),
+                "a song alone is asked about alone");
+
+        // Home Media's songs are looked for by name
+        final MusicSong home = new MusicSong(5, "https://server.example/1",
+                "Drive (For Daddy Gene)", "Alan Jackson");
+        home.name = "Drive (For Daddy Gene)";
+        home.artist = "Alan Jackson";
+        check(MusicRadio.sameSong(home, "Drive (For Daddy Gene) [Live]", "Alan Jackson - Topic"),
+                "found by name and artist");
+        check(!MusicRadio.sameSong(home, "Drive", "The Cars"), "not another artist's");
+        check(!MusicRadio.sameSong(home, "Chattahoochee", "Alan Jackson"), "not another song");
+    }
+
+    private static void radioTakes() {
+        final MusicSong drive = one(song("Alan Jackson - Drive (Official Music Video)",
+                "Alan Jackson", 240));
+        final MusicSong tomlin = one(song("Chris Tomlin - How Great Is Our God", "Chris Tomlin",
+                260));
+        final MusicSong carol = one(song("Nat King Cole - The Christmas Song", "Nat King Cole",
+                190));
+        final List<MusicSong> queue = List.of(drive, tomlin, carol);
+        final MusicRadio.Known known = new MusicRadio.Known();
+        for (final MusicSong s : queue) {
+            known.add(s);
+        }
+        known.add(one(song("Randy Travis - Forever And Ever, Amen", "Randy Travis", 210)));
+        final MusicSong downloaded = song("Clint Black - Killin' Time", "Clint Black", 170);
+        known.add(downloaded.id());
+
+        final MusicSong strait = song("George Strait - Check Yes Or No", "George Strait", 200);
+        final Map<MusicSong, List<MusicSong>> found = new java.util.LinkedHashMap<>();
+        found.put(drive, List.of(strait,
+                song("Randy Travis - Forever And Ever, Amen (Live)", "Randy Travis", 250),
+                downloaded,
+                song("Alan Jackson - Drive (Lyrics)", "Country Lyrics", 240),
+                song("Tim McGraw - Drive (Official Audio)", "Tim McGraw", 240),
+                song("George Strait - The Chair", "George Strait", 180),
+                song("George Strait - Troubadour", "George Strait", 180),
+                song("Brooks & Dunn - Neon Moon", "Brooks & Dunn", 30),
+                song("Garth Brooks - The Dance, full concert", "Garth Brooks", 5400),
+                song("Dolly Parton - Jolene | Country | Best Of | 2026 | Lyrics", "Dolly Parton",
+                        160),
+                song("Metallica - Enter Sandman", "Metallica", 330),
+                song("Brenda Lee - Rockin' Around The Christmas Tree", "Brenda Lee", 125)));
+        found.put(tomlin, List.of(strait,
+                song("Matt Redman - 10,000 Reasons (Bless the Lord)", "Matt Redman", 340)));
+        found.put(carol, List.of(
+                song("Bing Crosby - White Christmas", "Bing Crosby", 180),
+                song("Frank Sinatra - My Way", "Frank Sinatra", 275)));
+        final List<String> names = new ArrayList<>();
+        for (final MusicSong s : MusicRadio.fresh(found, queue, known, Map.of())) {
+            check(s.fresh, "marked new: " + s);
+            names.add(s.name);
+        }
+        check(names.contains("Check Yes Or No") && names.contains("White Christmas")
+                && names.stream().anyMatch(n -> n.startsWith("10,000 Reasons")),
+                "songs that fit are taken: " + names);
+        check(names.indexOf("Check Yes Or No") == names.lastIndexOf("Check Yes Or No"),
+                "found twice, taken once: " + names);
+        for (final String no : List.of("Forever And Ever", "Killin' Time", "Drive", "Neon Moon",
+                "The Dance", "Jolene", "Enter Sandman", "Rockin' Around", "My Way")) {
+            check(names.stream().noneMatch(n -> n.startsWith(no)), no + " is left out: " + names);
+        }
+
+        check("driveforaday".equals(MusicRadio.plainName("Drive For A Day (Live) Remastered 2009")),
+                "a song's plain name: " + MusicRadio.plainName("Drive For A Day (Live) Remastered 2009"));
+        check("summerof69".equals(MusicRadio.plainName("Summer of '69")), "a year in a name stays");
+        // one piece, whoever plays it
+        check("op9no2".equals(MusicRadio.opus("Chopin: Nocturne No. 2 in E-Flat, Op. 9 No. 2")),
+                "a piece's number");
+        check("op27no2".equals(MusicRadio.opus("Nocturne No. 8 in D flat Major, Op. 27,2")),
+                "written short");
+        check("op72no1".equals(MusicRadio.opus("Nocturne in E Minor, Op. 72 , No. 1")), "with a comma");
+        check(MusicRadio.opus("Pop 100 hits").isEmpty() && MusicRadio.opus("Stop 9 times").isEmpty(),
+                "not every number");
+        final MusicSong nocturne = one(song("Frédéric Chopin - Nocturne in E-flat Major, Op. 9 "
+                + "No. 2", "Classical Piano", 270));
+        final List<MusicSong> pieces = MusicRadio.fresh(Map.of(nocturne, List.of(
+                song("Maria João Pires - Chopin: Nocturne No. 2, Op. 9 No. 2", "Classical", 269),
+                song("Claude Debussy - Clair de lune", "Classical Music", 300),
+                song("Menahem Pressler - Suite bergamasque: Clair de lune (Piano)",
+                        "Classical Music", 370))), List.of(nocturne), new MusicRadio.Known(), Map.of());
+        check(pieces.size() == 1 && pieces.get(0).title.startsWith("Claude"),
+                "another pianist's of the same piece is not new: " + pieces);
+
+        // two by one artist; more only when there would be too few
+        final List<MusicSong> many = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            many.add(song("George Strait - Number " + (char) ('A' + i) + "bout You", "George Strait",
+                    200));
+        }
+        for (int i = 0; i < 40; i++) {
+            many.add(song("Country Singer" + (char) ('a' + i % 26) + i + " - Old Truck Song " + i
+                    + "th", "Country Singer" + (char) ('a' + i % 26) + i, 200));
+        }
+        check(byStrait(MusicRadio.fresh(Map.of(drive, many), queue, known, Map.of())) == 2,
+                "two by one artist when there are enough others");
+        check(byStrait(MusicRadio.fresh(Map.of(drive, many.subList(0, 8)), queue, known,
+                Map.of())) == 4, "four when there aren't");
+        check(MusicRadio.fresh(Map.of(), queue, known, Map.of()).isEmpty(), "nothing found");
+
+        // your choice of genre counts, and one made while it is in the queue
+        final MusicSong chosen = song("George Strait - Blue Clear Sky", "George Strait", 170);
+        check(MusicRadio.fresh(Map.of(drive, List.of(chosen)), queue, known,
+                Map.of(chosen.id(), MusicGenres.NOT_MUSIC)).isEmpty(), "not music, you said");
+        final MusicSong again = MusicRadio.fresh(Map.of(drive, List.of(song("Tracy Byrd - Keeper "
+                + "Of The Stars", "Tracy Byrd", 260))), queue, known, Map.of()).get(0);
+        MusicRadio.choose(again, "folk");
+        check("folk".equals(again.genre), "a new song changes genre: " + again);
+    }
+
+    private static int byStrait(final List<MusicSong> songs) {
+        int n = 0;
+        for (final MusicSong s : songs) {
+            n += s.artist.equals("George Strait") ? 1 : 0;
+        }
+        return n;
+    }
+
+    private static MusicSong fresh(final String title, final String who) {
+        final MusicSong s = one(song(title, who, 200));
+        s.fresh = true;
+        return s;
+    }
+
+    private static void radioPlaces() {
+        final MusicPatterns none = MusicPatterns.none();
+        final long now = at("2027-03-17T21:30");
+        final List<MusicSong> lib = library();
+        for (int seed = 0; seed < 20; seed++) {
+            final MusicMix.Mix mix = MusicMix.forNow(lib, none, now, ZONE, new Random(seed));
+            final MusicSong playing = mix.songs.get(0);
+            final List<MusicSong> coming = mix.songs.subList(1, mix.songs.size());
+            final List<MusicSong> fresh = new ArrayList<>();
+            for (int i = 0; i < 40; i++) {
+                final MusicSong like = coming.get(i % coming.size());
+                final MusicSong s = fresh("New Name" + i + " - A New Song " + i + "th",
+                        "New Name" + i);
+                s.genre = like.genre;
+                fresh.add(s);
+            }
+            final List<MusicSong> out = MusicRadio.weave(playing, coming, fresh, none, now,
+                    new Random(seed));
+            final List<MusicSong> own = new ArrayList<>();
+            int run = 1;
+            int added = 0;
+            MusicSong last = playing;
+            for (final MusicSong s : out) {
+                if (s.fresh) {
+                    added++;
+                    check(!last.fresh && run >= MusicRadio.OWN, "after two of yours: " + run);
+                    run = 0;
+                } else {
+                    own.add(s);
+                    run++;
+                }
+                last = s;
+            }
+            check(own.equals(coming), "yours keep their order");
+            check(added >= coming.size() / 3, "enough new ones: " + added + " to "
+                    + coming.size());
+            check(new HashSet<>(out).size() == out.size(), "nothing twice");
+        }
+
+        // few songs of your own: it goes on with new ones, in a mix's order
+        final MusicSong playing = one(song("Alan Jackson - Drive", "Alan Jackson", 240));
+        final List<MusicSong> few = new ArrayList<>(List.of(
+                one(song("George Strait - Amarillo By Morning", "George Strait", 175))));
+        final List<MusicSong> fresh = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            final MusicSong s = fresh("New Name" + i + " - A New Song " + i + "th", "New Name" + i);
+            s.genre = "country";
+            fresh.add(s);
+        }
+        final List<MusicSong> out = MusicRadio.weave(playing, few, fresh, none, now,
+                new Random(3));
+        check(out.size() == MusicRadio.LEAST - 1, "30 songs with the one playing: " + out.size());
+        check(out.contains(few.get(0)), "yours are in it");
+        check(MusicRadio.weave(playing, few, List.of(), none, now, new Random(3)).equals(few),
+                "nothing new: as it was");
+        // one that fits nowhere stays out while there are enough of yours
+        final List<MusicSong> plenty = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            plenty.add(one(song("Alan Jackson - Song Number " + i, "Alan Jackson", 200)));
+        }
+        final MusicSong metal = fresh("Metallica - Enter Sandman", "Metallica");
+        check(MusicRadio.weave(playing, plenty, List.of(metal), none, now, new Random(3))
+                .equals(plenty), "rock doesn't go between country songs");
+    }
+
+    /** What the radio played is in your history then: it isn't yours by that. */
+    private static void radioPlayed() {
+        final MusicSong heard = one(song("Clay Walker - Live Until I Die", "Clay Walker", 200));
+        heard.plays = 1;
+        heard.lastPlayed = at("2027-03-10T21:30");
+        heard.order = 9_999;
+        check(!heard.passedOver(), "one that played through stays");
+        final List<MusicSong> lib = library();
+        final List<MusicSong> with = new ArrayList<>(lib);
+        with.add(heard);
+        final long now = at("2027-03-17T21:30");
+        check(!MusicMix.recentlyAdded(with, MusicPatterns.none(), now, ZONE, new Random(1)).songs
+                .contains(heard), "heard once on the radio isn't recently added");
+        heard.plays = 2;
+        check(MusicMix.recentlyAdded(with, MusicPatterns.none(), now, ZONE, new Random(1)).songs
+                .contains(heard), "played again, it is");
+        int in = 0;
+        for (int i = 0; i < 20; i++) {
+            in += MusicMix.genre("country", with, MusicPatterns.none(), now, ZONE,
+                    new Random(i)).songs.contains(heard) ? 1 : 0;
+        }
+        check(in > 0, "and it comes in the country mix: " + in);
+        heard.skips = 2;
+        check(heard.passedOver(), "one that was skipped every time doesn't come back");
+        for (int i = 0; i < 20; i++) {
+            check(!MusicMix.genre("country", with, MusicPatterns.none(), now, ZONE, new Random(i))
+                    .songs.contains(heard), "nor in a mix");
+        }
+        final MusicSong saved = one(song("Clay Walker - If I Could Make A Living", "Clay Walker",
+                200, "country"));
+        saved.skips = 5;
+        check(!saved.passedOver(), "a skipped one that you saved does");
     }
 
     private static MusicSong firstOf(final List<MusicSong> lib, final String genre) {

@@ -20,6 +20,7 @@ final class Settings {
         DEFAULTS.put("codec", "auto");           // auto | avc1 | vp9
         DEFAULTS.put("autoplay", true);          // play the next related video when one ends
         DEFAULTS.put("smartShuffle", true);      // a playlist's Shuffle is Smart shuffle (off: random)
+        DEFAULTS.put("radioNew", true);          // the radio and the mixes also play songs you don't have
         DEFAULTS.put("audioOnly", false);        // start videos without the picture
         DEFAULTS.put("volume", 1.0);
         DEFAULTS.put("speed", 1.0);

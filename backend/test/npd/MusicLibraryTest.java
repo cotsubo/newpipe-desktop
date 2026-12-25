@@ -15,7 +15,9 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
@@ -103,10 +105,131 @@ public final class MusicLibraryTest {
         }
     }
 
+    /** A made-up YouTube: what is like a song, and whether it lets this computer play. */
+    private static final class Outside implements Music.NewSongs {
+        private final List<String> like = new ArrayList<>();
+        private final List<String> down = new ArrayList<>();
+        private final Set<String> broken = new HashSet<>();
+        private final List<String> lookedUp = new ArrayList<>();
+        private Exception problem;
+        private Exception refusal;
+        private List<MusicSong> askedAbout = List.of();
+
+        @Override
+        public Map<MusicSong, List<MusicSong>> like(final List<MusicSong> songs) throws Exception {
+            askedAbout = songs;
+            if (problem != null) {
+                throw problem;
+            }
+            final Map<MusicSong, List<MusicSong>> out = new LinkedHashMap<>();
+            for (final MusicSong s : songs) {
+                final List<MusicSong> list = new ArrayList<>();
+                for (final String title : like) {
+                    final MusicSong f = new MusicSong(Services.YOUTUBE, page(title), title,
+                            title.substring(0, title.indexOf(" - ")));
+                    f.duration = 200;
+                    list.add(f);
+                }
+                out.put(s, list);
+            }
+            return out;
+        }
+
+        @Override
+        public void lookUp(final String url) throws Exception {
+            lookedUp.add(url);
+            if (refusal != null) {
+                throw refusal;
+            }
+            if (broken.contains(url)) {
+                throw new Exception("This video is not available");
+            }
+        }
+
+        @Override
+        public List<String> downloaded() {
+            return down;
+        }
+
+        private static String page(final String title) {
+            return YT + String.format("new%08x", title.hashCode());
+        }
+    }
+
+    private static final Outside outside = new Outside();
+
+    /** The radio's new songs: among yours, never one you have, and none where YouTube refuses. */
+    private static void newSongs(final Music m, final String playing, final List<String> yours) throws Exception {
+        for (int i = 0; i < 12; i++) {
+            outside.like.add("Country Singer" + (char) ('A' + i) + " - Dusty Road " + (char) ('A' + i) + "way");
+        }
+        outside.like.add("Randy Travis - Forever And Ever, Amen (Live)");         // another upload of yours
+        outside.like.add("Clint Black - Killin' Time");
+        outside.down.add(Outside.page("Clint Black - Killin' Time"));                // downloaded
+        outside.broken.add(Outside.page(outside.like.get(0)));
+        final JsonArray items = new JsonArray();
+        for (final String u : yours) {
+            items.add(PhoneSync.obj("url", u));
+        }
+        final JsonObject body = PhoneSync.obj("items", items, "playing", PhoneSync.obj("url", playing));
+        final JsonArray order = m.newSongs(body).getArray("order");
+        final List<Integer> own = new ArrayList<>();
+        final List<JsonObject> fresh = new ArrayList<>();
+        for (final Object o : order) {
+            if (o instanceof JsonObject song) {
+                fresh.add(song);
+            } else {
+                own.add((Integer) o);
+            }
+        }
+        check("the song playing is asked about", outside.askedAbout.get(0).url, playing);
+        check("yours stay, in their order", own.toString(),
+                java.util.stream.IntStream.range(0, yours.size()).boxed().toList().toString());
+        check("two of yours first, then a new one", order.get(1) instanceof JsonObject, true);
+        check("a small library goes on with new ones", fresh.size(), 11);
+        final List<String> titles = fresh.stream().map(s -> s.getString("title")).toList();
+        check("one that can't play is left out", titles.contains(outside.like.get(0)), false);
+        check("and the next one looked up", outside.lookedUp.size(), 2);
+        check("another upload of yours is not new", titles.contains("Randy Travis - Forever And Ever, Amen (Live)"), false);
+        check("nor a download", titles.contains("Clint Black - Killin' Time"), false);
+        final JsonObject one = fresh.get(0);
+        check("marked new", one.getObject("song").getBoolean("fresh"), true);
+        check("in the genre it was found for", one.getObject("song").getString("genre"), "country");
+        check("no page of an artist you have nothing by", one.getObject("song").has("artistKey"), false);
+
+        // it plays: not new to you any more, though the library isn't read again for minutes
+        final String heard = fresh.get(1).getString("url");
+        m.record(play(1_797_000_000_000L, heard, fresh.get(1).getString("title"), 200), List.of(), "Music");
+        check("heard once: not new again", m.newSongs(body).getArray("order").stream()
+                .noneMatch(o -> o instanceof JsonObject s && heard.equals(s.getString("url"))), true);
+        m.forget(heard);                                   // (the rest of this test counts plays)
+
+        // it is in the queue now, though not in the library: its menu and the queue's shuffle know it
+        final String url = one.getString("url");
+        check("its own radio", urls(m.radio(url)).get(0), url);
+        check("known", m.song(url).getObject("song").getString("name"), one.getObject("song").getString("name"));
+        m.choose(url, "folk");
+        check("its genre can be changed", m.song(url).getObject("song").getString("genre"), "folk");
+        m.choose(url, "");
+        check("not in your music for that", m.list("search", "dusty road", null).getInt("count"), 0);
+
+        // YouTube refuses this address, or says nothing: only yours
+        outside.refusal = new org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException("Sign in to confirm that you're not a bot");
+        outside.lookedUp.clear();
+        check("refused: nothing new", m.newSongs(body).isEmpty(), true);
+        check("and not asked again and again", outside.lookedUp.size(), 1);
+        outside.refusal = null;
+        outside.like.clear();
+        check("nothing found: nothing new", m.newSongs(body).isEmpty(), true);
+        outside.problem = new java.io.IOException("no internet");
+        check("no answer: said", refuses(() -> m.newSongs(body)), "no internet");
+        outside.problem = null;
+    }
+
     private static void run(final Path dir, final Db db) throws Exception {
         final Hands clock = new Hands(2026, 12, 22, 19);
         final Shelf shelf = new Shelf();
-        Music m = new Music(dir, db, shelf, clock);
+        Music m = new Music(dir, db, shelf, outside, clock);
 
         // nothing yet
         check("empty library", m.front(false).getInt("count"), 0);
@@ -182,6 +305,12 @@ public final class MusicLibraryTest {
         check("radio has it once", urls(radio).stream().filter(drive::equals).count(), 1L);
         check("radio of an unknown song", refuses(() -> m0(dir, db, shelf, clock).radio(YT + "nothere0000")),
                 "That song isn't in your music any more.");
+        check("radio is one", m.play("mix", "now", "own").getBoolean("radio"), true);
+        check("a genre's mix is one", m.play("genre", "country", "mix").getBoolean("radio"), true);
+        check("a mix's page is one", m.list("mix", "now", null).getBoolean("radio"), true);
+        check("a playlist isn't", m.play("playlist", "worship", "shuffle").getBoolean("radio"), false);
+        check("a genre's songs aren't", m.list("genre", "country", null).getBoolean("radio"), false);
+        newSongs(m, drive, urls(m.list("genre", "country", null)).stream().filter(u -> !u.equals(drive)).toList());
         final JsonObject queue = new JsonObject();
         final JsonArray items = new JsonArray();
         for (final String u : urls(m.list("all", "", null))) {
@@ -219,7 +348,7 @@ public final class MusicLibraryTest {
         // your choice of genre
         m.choose(drive, "gospel");
         check("moved to gospel", names(m.list("genre", "gospel", null)).contains("Drive"), true);
-        m = new Music(dir, db, shelf, clock);
+        m = new Music(dir, db, shelf, outside, clock);
         check("kept after a restart", m.song(drive).getObject("song").getString("genre"), "gospel");
         check("and shown as yours", m.song(drive).getObject("song").getString("chosen"), "gospel");
         m.choose(drive, "none");
@@ -241,7 +370,7 @@ public final class MusicLibraryTest {
         final Path log = dir.resolve("music/plays.jsonl");
         check("a reload counts once, a skip is noted", Files.readAllLines(log).size(), 4);
         Files.writeString(log, Files.readString(log) + "{\"p\":1,\"at\":17");
-        m = new Music(dir, db, shelf, clock);
+        m = new Music(dir, db, shelf, outside, clock);
         final JsonArray recent = m.front(true).getArray("recent");
         check("played lately, newest first", recent.getObject(0).getObject("song").getString("name"), "Your Cheatin Heart");
         check("then the one before", recent.getObject(1).getObject("song").getString("name"), "Hurt");
@@ -301,7 +430,7 @@ public final class MusicLibraryTest {
 
         // a slow server: the page doesn't wait for it, and its songs come later
         shelf.slow = new CountDownLatch(1);
-        m = new Music(dir, db, shelf, clock);
+        m = new Music(dir, db, shelf, outside, clock);
         f = m.front(false);
         check("a slow server: the page is there", f.getInt("count") > 20, true);
         check("and says more is coming", f.getBoolean("homeMediaComing"), true);
@@ -312,7 +441,7 @@ public final class MusicLibraryTest {
 
         // summer: no Christmas
         final Hands july = new Hands(2027, 7, 14, 9);
-        m = new Music(dir, db, shelf, july);
+        m = new Music(dir, db, shelf, outside, july);
         f = m.front(false);
         check("morning", f.getString("part"), "morning");
         check("no Christmas mix in July", keys(f.getArray("mixes")).contains("christmas"), false);
@@ -331,7 +460,7 @@ public final class MusicLibraryTest {
         // what a paired phone played and chose (phone sync hands it to the music player)
         final Hands dec = new Hands(2026, 12, 22, 20);
         final Path withPhone = dir.resolve("with-a-phone");
-        final Music both = new Music(withPhone, db, shelf, dec);
+        final Music both = new Music(withPhone, db, shelf, outside, dec);
         final int songs = both.front(false).getInt("count");
         final long at = dec.now - 3_600_000;
         final String onlyPhone = YT + "fromphone01";
@@ -382,7 +511,7 @@ public final class MusicLibraryTest {
     }
 
     private static Music m0(final Path dir, final Db db, final Shelf shelf, final Hands clock) {
-        return new Music(dir, db, shelf, clock);
+        return new Music(dir, db, shelf, outside, clock);
     }
 
     private static MacMusic.Play play(final long at, final String url, final String title, final long seconds) {

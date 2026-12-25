@@ -47,7 +47,10 @@ What it does:
   *Play your morning/evening mix* follows what you play at this time of day and what plays now, a
   few songs of one genre and then one that sounds like it; *Made for you* has a mix of each genre
   you like, Rediscover and Recently added, and Christmas, Easter and the other holidays in their
-  season (outside it their songs stay out of the mixes). Below: Played lately (a click plays that
+  season (outside it their songs stay out of the mixes). A song's radio and the mixes also play
+  songs like yours that you haven't saved, downloaded or heard, about one after every two of your
+  own, marked *New* under Up next (YouTube says which songs are like one; Settings → New songs on
+  the radio, or the page's ⋮ menu, turns it off). Below: Played lately (a click plays that
   song's radio), Genres, Your playlists, Your artists and Albums. A bar along the bottom plays on
   while you use the rest of the app: shuffle, previous, next, repeat, volume, *Up next* (a click
   on the song opens **Now playing**) and *Play with the picture*. A song's ⋮ menu changes its

@@ -285,11 +285,10 @@ public final class NowPlayingActivity extends AppCompatActivity {
                 : MusicPlay.from);
         if (!item.getUrl().equals(shownUrl)) {
             shownUrl = item.getUrl();
-            final MusicLibrary.Snapshot lib = MusicLibrary.current();
-            song = lib == null ? null : lib.find(item.getServiceId(), item.getUrl());
+            song = RadioQueue.song(item.getServiceId(), item.getUrl());
             titleView.setText(song != null ? song.name : item.getTitle());
             artistView.setText(song != null ? song.artist : item.getUploader());
-            genreView.setText(song != null ? MusicGenres.label(song.flowGroup()) : "");
+            genreView.setText(song != null ? RadioQueue.label(song) : "");
             genreView.setVisibility(song != null ? View.VISIBLE : View.GONE);
             CoilHelper.INSTANCE.loadThumbnail(picture, item.getThumbnails());
             tint(song == null ? MusicGenres.OTHER : song.flowGroup());
@@ -341,11 +340,10 @@ public final class NowPlayingActivity extends AppCompatActivity {
         }
         shownQueue = signature;
         upNext.removeAllViews();
-        final MusicLibrary.Snapshot lib = MusicLibrary.current();
         int shown = 0;
         for (int i = index + 1; i < items.size() && shown < UP_NEXT_SHOWN; i++, shown++) {
             final PlayQueueItem next = items.get(i);
-            MusicSong s = lib == null ? null : lib.find(next.getServiceId(), next.getUrl());
+            MusicSong s = RadioQueue.song(next.getServiceId(), next.getUrl());
             if (s == null) {
                 s = new MusicSong(next.getServiceId(), next.getUrl(), next.getTitle(),
                         next.getUploader());
@@ -358,7 +356,7 @@ public final class NowPlayingActivity extends AppCompatActivity {
             }
             final MusicSong row = s;
             upNext.addView(MusicUi.songRow(this, row, false,
-                    MusicGenres.label(row.flowGroup()),
+                    RadioQueue.label(row),
                     () -> act(p -> p.selectQueueItem(next)),
                     () -> MusicUi.songMenu(this, row, () -> act(p -> p.selectQueueItem(next)),
                             () -> { })));

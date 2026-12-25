@@ -64,12 +64,24 @@ public final class MusicPlay {
         final PlayQueue queue = new SinglePlayQueue(items(songs),
                 Math.max(0, Math.min(start, songs.size() - 1)));
         from = what;
+        RadioQueue.other();
         if (video) {
             NavigationHelper.playOnMainPlayer(activity, queue, false);
         } else {
             NavigationHelper.playOnBackgroundPlayer(activity, queue, false);
             activity.startActivity(new Intent(activity, NowPlayingActivity.class));
         }
+    }
+
+    /**
+     * Plays a song's radio, or a mix the app made for you: these songs of yours, and among them
+     * songs like them that you don't have ({@link RadioQueue}), unless that is turned off.
+     */
+    public static void radio(@NonNull final Activity activity,
+                             @NonNull final List<MusicSong> songs, final int start,
+                             final boolean video, @NonNull final String what) {
+        play(activity, songs, start, video, what);
+        RadioQueue.join(activity, songs, start);
     }
 
     /** Adds songs to what is playing: next, or at the end (starts the player if none). */

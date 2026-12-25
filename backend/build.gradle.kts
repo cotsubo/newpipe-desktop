@@ -5,7 +5,7 @@ plugins {
 
 // NewPipe Sync's plain-Java parts (no Android), shared as they are: Save to Home Media's progress
 // rows, Find torrents' search engine (Torrent Finder's port: sources, matching, web, finder), and
-// the music player's genres, holidays, listening patterns and mixes.
+// the music player's genres, holidays, listening patterns, mixes and radio.
 val phoneCode = tasks.register<Sync>("phoneCode") {
     from(rootProject.file("android/app/src/main/java")) {
         include("org/schabi/newpipe/homemedia/SaveProgress.java")
@@ -15,7 +15,8 @@ val phoneCode = tasks.register<Sync>("phoneCode") {
             "org/schabi/newpipe/torrents/Finder.java")
         include("org/schabi/newpipe/music/MusicSong.java", "org/schabi/newpipe/music/MusicGenres.java",
             "org/schabi/newpipe/music/MusicSeasons.java", "org/schabi/newpipe/music/MusicPatterns.java",
-            "org/schabi/newpipe/music/MusicMix.java")
+            "org/schabi/newpipe/music/MusicMix.java", "org/schabi/newpipe/music/MusicRadio.java",
+            "org/schabi/newpipe/music/SongsLike.java")
     }
     into(layout.buildDirectory.dir("generated/phone"))
 }

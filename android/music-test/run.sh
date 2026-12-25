@@ -1,7 +1,8 @@
 #!/bin/bash
 # The music player's sorting and mixes (android/app/.../music: MusicGenres, MusicSeasons,
-# MusicPatterns, MusicMix) on a computer: genres and what is music, holidays in their season,
-# mixes that keep to one mood and move between genres that sound alike.
+# MusicPatterns, MusicMix, MusicRadio) on a computer: genres and what is music, holidays in their season,
+# mixes that keep to one mood and move between genres that sound alike, and which songs you don't
+# have the radio takes and where in the queue they go.
 #
 #   android/music-test/run.sh
 set -euo pipefail
@@ -16,6 +17,6 @@ MUSIC="$ROOT/android/app/src/main/java/org/schabi/newpipe/music"
 "$JAVAC" -encoding UTF-8 -d "$WORK" \
   "$ROOT/sync/java/npd/shuffle/SmartOrder.java" \
   "$MUSIC/MusicSong.java" "$MUSIC/MusicGenres.java" "$MUSIC/MusicSeasons.java" \
-  "$MUSIC/MusicPatterns.java" "$MUSIC/MusicMix.java" \
+  "$MUSIC/MusicPatterns.java" "$MUSIC/MusicMix.java" "$MUSIC/MusicRadio.java" \
   "$HERE/MusicTest.java"
 "$JAVA" -cp "$WORK" org.schabi.newpipe.music.MusicTest

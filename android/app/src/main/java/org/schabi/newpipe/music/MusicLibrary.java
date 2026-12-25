@@ -14,9 +14,11 @@ import org.schabi.newpipe.sync.NpdDb;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -48,11 +50,13 @@ public final class MusicLibrary {
         public final boolean homeMedia;
         public final String homeMediaProblem;
         final Map<String, MusicSong> byId;
+        /** Everything in your playlists, history and log, music or not: "serviceId url". */
+        final Set<String> ids;
 
         Snapshot(final List<MusicSong> songs, final Map<String, List<MusicSong>> playlists,
                  final MusicPatterns patterns, final List<MusicSong> recent,
                  final boolean homeMedia, final String homeMediaProblem,
-                 final Map<String, MusicSong> byId) {
+                 final Map<String, MusicSong> byId, final Set<String> ids) {
             this.songs = songs;
             this.playlists = playlists;
             this.patterns = patterns;
@@ -61,6 +65,7 @@ public final class MusicLibrary {
             this.homeMedia = homeMedia;
             this.homeMediaProblem = homeMediaProblem;
             this.byId = byId;
+            this.ids = ids;
         }
 
         /** The song with this service and address (or its other upload), or null. */
@@ -367,7 +372,8 @@ public final class MusicLibrary {
             }
             recent.add(s);
         }
-        return new Snapshot(music, playlists, patterns, recent, home, homeProblem, songById);
+        return new Snapshot(music, playlists, patterns, recent, home, homeProblem, songById,
+                new HashSet<>(byId.keySet()));
     }
 
     private static Number num(final Object o) {

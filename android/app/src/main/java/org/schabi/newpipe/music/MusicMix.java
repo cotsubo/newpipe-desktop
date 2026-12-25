@@ -114,7 +114,7 @@ public final class MusicMix {
                               final Random random) {
         final List<MusicSong> songs = new ArrayList<>();
         for (final MusicSong s : library) {
-            if (s.music && holiday.equals(s.genre)) {
+            if (s.music && holiday.equals(s.genre) && !s.passedOver()) {
                 songs.add(s);
             }
         }
@@ -190,14 +190,17 @@ public final class MusicMix {
         return mix("rediscover", "Rediscover", order, now, random, false);
     }
 
-    /** The newest songs in your library. */
+    /**
+     * The newest songs in your library: saved, or played more than once (what the radio played
+     * you once isn't something you added).
+     */
     public static Mix recentlyAdded(final List<MusicSong> library, final MusicPatterns patterns,
                                     final long now, final ZoneId zone, final Random random) {
         final Map<String, Double> holidays = MusicSeasons.weights(
                 Instant.ofEpochMilli(now).atZone(zone).toLocalDate());
         final List<MusicSong> songs = new ArrayList<>();
         for (final MusicSong s : library) {
-            if (inSeason(s, holidays)) {
+            if (inSeason(s, holidays) && (s.saved() || s.plays > 1) && !s.passedOver()) {
                 songs.add(s);
             }
         }
@@ -298,13 +301,15 @@ public final class MusicMix {
 
     /**
      * The songs that may go in an automatic mix now, by flow group: not a holiday's outside its
-     * season, and not songs whose genre is unknown (in a mix they would be jumps).
+     * season, not songs whose genre is unknown (in a mix they would be jumps), and not what you
+     * never saved and left early every time.
      */
     static Map<String, List<MusicSong>> groups(final List<MusicSong> library,
                                                final Map<String, Double> holidays) {
         final Map<String, List<MusicSong>> out = new LinkedHashMap<>();
         for (final MusicSong s : library) {
-            if (inSeason(s, holidays) && !MusicGenres.OTHER.equals(s.genre)) {
+            if (inSeason(s, holidays) && !MusicGenres.OTHER.equals(s.genre)
+                    && !s.passedOver()) {
                 out.computeIfAbsent(s.flowGroup(), k -> new ArrayList<>()).add(s);
             }
         }

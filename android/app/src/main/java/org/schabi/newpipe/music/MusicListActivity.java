@@ -142,7 +142,7 @@ public final class MusicListActivity extends AppCompatActivity {
                 chooseSort();
                 return true;
             case MENU_VIDEO:
-                MusicPlay.play(this, songs, 0, true, title);
+                play(0, true);
                 return true;
             case MENU_MIX:
                 playMix();
@@ -266,6 +266,20 @@ public final class MusicListActivity extends AppCompatActivity {
         return s.album.isEmpty() ? "" : s.album + "\u001f" + s.albumArtist;
     }
 
+    /** The list from here on. */
+    private void play(final int start, final boolean video) {
+        play(songs, start, video);
+    }
+
+    /** These songs of the list; a mix made for you with new ones among them, as from its cover. */
+    private void play(final List<MusicSong> list, final int start, final boolean video) {
+        if (MIX.equals(kind) && MusicRadio.isRadio(key)) {
+            MusicPlay.radio(this, list, start, video, title);
+        } else {
+            MusicPlay.play(this, list, start, video, title);
+        }
+    }
+
     private void playMix() {
         final MusicLibrary.Snapshot lib = MusicLibrary.current();
         if (lib == null) {
@@ -275,10 +289,9 @@ public final class MusicListActivity extends AppCompatActivity {
         if (GENRE.equals(kind)) {
             final MusicMix.Mix mix = MusicMix.genre(key, lib.songs, lib.patterns, now,
                     ZoneId.systemDefault(), new Random());
-            MusicPlay.play(this, mix.songs, 0, false, mix.title);
+            MusicPlay.radio(this, mix.songs, 0, false, mix.title);
         } else {
-            MusicPlay.play(this, MusicMix.flow(songs, null, lib.patterns, now, new Random()), 0,
-                    false, title);
+            play(MusicMix.flow(songs, null, lib.patterns, now, new Random()), 0, false);
         }
     }
 
@@ -397,14 +410,14 @@ public final class MusicListActivity extends AppCompatActivity {
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         final TextView play = MusicUi.pill(c, getString(R.string.play), R.drawable.ic_play_arrow,
                 true);
-        play.setOnClickListener(v -> MusicPlay.play(this, songs, 0, false, title));
+        play.setOnClickListener(v -> play(0, false));
         buttons.addView(play, MusicUi.wrap());
         final TextView shuffle = MusicUi.pill(c, "Shuffle", R.drawable.ic_shuffle, false);
         shuffle.setOnClickListener(v -> {
             final MusicLibrary.Snapshot lib = MusicLibrary.current();
-            MusicPlay.play(this, MusicMix.flow(songs, null,
+            play(MusicMix.flow(songs, null,
                     lib == null ? MusicPatterns.none() : lib.patterns,
-                    System.currentTimeMillis(), new Random()), 0, false, title);
+                    System.currentTimeMillis(), new Random()), 0, false);
         });
         final LinearLayout.LayoutParams lp = MusicUi.wrap();
         lp.setMarginStart(MusicUi.dp(c, 10));
@@ -449,10 +462,9 @@ public final class MusicListActivity extends AppCompatActivity {
             final String extra = GENRE.equals(kind) ? null
                     : MusicGenres.label(MIX.equals(kind) ? s.flowGroup() : s.genre);
             box.addView(MusicUi.songRow(MusicListActivity.this, s, false, extra,
-                    () -> MusicPlay.play(MusicListActivity.this, songs, index, false, title),
+                    () -> play(index, false),
                     () -> MusicUi.songMenu(MusicListActivity.this, s,
-                            () -> MusicPlay.play(MusicListActivity.this, songs, index, false,
-                                    title),
+                            () -> play(index, false),
                             () -> MusicLibrary.load(MusicListActivity.this, true,
                                     MusicListActivity.this::fill, e -> { }))));
         }

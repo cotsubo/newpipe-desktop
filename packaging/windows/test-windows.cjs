@@ -97,7 +97,8 @@ async function main() {
   spawn(EXE, [], { env, detached: true, stdio: 'ignore' }).unref();
   let p = await page();
   if (!check('the window shows the app', !!p)) return;
-  await until(20, () => p.run("typeof S !== 'undefined' && S.platform"));
+  const loaded = () => until(20, () => p.run("typeof S !== 'undefined' && S.platform"));   // (the page's scripts)
+  await loaded();
   const s = await p.run('api("settings")');
   check('the engine knows it is on Windows', s.platform === 'windows' && s.version === VERSION, [s.platform, s.version]);
   check('the library is in the folder it was given', fs.realpathSync.native(s.dataDir) === fs.realpathSync.native(DATA) && fs.existsSync(path.join(DATA, 'newpipe.db')), [s.dataDir, DATA]);
@@ -200,7 +201,7 @@ async function main() {
     p.close();
     check('Restart now puts it in place', !!await until(90, () => installedVersion() === NEXT), installedVersion());
     p = await page();
-    check('and opens it again on the same library', !!p && (await p.run('api("settings")')).dataDir === s.dataDir);
+    check('and opens it again on the same library', !!p && !!await loaded() && (await p.run('api("settings")')).dataDir === s.dataDir);
   }
   feed.close();
   feed.closeAllConnections();

@@ -912,6 +912,7 @@ async function ensurePlayer() {
   const v = P.video;
   v.volume = Math.max(0, Math.min(1, S.volume ?? 1));
   v.addEventListener('playing', onPlaying);
+  v.addEventListener('canplay', () => { if (v.paused) itPlays(); });     // (paused before it had begun)
   v.addEventListener('pause', () => { saveProgress(); homeReport('progress'); });
   v.addEventListener('timeupdate', onTime);
   v.addEventListener('ended', onEnded);
@@ -1214,7 +1215,7 @@ function itPlays() {
 
 // That moment, or a while when it doesn't come.
 async function untilItPlays() {
-  for (let i = 0; P.starting && i < 40; i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; P.starting && i < 120; i++) await new Promise((r) => setTimeout(r, 250));
 }
 
 // What something started without, for "Up next": the others of its album or series, those like it.
@@ -1299,6 +1300,7 @@ function undockPlayer() {
 }
 
 async function closePlayer() {
+  itPlays();
   saveProgress();
   homeReport('stop');
   P.active = false;

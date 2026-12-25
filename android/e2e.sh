@@ -239,5 +239,6 @@ if [ -n "$ROOT_OK" ]; then
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb shell cat /sdcard/ui.xml | grep -q "Paired with" || fail "the sync screen doesn't show the pairing"
 fi
-if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 echo "E2E PASSED"

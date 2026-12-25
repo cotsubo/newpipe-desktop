@@ -186,6 +186,7 @@ vpn_off ch.protonvpn.android
 icon
 shows "$OWN" 60 || fail "it didn't load again once Proton VPN was off"
 
-if adb logcat -d | grep -q "FATAL EXCEPTION"; then fail "NewPipe Sync crashed"; fi
+CRASH=$(adb logcat -d -s AndroidRuntime:E | grep -F -A 12 "Process: $PKG," || true)       # (Google's own programs do, now and then)
+if [ -n "$CRASH" ]; then echo "$CRASH"; fail "NewPipe Sync crashed"; fi
 adb logcat -d -s VpnRefusal:I | tail -8
 echo "VPN TEST PASSED"

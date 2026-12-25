@@ -40,7 +40,7 @@ final class Ahead {
     /** Songs played or skipped lately stay for going back to, up to this many and this much. */
     private static final int KEEP = 8;
     private static final long KEEP_BYTES = 300L << 20;
-    private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
+    static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-\\d+/(\\d+)");
 
     /** What to download for a song: the name its requests are known by, and where it is now. */
@@ -121,6 +121,7 @@ final class Ahead {
     private String like;
     private int files;
     private boolean stopped;
+    private long heldUntil;                                         // System.currentTimeMillis()
     private Thread worker;
 
     Ahead(final Path dir, final Finder finder) {
@@ -157,6 +158,12 @@ final class Ahead {
         }
         notifyAll();
         return state();
+    }
+
+    /** Leaves the connection to a song that is starting, for so long at most (0: carry on). */
+    synchronized void hold(final long ms) {
+        heldUntil = ms <= 0 ? 0 : System.currentTimeMillis() + ms;
+        notifyAll();
     }
 
     /** What failed may work now: no more waiting. */
@@ -320,8 +327,8 @@ final class Ahead {
                     Entry next = null;
                     while (!stopped && next == null) {
                         final long now = System.currentTimeMillis();
-                        long wait = 0;       // 0: until something changes
-                        for (final String u : wanted) {
+                        long wait = Math.max(0, heldUntil - now);       // 0: until something changes
+                        for (final String u : wait > 0 ? List.<String>of() : wanted) {
                             final Entry x = entries.get(u);
                             if (x == null || x.ready() || x.nothing) {
                                 continue;
@@ -369,7 +376,7 @@ final class Ahead {
     }
 
     private synchronized boolean on(final Entry e) {
-        return !stopped && wanted.contains(e.url) && entries.get(e.url) == e;
+        return !stopped && wanted.contains(e.url) && entries.get(e.url) == e && heldUntil <= System.currentTimeMillis();
     }
 
     private void load(final Entry e, final String format) throws Exception {
@@ -446,14 +453,14 @@ final class Ahead {
                 }
             });
         } catch (final Left gone) {
-            return;                    // skipped or taken out of the queue
+            return;                    // skipped, taken out of the queue, or held
         }
         if (e.have == from) {
             throw new IOException("the server sent nothing");
         }
     }
 
-    /** The song isn't one of the next ones any more. */
+    /** The song isn't one of the next ones any more, or has to wait (what is here of it stays). */
     private static final class Left extends IOException {
         private static final long serialVersionUID = 1L;
 

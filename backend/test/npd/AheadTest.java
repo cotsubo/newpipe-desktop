@@ -234,6 +234,23 @@ public final class AheadTest {
         check("from there, not from the start", ASKED.get(0).equals("k bytes=" + had + "-" + (Math.min(SIZES.get("k"), had + (1 << 20)) - 1)), ASKED);
         check("k is right", right("k", a.slice("yt/k/140", null)), "");
 
+        // ---- another song starts: the connection is that one's until it plays, or for a while
+        SIZES.put("p", 2_600_000);
+        slowMs = 5;
+        a.want("l", List.of("p"), null);
+        check("p has begun", until(() -> a.state().getObject(0).getLong("have", 0) > 300_000), a.state());
+        a.hold(60_000);
+        Thread.sleep(150);
+        final long held = a.state().getObject(0).getLong("have", 0);
+        ASKED.clear();
+        Thread.sleep(200);
+        check("held: nothing more comes", a.state().getObject(0).getLong("have", 0) == held && ASKED.isEmpty() && !a.whole("p"), a.state());
+        a.hold(0);
+        check("it plays: on from there", until(() -> !ASKED.isEmpty()) && ASKED.get(0).startsWith("p bytes=" + held + "-"), ASKED);
+        a.hold(200);
+        slowMs = 0;
+        check("held for a while only", until(() -> ready(a)) && right("p", a.slice("yt/p/140", null)), a.state());
+
         // ---- YouTube refuses the connection: tried again before long, and at once after a yes to another
         SIZES.put("o", 1_500_000);
         refused = true;

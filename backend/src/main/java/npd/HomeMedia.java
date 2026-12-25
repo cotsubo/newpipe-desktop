@@ -489,7 +489,7 @@ final class HomeMedia {
      */
     JsonObject player(final String id, final Set<String> caps) throws Exception {
         address();
-        final JsonObject item = MacHome.item(id);
+        final JsonObject item = AskAgain.ask(() -> MacHome.item(id));
         final JsonObject out = sources(item, caps, deviceId());
         if (out.getArray("sources").size() > 1) {
             // start with the best that keeps ahead of the connection (Smart Play's choice on the phone)

@@ -44,10 +44,14 @@ final class Net {
      * data arrives for {@link #stallMs}.
      */
     static long copy(final InputStream in, final OutputStream out) throws IOException {
+        return copy(in, out, stallMs);
+    }
+
+    static long copy(final InputStream in, final OutputStream out, final long patienceMs) throws IOException {
         final AtomicLong last = new AtomicLong(System.currentTimeMillis());
         final AtomicBoolean stalled = new AtomicBoolean();
         final ScheduledFuture<?> dog = WATCHDOG.scheduleWithFixedDelay(() -> {
-            if (System.currentTimeMillis() - last.get() > stallMs) {
+            if (System.currentTimeMillis() - last.get() > patienceMs) {
                 stalled.set(true);
                 try {
                     in.close();
@@ -55,7 +59,7 @@ final class Net {
                     // closing anyway
                 }
             }
-        }, 2, 2, TimeUnit.SECONDS);
+        }, Math.min(2000, patienceMs), Math.min(2000, patienceMs), TimeUnit.MILLISECONDS);
         long total = 0;
         try {
             final byte[] buf = new byte[64 * 1024];

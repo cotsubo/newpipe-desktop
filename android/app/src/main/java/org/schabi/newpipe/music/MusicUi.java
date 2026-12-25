@@ -432,7 +432,8 @@ final class MusicUi {
             name.setTextColor(accent(c));
         }
         texts.addView(name);
-        final StringBuilder sub = new StringBuilder(s.artist);
+        // (first: at the end of the line a narrow screen would cut it off)
+        final StringBuilder sub = new StringBuilder(s.fresh ? "New · " : "").append(s.artist);
         if (s.duration > 0) {
             sub.append(" · ").append(Localization.getDurationString(s.duration));
         }

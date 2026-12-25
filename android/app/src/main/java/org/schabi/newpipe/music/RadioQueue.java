@@ -77,7 +77,7 @@ public final class RadioQueue {
     @NonNull
     static String label(@NonNull final MusicSong s) {
         final String genre = MusicGenres.label(s.flowGroup());
-        return !FOUND.containsKey(s.id()) ? genre : genre.isEmpty() ? "New" : "New · " + genre;
+        return !s.fresh ? genre : genre.isEmpty() ? "New" : "New · " + genre;
     }
 
     /** You chose another genre for a song: one the radio found shows it from now on. */

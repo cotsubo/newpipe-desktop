@@ -120,7 +120,7 @@ What it does:
 ## Install on Debian
 
 ```sh
-sudo apt install ./newpipe-desktop_1.8.2_all.deb
+sudo apt install ./newpipe-desktop_1.9.0_all.deb
 ```
 
 apt also installs what the app needs from Debian (a Java runtime, WebKitGTK and GStreamer).
@@ -128,7 +128,7 @@ NewPipe then shows up in the app grid. Your library lives in `~/.local/share/new
 
 ## Install on a Mac
 
-1. Open `NewPipe-1.8.2-mac.dmg` and drag **NewPipe** onto **Applications**.
+1. Open `NewPipe-1.9.0-mac.dmg` and drag **NewPipe** onto **Applications**.
 2. The app is not signed with an Apple developer account, so macOS blocks it the first time.
    Open it once, then go to **System Settings → Privacy & Security** and click
    **Open Anyway**. (On macOS 14 and older you can instead right-click the app and choose

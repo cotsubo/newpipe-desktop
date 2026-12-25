@@ -172,7 +172,7 @@ public final class HttpDownloader extends Downloader {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted", e);
         }
-        if (r.statusCode() == 429) {
+        if (r.statusCode() == 429 || Route.sorry(req.uri(), r.statusCode(), r.headers())) {
             r.body().close();
             throw new ReCaptchaException("reCaptcha Challenge requested", request.url());
         }

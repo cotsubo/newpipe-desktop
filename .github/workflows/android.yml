@@ -163,6 +163,12 @@ jobs:
         if: matrix.test == 'sync'
         run: bash android/torrents-test/run.sh backend/build/dist/newpipe-desktop.jar
 
+      # The phone's extractor knows each way YouTube has to turn an address away, and doesn't take
+      # a video that just isn't available for one of them (android/vpn-test)
+      - name: Test YouTube's refusals on the phone
+        if: matrix.test == 'sync'
+        run: bash android/vpn-test/answers.sh backend/build/dist/newpipe-desktop.jar
+
       # Which way Home Media reaches the server: the home network first, with or without internet,
       # Tailscale when away (android/home-test)
       - name: Test the way to the home server

@@ -1,0 +1,84 @@
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubeParsingHelper.java b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubeParsingHelper.java
+index d55a584..5a24c7b 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubeParsingHelper.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubeParsingHelper.java
+@@ -53,6 +53,7 @@ import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
+ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+ import org.schabi.newpipe.extractor.exceptions.ParsingException;
+ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
++import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
+ import org.schabi.newpipe.extractor.localization.ContentCountry;
+ import org.schabi.newpipe.extractor.localization.Localization;
+ import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
+@@ -1007,6 +1008,12 @@ public final class YoutubeParsingHelper {
+         final String responseContentType = response.getHeader("Content-Type");
+         if (responseContentType != null
+                 && responseContentType.toLowerCase().contains("text/html")) {
++            // YouTube's own errors are JSON. This is Google's page for an IP that it refuses:
++            // "your computer or network may be sending automated queries"
++            if (response.responseCode() == 403) {
++                throw new SignInConfirmNotBotException("YouTube probably temporarily blocked"
++                        + " anonymous watch access with this IP, got error 403 and a web page");
++            }
+             throw new ParsingException("Got HTML document, expected JSON response"
+                     + " (latest url was: \"" + response.latestUrl() + "\")");
+         }
+diff --git a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
+index d06296f..9074033 100644
+--- a/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
++++ b/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/extractors/YoutubeStreamExtractor.java
+@@ -100,6 +100,7 @@ import java.util.Map;
+ import java.util.Locale;
+ import java.util.Objects;
+ import java.util.Optional;
++import java.util.regex.Pattern;
+ 
+ import javax.annotation.Nonnull;
+ import javax.annotation.Nullable;
+@@ -119,6 +120,15 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+      */
+     private static final String ONE_MINUTE_SESSION_EXPERIMENT = "52227522";
+     private static final int MAX_VISIONOS_SESSIONS = 6;
++
++    /**
++     * What YouTube says of nearly every video to some of the IPs that it refuses, instead of asking
++     * them to sign in to confirm that they are not a bot. It could be about the video, too, so then
++     * {@link #KNOWN_VIDEO} is asked for: it is there for everybody, and refused IPs don't get it.
++     * (Not every well-known video will do: some play even there.)
++     */
++    private static final Pattern NOT_AVAILABLE = Pattern.compile("^This content isn.t available");
++    private static final String KNOWN_VIDEO = "jNQXAC9IVRw";
+     private static final String STREAMING_DATA = "streamingData";
+     private static final String NEXT = "next";
+     private static final String SIGNATURE_CIPHER = "signatureCipher";
+@@ -950,7 +960,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+         playerResponse = YoutubeStreamHelper.getVisionOsPlayerResponse(contentCountry,
+                 localization, videoId, visionOsCpn);
+ 
+-        checkPlayabilityStatus(playerResponse.getObject(PLAYABILITY_STATUS));
++        final JsonObject playabilityStatus = playerResponse.getObject(PLAYABILITY_STATUS);
++        final String reason = playabilityStatus.getString("reason", "");
++        if (NOT_AVAILABLE.matcher(reason).find()
++                && !isKnownVideoPlayable(localization, contentCountry)) {
++            throw new SignInConfirmNotBotException("YouTube probably temporarily blocked anonymous"
++                    + " watch access with this IP, it says of every video: \"" + reason + "\"");
++        }
++        checkPlayabilityStatus(playabilityStatus);
+         if (isPlayerResponseNotValid(playerResponse, videoId)) {
+             throw new ExtractionException("VISIONOS player response is not valid");
+         }
+@@ -961,6 +978,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
+                 .getObject(PLAYER_CAPTIONS_TRACKLIST_RENDERER);
+     }
+ 
++    private static boolean isKnownVideoPlayable(@Nonnull final Localization localization,
++                                                @Nonnull final ContentCountry contentCountry)
++            throws IOException, ExtractionException {
++        return "OK".equalsIgnoreCase(YoutubeStreamHelper.getVisionOsPlayerResponse(contentCountry,
++                localization, KNOWN_VIDEO, generateContentPlaybackNonce())
++                .getObject(PLAYABILITY_STATUS).getString("status"));
++    }
++
+     /**
+      * Whether the current VISIONOS session will stop serving this video after its first minute:
+      * its stream URLs carry {@link #ONE_MINUTE_SESSION_EXPERIMENT}, or (should YouTube rename the

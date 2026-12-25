@@ -18,6 +18,7 @@ import java.net.SocketException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -103,6 +104,8 @@ final class Route {
             Pattern.CASE_INSENSITIVE);
     // "This content isn't available, try again later": too many lookups from this address
     private static final Pattern LATER = Pattern.compile("try again later", Pattern.CASE_INSENSITIVE);
+    // "This content isn't available.": of nearly every video, to some of the addresses it refuses
+    private static final Pattern NOT_AVAILABLE = Pattern.compile("^This content isn.t available");
 
     private record At(Way way, String network, long since) {
     }
@@ -344,6 +347,23 @@ final class Route {
             }
         }
         return matches(error, "LOGIN_REQUIRED", null) && !matches(error, null, ABOUT_THE_VIDEO);
+    }
+
+    /**
+     * What YouTube said of a video, but it may well mean the connection: then it says no to a video
+     * that is there for everybody, too (see Server.askYouTube).
+     */
+    static boolean unclear(final Throwable error) {
+        return matches(error, "UNPLAYABLE", NOT_AVAILABLE) && !refusal(error);
+    }
+
+    /**
+     * An answer of YouTube's API is Google's page "We're sorry... but your computer or network may be
+     * sending automated queries": a refusal of the connection, as 429 is. (Its own errors are JSON.)
+     */
+    static boolean sorry(final URI asked, final int status, final HttpHeaders headers) {
+        return status == 403 && isYouTube(asked) && asked.getPath().startsWith("/youtubei/")
+                && headers.firstValue("Content-Type").orElse("").contains("text/html");
     }
 
     /** The connection is what an error is about, so {@link #words} says it better. */

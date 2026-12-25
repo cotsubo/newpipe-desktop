@@ -158,12 +158,19 @@ public final class HomeNetwork {
      * Jellyfin answers there. Network.
      */
     static JsonObject info(final String base, final int connectMs, final int readMs) {
+        return info(base, connectMs, readMs, () -> { });
+    }
+
+    private static JsonObject info(final String base, final int connectMs, final int readMs,
+                                   final Runnable connected) {
         HttpURLConnection c = null;
         try {
             final URL url = new URL(base + "/System/Info/Public");
             c = isLan(base) ? access.open(url) : (HttpURLConnection) url.openConnection();
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
+            c.connect();
+            connected.run();
             if (c.getResponseCode() != 200) {
                 return null;
             }
@@ -188,7 +195,13 @@ public final class HomeNetwork {
     /** Whether the server with this id (any Jellyfin, when empty) answers at {@code base}. */
     public static boolean answers(final String base, final String wantedId, final int connectMs,
                                   final int readMs) {
-        final JsonObject o = info(base, connectMs, readMs);
+        return answers(base, wantedId, connectMs, readMs, () -> { });
+    }
+
+    /** {@code connected} runs when something takes the connection there, before it has answered. */
+    static boolean answers(final String base, final String wantedId, final int connectMs,
+                           final int readMs, final Runnable connected) {
+        final JsonObject o = info(base, connectMs, readMs, connected);
         return o != null && (wantedId.isEmpty()
                 || wantedId.equalsIgnoreCase(o.getString("Id", "")));
     }

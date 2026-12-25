@@ -213,6 +213,24 @@ public final class HomeNetworkTest {
         check("Tailscale hangs: not waited for", System.currentTimeMillis() - t < 1000, true);
         away.slowMs = 0;
 
+        // away, over a line so slow that the answer takes seconds
+        me.wifi = false;
+        fresh(away, home);
+        away.slowMs = 5000;
+        t = System.currentTimeMillis();
+        check("a slow line: Tailscale after all", why(), "reached " + away.base);
+        final long slow = System.currentTimeMillis() - t;
+        check("a slow line: as soon as it answers", slow >= 5000 && slow < 7000, true);
+        away.slowMs = 0;
+        // nothing takes the connection (Tailscale is off): said soon
+        final Box off = new Box("::1", ID);
+        off.stop();
+        fresh(off, home);
+        t = System.currentTimeMillis();
+        check("nobody there: said so", why().startsWith("Can't reach"), true);
+        check("nobody there: soon", System.currentTimeMillis() - t < 4500, true);
+        me.wifi = true;
+
         // many ask at once (a page of pictures): one looks
         fresh(away, home);
         final int asked = home.asked.get();

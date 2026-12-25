@@ -348,7 +348,8 @@ until you pick a size, on top of the list of sizes; the button says which size i
   the time spent waiting for bytes counts, not the server's thinking. Opening Home Media tests it
   for 2.5 seconds at most (the server's own `/Playback/BitrateTest`), after the page's pictures (or
   beside them: then all that comes counts); on mobile data only when nothing is known. It is kept
-  for three hours, for the next start.
+  for three hours, for the next start. When clearly more comes for some six seconds than did
+  before, only that counts from then on: so it is known soon that a slow spell is over.
 - *Which quality comes next* (`HomeQuality`): it starts in the best one that takes 60% of the
   connection, and goes to a better one with a dozen seconds loaded ahead, to a smaller one when
   less than fifteen are left and the connection can't carry it. A piece that won't come in time is
@@ -356,6 +357,11 @@ until you pick a size, on top of the list of sizes; the button says which size i
   will be in time even at half the speed, or after four seconds, counted from when you opened it.
   When it is the server that can't keep up (it converts something else as well, say), the film goes
   to a smaller size too, and stays there for two minutes.
+- *After a slow spell* a minute or two of a small picture may be loaded. Nobody has to look at all
+  of that: only the next 40 seconds of it stay, and the rest is loaded again in a better size. Where
+  the connection is clearly fast again only the next 12 do, and a size of 480p or more that takes a
+  third of the connection comes first. (With less in store the film stops when the connection is
+  gone altogether a moment later: with 40 seconds only when that takes more than half a minute.)
 - *No gaps* (`HomeFilms`, `HomeNext`): the next piece is asked for while the end of the last one is
   still coming. Each quality is a conversion of its own on the server; what isn't needed any more is
   stopped, and all of them when the film is. Going back to before where one began takes a new one,

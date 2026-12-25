@@ -29,6 +29,17 @@ public final class HomeQuality {
     private static final double QUICK = 0.27;
     /** With less than this ahead (seconds), a quality the connection can't carry is left. */
     private static final double LOW = 15;
+    /**
+     * So much of what is loaded ahead (seconds) stays when a better quality takes its place: with
+     * less, a film stops more often when the connection is gone again a moment later.
+     */
+    private static final double STAYS = 40;
+    /** … and so much when that one is {@link #EASY}: there will soon be more. */
+    private static final double STAYS_EASY = 12;
+    /** A picture with fewer lines than this is one to get away from. */
+    private static final int DECENT = 480;
+    /** So many times the speed of the last change is a connection that has got better since. */
+    private static final double BETTER = 1.4;
     /** Seconds after which a film begins with one piece loaded. */
     private static final double START_WAIT = 4;
     /** By then its first piece is to be here: with a player's own second, a start in five. */
@@ -51,6 +62,7 @@ public final class HomeQuality {
     private double heavy = 1;            // the film's real bits, of those it was thought to have
     private int at;
     private double changedAt;
+    private long changedIn;              // … and the connection's speed then
     private boolean wentDown;
     private int late;                    // how far the server is behind with this quality: 2, too far
     private double took;                 // … for its last piece, in seconds
@@ -155,6 +167,7 @@ public final class HomeQuality {
     public void started(final int quality, final double now) {
         isOn(quality);
         changedAt = now;
+        changedIn = 0;
         late = 0;
         wentDown = false;
         settled = false;
@@ -179,7 +192,7 @@ public final class HomeQuality {
         if (late > 1 && ahead < Math.max(LOW, took * 2.5) && at < last) {
             managed = smaller();                 // (it isn't the connection)
             restsUntil = now + REST;
-            change(managed, now, true);
+            change(managed, now, speed, true);
             return at;
         }
         if (speed <= 0) {
@@ -187,15 +200,15 @@ public final class HomeQuality {
         }
         final int from = now < restsUntil ? managed : 0;
         final int fits = best(speed * share(ahead), from);
-        final int easy = best(speed * EASY, from);
+        final boolean easy = best(speed * EASY, from) < at;
         if (fits < at) {
             // Better: with enough loaded ahead, and time in between, or a connection that comes
-            // and goes would show in the picture. Sooner where it is far from its limits, and
-            // then first one that can also take the place of what is loaded ahead (keep).
-            final double wait = !settled ? 0 : easy < at ? 5
+            // and goes would show in the picture. Sooner where it is far from its limits, or has
+            // got better since the last change.
+            final double wait = !settled ? 0 : easy || speed > changedIn * BETTER ? 5
                     : wentDown && needs(fits) * 2 > speed ? 25 : 12;
-            if (now - changedAt >= wait && (ahead >= 12 || ahead >= 4 && easy < at)) {
-                change(easy < at ? easy : fits, now, false);
+            if (now - changedAt >= wait && (ahead >= 12 || ahead >= 4 && easy)) {
+                change(better(ahead, speed, from, fits), now, speed, false);
             }
         } else if (at < last && (ahead < LOW && needs(at) > lately * carries
                 || ahead < LOW / 2 && needs(at) > Math.min(speed, lately) * 0.75)) {
@@ -203,9 +216,25 @@ public final class HomeQuality {
             final long bits = Math.min(speed, lately);
             final int to = Math.max(best(bits * share(ahead), from), at + 1);
             final int soon = inTime(to, ahead, bits);
-            change(soon < 0 ? to : soon, now, true);
+            change(soon < 0 ? to : soon, now, bits, true);
         }
         return at;
+    }
+
+    /**
+     * The better quality to go on with. It should also take the place of what is loaded ahead
+     * ({@link #keep}): that may be a minute or two of a much smaller picture. On a connection that
+     * is clearly fast again, first a decent one that loads in no time, and is on the screen in
+     * no time; else the best one that needn't wait for more to be loaded ahead.
+     */
+    private int better(final double ahead, final long speed, final int from, final int fits) {
+        final int easy = best(speed * EASY, from);
+        if (ahead > STAYS_EASY + 6 && qualities.get(at).lines < DECENT
+                && qualities.get(easy).lines >= DECENT) {
+            return easy;
+        }
+        final int soon = best(speed * share(Math.min(ahead, STAYS)), from);
+        return soon < at ? soon : fits;
     }
 
     /**
@@ -221,10 +250,11 @@ public final class HomeQuality {
         return -1;
     }
 
-    private void change(final int to, final double now, final boolean down) {
+    private void change(final int to, final double now, final long speed, final boolean down) {
         at = to;
         late = 0;
         changedAt = now;
+        changedIn = speed;
         wentDown = down;
         settled = true;
     }
@@ -272,7 +302,7 @@ public final class HomeQuality {
             if (takes + gains < left
                     && (soon || needs(i) <= lately * START_SHARE || i == last)) {
                 final boolean guess = !settled;
-                change(i, now, true);
+                change(i, now, lately, true);
                 settled = !guess;            // (so that a film may begin: better ones can follow)
                 return i;
             }
@@ -312,13 +342,14 @@ public final class HomeQuality {
 
     /**
      * How many seconds of what is loaded ahead in a worse quality to keep, now that a better one
-     * was chosen; the rest is loaded again. With plenty of speed to spare nobody should have to
-     * look at a small picture for two more minutes; else all of it stays. (So it does when the
-     * server was too slow for the better one: it may still be.)
+     * was chosen; the rest is loaded again. After a slow spell nobody should have to look at a
+     * small picture for two more minutes: forty seconds stay, or twelve with plenty of speed to
+     * spare. All of it does when the better one takes more of the connection than a film may with
+     * that much ahead, or when the server was too slow for it: it may still be.
      */
     public double keep(final int loadedIn, final double ahead, final long speed) {
-        final double some = at < managed ? ahead
-                : needs(at) <= speed * EASY ? 9 : needs(at) <= speed * 0.5 ? 25 : ahead;
+        final double some = at < managed ? ahead : needs(at) <= speed * EASY ? STAYS_EASY
+                : needs(at) <= speed * share(STAYS) ? STAYS : ahead;
         return loadedIn > at && ahead > some + 6 ? some : ahead;
     }
 

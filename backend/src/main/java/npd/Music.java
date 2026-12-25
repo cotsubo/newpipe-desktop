@@ -11,6 +11,7 @@ import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.music.MacMusic;
 import org.schabi.newpipe.music.MusicGenres;
 import org.schabi.newpipe.music.MusicMix;
+import org.schabi.newpipe.music.MusicRadio;
 import org.schabi.newpipe.music.MusicSeasons;
 import org.schabi.newpipe.music.MusicSong;
 
@@ -74,8 +75,25 @@ final class Music {
         List<MusicSong> songs() throws Exception;
     }
 
+    /** Where the radio's new songs come from (tests: made-up ones). */
+    interface NewSongs {
+        /** For each song, the ones like it on YouTube, the closest first. */
+        Map<MusicSong, List<MusicSong>> like(List<MusicSong> songs) throws Exception;
+
+        /** Looks a song up as it is before it plays, which says whether it can. */
+        void lookUp(String url) throws Exception;
+
+        /** The pages of what was downloaded. */
+        List<String> downloaded();
+    }
+
+    private static final int KEEP_FOUND = 400;
+    /** New songs looked up until one can play; when none of them can, none is offered. */
+    private static final int TRIES = 3;
+
     private final Db db;
     private final HomeSongs home;
+    private final NewSongs outside;
     private final Path dir;
     private final Clock clock;
 
@@ -103,10 +121,13 @@ final class Music {
     private long mixesHour = -1;
     private MacMusic.Library mixesOf;
 
+    /** The radio's new songs of this run, by id: they are in the queue, not in the library. */
+    private final Map<String, MusicSong> found = new LinkedHashMap<>();
+
     /** What is kept: plays, what was learned, your genre choices. */
     private final MusicLog log;
 
-    Music(final Path dataDir, final Db db, final HomeMedia home) {
+    Music(final Path dataDir, final Db db, final HomeMedia home, final NewSongs outside) {
         this(dataDir, db, new HomeSongs() {
             @Override
             public boolean signedIn() {
@@ -133,13 +154,15 @@ final class Music {
                 }
                 return out;
             }
-        }, Clock.systemDefaultZone());
+        }, outside, Clock.systemDefaultZone());
     }
 
-    Music(final Path dataDir, final Db db, final HomeSongs home, final Clock clock) {
+    Music(final Path dataDir, final Db db, final HomeSongs home, final NewSongs outside,
+          final Clock clock) {
         this.dir = dataDir.resolve("music");
         this.db = db;
         this.home = home;
+        this.outside = outside;
         this.clock = clock;
         this.log = new MusicLog(new Kept(dir), true);
     }
@@ -243,6 +266,7 @@ final class Music {
             }
         }
         final JsonObject out = card(kind, key, title, note, songs, group);
+        out.put("radio", "mix".equals(kind) && MusicRadio.isRadio(key));
         out.put("seconds", seconds);
         out.put("sort", order);
         out.put("sorts", sorts);
@@ -252,7 +276,8 @@ final class Music {
 
     /**
      * What a Play button plays: a list "shuffle"d in runs of genres that sound alike, a genre's
-     * "mix" (with the genres like it), or "own", the list as it is.
+     * "mix" (with the genres like it), or "own", the list as it is. "radio" says whether it is a
+     * mix made for you, which songs you don't have go into ({@link #newSongs}).
      */
     synchronized JsonObject play(final String kind, final String key, final String how)
             throws Exception {
@@ -261,17 +286,18 @@ final class Music {
         if ("mix".equals(how) && "genre".equals(kind)) {
             final MusicMix.Mix m = MusicMix.genre(key, lib.songs, lib.patterns, now,
                     clock.getZone(), new Random());
-            return obj("title", m.title, "songs", songs(m.songs));
+            return obj("title", m.title, "songs", songs(m.songs), "radio", true);
         }
         final List<MusicSong> songs = songsOf(lib, kind, key);
         return obj("title", key, "songs", songs("own".equals(how) ? songs
-                : MusicMix.flow(songs, null, lib.patterns, now, new Random())));
+                : MusicMix.flow(songs, null, lib.patterns, now, new Random())),
+                "radio", "mix".equals(kind) && MusicRadio.isRadio(key));
     }
 
     /** This song, then a mix of its genre and the ones like it. */
     synchronized JsonObject radio(final String url) throws Exception {
         final MacMusic.Library lib = library(false);
-        final MusicSong s = lib.find(Services.idOf(url), url);
+        final MusicSong s = find(lib, url);
         if (s == null) {
             throw new IllegalArgumentException("That song isn't in your music any more.");
         }
@@ -304,17 +330,115 @@ final class Music {
         return obj("order", order);
     }
 
-    private static MusicSong songFor(final MacMusic.Library lib, final JsonObject item) {
+    /**
+     * The radio's new songs: what goes into a queue that a song's radio or a mix made for you just
+     * started, songs like yours that you haven't saved, downloaded or heard (chosen and placed by
+     * the phone's {@link MusicRadio}). Asks YouTube, which takes a few seconds; the queue plays
+     * meanwhile. Body as for {@link #flow}. Answer: {"order": what to play next, where a number is
+     * an index into items and an object a new song}, or {} when there is nothing to add.
+     */
+    JsonObject newSongs(final JsonObject body) throws Exception {
+        final long t0 = System.currentTimeMillis();
+        final MacMusic.Library lib;
+        final MusicSong playing;
+        final List<MusicSong> coming = new ArrayList<>();
+        synchronized (this) {
+            lib = library(false);
+            playing = songFor(lib, body.getObject("playing"));
+            final JsonArray items = body.getArray("items");
+            for (int i = 0; i < items.size(); i++) {
+                coming.add(songFor(lib, items.getObject(i)));
+            }
+        }
+        // (without the lock: the pages go on answering while YouTube is asked)
+        final MusicRadio.Known known = new MusicRadio.Known();
+        lib.songs.forEach(known::add);
+        lib.ids.forEach(known::add);
+        for (final MusicLog.Play p : log.plays()) {
+            known.add(p.service + " " + p.url);             // (since the library was read)
+        }
+        for (final String url : outside.downloaded()) {
+            known.add(Services.idOf(url) + " " + url);
+        }
+        final List<MusicSong> queue = new ArrayList<>(coming);
+        queue.add(playing);
+        final Random random = new Random();
+        final List<MusicSong> fresh = MusicRadio.fresh(outside.like(
+                MusicRadio.seeds(playing, coming, random)), queue, known, log.choices());
+        final int all = fresh.size();
+        if (!canPlay(fresh)) {
+            return new JsonObject();
+        }
+        final JsonArray order = new JsonArray();
+        int own = 0;
+        int added = 0;
+        synchronized (this) {
+            for (final MusicSong s : MusicRadio.weave(playing, coming, fresh, lib.patterns,
+                    clock.millis(), random)) {
+                // (yours keep their order; one of an earlier radio's new songs may be among them)
+                if (own < coming.size() && s == coming.get(own)) {
+                    order.add(own++);
+                } else {
+                    found.remove(s.id());
+                    found.put(s.id(), s);
+                    order.add(json(s));
+                    added++;
+                }
+            }
+            while (found.size() > KEEP_FOUND) {
+                found.remove(found.keySet().iterator().next());
+            }
+        }
+        System.err.println("music: " + added + " new songs (of " + all + ") among " + coming.size()
+                + " in " + (System.currentTimeMillis() - t0) + " ms");
+        return added == 0 ? new JsonObject() : obj("order", order);
+    }
+
+    /**
+     * Takes out new songs until the first one can play. Where YouTube refuses this computer's
+     * address (a VPN's) or can't be reached none would, and the radio stays your own songs.
+     */
+    private boolean canPlay(final List<MusicSong> fresh) {
+        for (int n = 0; n < TRIES && !fresh.isEmpty(); n++) {
+            try {
+                outside.lookUp(fresh.get(0).url);
+                return true;
+            } catch (final Exception e) {
+                System.err.println("music: a new song can't play: " + e);
+                if (Route.refusal(e)) {
+                    return false;
+                }
+                fresh.remove(0);
+            }
+        }
+        return false;
+    }
+
+    /** One of your songs, or one the radio found; null when neither. */
+    private MusicSong find(final MacMusic.Library lib, final String url) throws IOException {
+        final MusicSong own = lib.find(Services.idOf(url), url);
+        if (own != null) {
+            return own;
+        }
+        final MusicSong s = found.get(Services.idOf(url) + " " + url);
+        if (s != null) {
+            MusicRadio.choose(s, log.choices().getOrDefault(s.id(), ""));
+        }
+        return s;
+    }
+
+    private MusicSong songFor(final MacMusic.Library lib, final JsonObject item)
+            throws IOException {
         final String url = item.getString("url", "");
-        final MusicSong known = lib.find(Services.idOf(url), url);
+        final MusicSong known = find(lib, url);
         return known != null ? known : MacMusic.stranger(Services.idOf(url), url,
                 item.getString("title", ""), item.getString("uploader", ""),
                 item.getLong("duration", -1));
     }
 
-    /** What the library knows of a song, or nothing when it isn't in it. */
+    /** What the library, or the radio, knows of a song, or nothing when neither does. */
     synchronized JsonObject song(final String url) throws Exception {
-        final MusicSong s = library(false).find(Services.idOf(url), url);
+        final MusicSong s = find(library(false), url);
         return s == null ? new JsonObject() : json(s);
     }
 
@@ -426,14 +550,22 @@ final class Music {
 
     /** A song as the window's lists and queue take a video, with what the sorting says of it. */
     private JsonObject json(final MusicSong s) {
+        final JsonObject song = obj("name", s.name, "artist", s.artist,
+                "artistKey", MacMusic.artistKey(s), "album", s.album,
+                "albumKey", MacMusic.albumKey(s), "genre", s.genre,
+                "genreLabel", MusicGenres.label(s.genre), "group", s.flowGroup(),
+                "groupLabel", MusicGenres.label(s.flowGroup()), "chosen", s.override);
+        if (s.fresh) {
+            song.put("fresh", true);
+            if (library == null || !library.hasArtist(MacMusic.artistKey(s))) {
+                song.remove("artistKey");       // you have nothing by them: no page to go to
+            }
+        }
         return obj("type", "stream", "url", s.url, "title", s.title.isEmpty() ? s.name : s.title,
                 "uploader", s.uploader, "uploaderUrl", channels.get(s.id()),
                 "thumbnail", s.thumbnail.isEmpty() ? null : s.thumbnail, "duration", s.duration,
                 "streamType", s.audioOnly ? "AUDIO_STREAM" : "VIDEO_STREAM",
-                "song", obj("name", s.name, "artist", s.artist, "artistKey", MacMusic.artistKey(s),
-                        "album", s.album, "albumKey", MacMusic.albumKey(s), "genre", s.genre,
-                        "genreLabel", MusicGenres.label(s.genre), "group", s.flowGroup(),
-                        "groupLabel", MusicGenres.label(s.flowGroup()), "chosen", s.override));
+                "song", song);
     }
 
     private static String count(final int songs) {

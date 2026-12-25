@@ -1070,6 +1070,22 @@ def add_music(np, edit):
          "    </application>",
          "        <!-- NewPipe Sync: the music player (org.schabi.newpipe.music) -->\n"
          + activities + "    </application>")
+    # Settings → Video and audio → Player behavior → New songs on the radio (after Smart shuffle)
+    edit("app/src/main/res/xml/video_audio_settings.xml",
+         '            android:title="@string/smart_shuffle"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n',
+         '            android:title="@string/smart_shuffle"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n\n'
+         "        <!-- NewPipe Sync: songs you don't have on the radio (music/RadioQueue.SETTING) -->\n"
+         "        <SwitchPreferenceCompat\n"
+         '            android:defaultValue="true"\n'
+         '            android:key="npsync_music_new_songs"\n'
+         '            android:summary="@string/npsync_new_songs_summary"\n'
+         '            android:title="@string/npsync_new_songs"\n'
+         '            app:singleLineTitle="false"\n'
+         '            app:iconSpaceReserved="false" />\n')
     # what played, and when (the mixes follow your listening; skips count against a genre)
     edit(java + "player/Player.java",
          "        loadCurrentThumbnail(info.getThumbnails());\n"

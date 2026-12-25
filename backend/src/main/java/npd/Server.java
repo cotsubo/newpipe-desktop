@@ -44,6 +44,8 @@ import org.schabi.newpipe.extractor.stream.StreamSegment;
 import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.extractor.stream.SubtitlesStream;
 import org.schabi.newpipe.extractor.stream.VideoStream;
+import org.schabi.newpipe.music.MusicSong;
+import org.schabi.newpipe.music.SongsLike;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -147,7 +149,22 @@ final class Server {
         this.home = new HomeMedia(dataDir, downloader);
         this.saves = new HomeSaves(dataDir, home);
         this.torrents = new Torrents(dataDir, saves);
-        this.music = new Music(dataDir, db, home);
+        this.music = new Music(dataDir, db, home, new Music.NewSongs() {
+            @Override
+            public Map<MusicSong, List<MusicSong>> like(final List<MusicSong> songs) throws Exception {
+                return SongsLike.all(songs);
+            }
+
+            @Override
+            public void lookUp(final String url) throws Exception {
+                info(url, false);
+            }
+
+            @Override
+            public List<String> downloaded() {
+                return downloads.urls();
+            }
+        });
         this.downloads = new Downloads(dataDir, settings, downloader, this::info, new Downloads.FileSource() {
             @Override
             public JsonArray choices(final String url) throws Exception {
@@ -680,6 +697,7 @@ final class Server {
             case "/api/music/play" -> ok(r, music.play(r.need("kind"), r.q.getOrDefault("key", ""), r.p("how")));
             case "/api/music/radio" -> ok(r, music.radio(r.need("url")));
             case "/api/music/flow" -> ok(r, music.flow(r.json()));
+            case "/api/music/new" -> ok(r, music.newSongs(r.json()));
             case "/api/music/song" -> ok(r, music.song(r.need("url")));
             case "/api/music/genres" -> ok(r, Music.genres());
             case "/api/music/genre" -> {

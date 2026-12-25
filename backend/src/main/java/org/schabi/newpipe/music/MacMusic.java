@@ -6,12 +6,14 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * NewPipe Desktop's door into the music player (NewPipe Sync's genres, holidays, patterns and
@@ -96,11 +98,23 @@ public final class MacMusic {
         /** The songs played lately, newest first. */
         public final List<MusicSong> recent = new ArrayList<>();
         public MusicPatterns patterns = MusicPatterns.none();
+        /** Everything in your playlists, history and log, music or not: "service url". */
+        public final Set<String> ids = new HashSet<>();
         private final Map<String, MusicSong> byId = new HashMap<>();
 
         /** The song with this service and address (or its other upload), or null. */
         public MusicSong find(final int service, final String url) {
             return byId.get(service + " " + url);
+        }
+
+        /** Whether there is a song by them ({@link #artistKey}). */
+        public boolean hasArtist(final String key) {
+            for (final MusicSong s : songs) {
+                if (artistKey(s).equals(key)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -166,6 +180,8 @@ public final class MacMusic {
                 }
             }
         }
+
+        lib.ids.addAll(known.keySet());
 
         MusicGenres.classify(songs);
         final Map<String, MusicSong> keyToSong = new HashMap<>();

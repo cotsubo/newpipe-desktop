@@ -265,6 +265,17 @@ final class Downloads {
                 "active", all.stream().filter(j -> "running".equals(j.status) || "queued".equals(j.status)).count());
     }
 
+    /** The pages of everything in the list. */
+    synchronized List<String> urls() {
+        final List<String> urls = new ArrayList<>();
+        for (final Job j : jobs.values()) {
+            if (j.url != null) {
+                urls.add(j.url);
+            }
+        }
+        return urls;
+    }
+
     synchronized void pause(final String id) {
         final Job j = need(id);
         j.stop = true;

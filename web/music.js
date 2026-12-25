@@ -10,6 +10,7 @@
 const M = {
   repeat: 'off',      // 'off', 'all' (the queue again) or 'one'
   shuffled: null,     // Shuffle is on: the songs still to come as they were before it
+  radio: null,        // the radio whose new songs are being looked for
   message: null,      // what the bar says instead of the artist: { text, loading }
   prefetched: '',     // the next song, looked up already so that it starts at once
   genres: null,       // every genre a song can be put in
@@ -36,6 +37,9 @@ const onMusicPage = () => /^#\/music(?=[/?]|$)/.test(location.hash);
 const songName = (it) => (it && it.song && it.song.name) || (it && it.title) || '';
 const songArtist = (it) => (it && it.song && it.song.artist) || (it && it.uploader) || '';
 
+// Its genre in the queue: "Worship", or "New · Worship" for one the radio found.
+const songGroup = (it) => (!it || !it.song ? '' : (it.song.fresh ? 'New · ' : '') + it.song.groupLabel);
+
 const songCount = (n) => full.format(n) + (n === 1 ? ' song' : ' songs');
 
 // ---------------------------------------------------------------- playing
@@ -49,6 +53,7 @@ async function playSongs(songs, index, name, video = false) {
   Q.name = name;
   Q.music = video ? 'video' : 'sound';
   M.shuffled = null;
+  M.radio = null;
   M.skipped = 0;
   if (!playableNow(Q.items[index])) {
     const i = Q.items.findIndex((x, n) => n > index && playableNow(x));
@@ -77,15 +82,45 @@ async function playList(kind, key, name, how = 'own', video = false) {
   try {
     const r = await api('music/play', { kind, key, how });
     await playSongs(r.songs, 0, how === 'mix' ? r.title : name, video);
+    if (r.radio) addNewSongs();
   } catch (e) { toast(e.message); }
 }
 
-// This song, then a mix of its genre and the ones like it.
+// This song, then a mix of its genre and the ones like it, with new songs among yours.
 async function playRadio(it) {
   try {
     const r = await api('music/radio', { url: it.url });
     await playSongs(r.songs, 0, r.title);
+    addNewSongs();
   } catch (e) { toast(e.message); }
+}
+
+// What the engine sorts a queued song by.
+const songFacts = (x) => ({ url: x.url, title: x.title, uploader: x.uploader, duration: x.duration });
+
+// A song's radio, or a mix made for you, has just started: songs like these that you haven't saved,
+// downloaded or heard join the queue when YouTube has named some, about one after every two of
+// yours (the engine chooses and places them). Settings → New songs on the radio off: only yours.
+async function addNewSongs() {
+  if (S.radioNew === false || NET.out || !Q.music) return;
+  const radio = M.radio = {};
+  for (let tries = 0; tries < 3; tries++) {
+    const asked = Q.items.slice(Q.index + 1);
+    let r;
+    try {
+      r = await post('music/new', { items: asked.map(songFacts), playing: songFacts(Q.items[Q.index]) });
+    } catch { return; }                  // yours play on
+    if (M.radio !== radio || !Q.music || !r.order) return;
+    // the queue may have gone on by some songs meanwhile; changed otherwise, it is asked about anew
+    const rest = Q.items.slice(Q.index + 1);
+    const gone = asked.length - rest.length;
+    if (gone < 0 || rest.some((x, i) => x !== asked[gone + i])) continue;
+    const order = gone ? r.order.slice(r.order.indexOf(gone - 1) + 1) : r.order;
+    Q.items = [...Q.items.slice(0, Q.index + 1), ...order.map((x) => (typeof x === 'number' ? asked[x] : x))];
+    drawQueue(true);
+    syncMusic();
+    return;
+  }
 }
 
 function addSong(it, next) {
@@ -106,9 +141,8 @@ async function toggleShuffle() {
     const rest = Q.items.slice(Q.index + 1);
     M.shuffled = rest;
     if (rest.length > 1) {
-      const facts = (x) => ({ url: x.url, title: x.title, uploader: x.uploader, duration: x.duration });
       try {
-        const r = await post('music/flow', { items: rest.map(facts), playing: facts(Q.items[Q.index]) });
+        const r = await post('music/flow', { items: rest.map(songFacts), playing: songFacts(Q.items[Q.index]) });
         // (unless the queue changed while the engine worked it out)
         if (M.shuffled === rest && rest.length === Q.items.length - Q.index - 1) {
           Q.items = [...Q.items.slice(0, Q.index + 1), ...r.order.map((i) => rest[i])];
@@ -437,6 +471,7 @@ function markSongs() {
 const HOW_MIXES = [
   'Your songs are the music in your playlists and watch history here, and Home Media’s music. Each is sorted into a genre: by a holiday title, by who sings it, by genre words in its title, tags or album, and by the names of your playlists. A song’s ⋮ menu changes its genre.',
   'A mix plays a few songs of one genre, then moves to a genre that sounds like it (worship, hymns, gospel, country…), never from classical to rock to Christmas. It follows what you play at this time of day and week, and what is playing now.',
+  'A song’s radio and the mixes also play songs like yours that you haven’t saved, downloaded or heard: about one after every two of yours, marked New under Up next. YouTube says which songs are like one; one you skip and never saved doesn’t come back. ⋮ → New songs on the radio turns this off. Rediscover, Recently added and your playlists stay your own songs.',
   'Holidays come in their season: Christmas from the day after Thanksgiving to New Year’s Day (more as Christmas comes), Easter in Holy Week, Thanksgiving, Halloween, New Year’s and patriotic days. Outside their season their songs stay out of the mixes.',
   'What you play, and the genres you choose, are kept on this computer. A phone paired with it (Settings → Sync with your phone) gets them and gives its own at every sync, so the mixes follow your listening on every device; the newer choice of a song’s genre wins. They go nowhere else.',
 ];
@@ -467,6 +502,11 @@ async function viewMusic(ctx, again) {
   const menu = (e) => openMenu(e.currentTarget, [
     { icon: 'playlist', label: 'All songs', run: () => go(musicHref('all')) },
     { icon: 'refresh', label: 'Read the library again', run: () => { ctx.view.replaceChildren(spinner()); viewMusic(ctx, true).catch((x) => { ctx.view.replaceChildren(errorCard(x, ctx.rerender)); }); } },
+    { icon: S.radioNew === false ? 'radio' : 'check', label: 'New songs on the radio' + (S.radioNew === false ? ' (off)' : ''), run: async () => {
+      M.radio = null;
+      await setSetting('radioNew', S.radioNew === false);
+      toast(S.radioNew === false ? 'The radio and the mixes play only your own songs' : 'The radio and the mixes also play songs you don’t have');
+    } },
     { icon: 'tune', label: 'How the mixes are made', run: () => modal({ title: 'How the mixes are made', body: h('div', {}, HOW_MIXES.map((t) => h('p', { text: t }))), wide: true, buttons: [{ label: 'OK', cls: 'primary' }] }) },
   ]);
   const find = h('input', { type: 'search', class: 'filter', placeholder: 'Find a song or artist', 'aria-label': 'Find a song or artist in your music' });
@@ -514,7 +554,10 @@ async function viewMusicList(ctx, kind, key) {
   const f = await api('music/list', { kind, key, sort: M.sorts[kind] || saved() });
   if (!ctx.alive()) return;
   const songs = f.songs;
-  const play = (i, video) => playSongs(songs, i, f.title, video);
+  const play = async (i, video) => {
+    await playSongs(songs, i, f.title, video);
+    if (f.radio) addNewSongs();
+  };
   const extra = (it) => (!it.song ? '' : kind === 'genre' ? it.song.album : kind === 'mix' ? it.song.groupLabel : it.song.genreLabel);
   const rows = h('div', { class: 'song-rows' });
   const line = (it) => {
@@ -586,7 +629,7 @@ function drawNowPlaying(fresh) {
       h('div', { class: 'm-kind', text: Q.name ? 'Playing from ' + Q.name : 'Playing' }),
       h('h1', { text: songName(it) }),
       h('div', { class: 'np-artist' }, s && s.artistKey ? h('a', { href: musicHref('artist', s.artistKey) }, songArtist(it)) : songArtist(it)),
-      s ? h('div', {}, h('a', { class: 'np-genre', href: musicHref('genre', s.genre) }, s.groupLabel)) : null,
+      s ? h('div', {}, h('a', { class: 'np-genre', href: musicHref('genre', s.genre) }, songGroup(it))) : null,
       h('div', { class: 'm-actions' },
         s ? h('button', { class: 'btn', onclick: () => playRadio(it) }, icon('radio', 'i sm'), 'Song radio') : null,
         h('button', { class: 'btn', onclick: () => addToPlaylistDialog(it) }, icon('playlistAdd', 'i sm'), 'Save'),
@@ -595,7 +638,7 @@ function drawNowPlaying(fresh) {
       h('h2', { text: next.length ? 'Up next' : 'Nothing up next' }),
       h('div', { class: 'song-rows' }, next.map((x, n) => {
         const i = Q.index + 1 + n;
-        return songRow(x, { index: n, play: () => jump(i), extra: x.song ? x.song.groupLabel : '', menu: () => songMenu(x, { queueIndex: i }) });
+        return songRow(x, { index: n, play: () => jump(i), extra: songGroup(x), menu: () => songMenu(x, { queueIndex: i }) });
       })),
       more > 0 ? h('div', { class: 'muted m-foot', text: `and ${full.format(more)} more` }) : null));
 }

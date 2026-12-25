@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
@@ -49,6 +50,7 @@ public final class MusicActivity extends AppCompatActivity {
     private static final int MENU_ALL = 2;
     private static final int MENU_REFRESH = 3;
     private static final int MENU_HOW = 4;
+    private static final int MENU_NEW_SONGS = 5;
 
     /** The mixes shown last, by key (Music's list screens open them). */
     static final Map<String, MusicMix.Mix> MIXES = new HashMap<>();
@@ -109,8 +111,16 @@ public final class MusicActivity extends AppCompatActivity {
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         menu.add(Menu.NONE, MENU_ALL, Menu.NONE, "All songs");
         menu.add(Menu.NONE, MENU_REFRESH, Menu.NONE, "Read the library again");
+        menu.add(Menu.NONE, MENU_NEW_SONGS, Menu.NONE, R.string.npsync_new_songs)
+                .setCheckable(true);
         menu.add(Menu.NONE, MENU_HOW, Menu.NONE, "How the mixes are made");
         return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(final Menu menu) {
+        menu.findItem(MENU_NEW_SONGS).setChecked(RadioQueue.isOn(this));
+        return super.onPrepareOptionsMenu(menu);
     }
 
     @Override
@@ -127,6 +137,13 @@ public final class MusicActivity extends AppCompatActivity {
                 return true;
             case MENU_REFRESH:
                 load(true);
+                return true;
+            case MENU_NEW_SONGS:
+                RadioQueue.set(this, !RadioQueue.isOn(this));
+                Toast.makeText(this, RadioQueue.isOn(this)
+                        ? "The radio and the mixes also play songs you don't have"
+                        : "The radio and the mixes play only your own songs", Toast.LENGTH_SHORT)
+                        .show();
                 return true;
             case MENU_HOW:
                 new AlertDialog.Builder(this)
@@ -151,7 +168,12 @@ public final class MusicActivity extends AppCompatActivity {
             + "Holidays come in their season: Christmas from the day after Thanksgiving to New "
             + "Year's Day (more as Christmas comes), Easter in Holy Week, Thanksgiving, "
             + "Halloween, New Year's and patriotic days. Outside their season their songs stay "
-            + "out of the mixes.";
+            + "out of the mixes.\n\n"
+            + "A song's radio and the mixes also play songs like yours that you haven't saved, "
+            + "downloaded or heard: about one after every two of yours, marked New under Up next. "
+            + "YouTube says which songs are like one; one you skip and never saved doesn't come "
+            + "back. ⋮ → New songs on the radio turns this off. Rediscover, Recently added and "
+            + "your playlists stay your own songs.";
     /** Only said on a phone that is paired: a phone kept apart shares nothing. */
     private static final String HOW_PAIRED = "\n\nWhat plays here and the genres you choose "
             + "go to NewPipe on the computer this phone is paired with, and what plays there "
@@ -254,12 +276,12 @@ public final class MusicActivity extends AppCompatActivity {
             buttons.setOrientation(LinearLayout.HORIZONTAL);
             final TextView play = MusicUi.pill(c, "Play " + forNow.title.replace("Your ", "your "),
                     R.drawable.ic_play_arrow, true);
-            play.setOnClickListener(v -> MusicPlay.play(this, forNow.songs, 0, false,
+            play.setOnClickListener(v -> MusicPlay.radio(this, forNow.songs, 0, false,
                     forNow.title));
             buttons.addView(play, MusicUi.wrap());
             final TextView video = MusicUi.pill(c, "With video", R.drawable.ic_smart_display,
                     false);
-            video.setOnClickListener(v -> MusicPlay.play(this, forNow.songs, 0, true,
+            video.setOnClickListener(v -> MusicPlay.radio(this, forNow.songs, 0, true,
                     forNow.title));
             final LinearLayout.LayoutParams lp = MusicUi.wrap();
             lp.setMarginStart(MusicUi.dp(c, 10));
@@ -273,7 +295,7 @@ public final class MusicActivity extends AppCompatActivity {
         for (final MusicMix.Mix m : mixes) {
             cards.add(MusicUi.mixCard(c, m,
                     () -> MusicListActivity.open(this, MusicListActivity.MIX, m.key, m.title),
-                    () -> MusicPlay.play(this, m.songs, 0, false, m.title)));
+                    () -> playMix(m)));
         }
         content.addView(MusicUi.heading(c, "Made for you", null, null));
         content.addView(MusicUi.shelf(c, cards));
@@ -412,6 +434,14 @@ public final class MusicActivity extends AppCompatActivity {
         content.addView(footer, MusicUi.wide());
     }
 
+    private void playMix(final MusicMix.Mix m) {
+        if (MusicRadio.isRadio(m.key)) {
+            MusicPlay.radio(this, m.songs, 0, false, m.title);
+        } else {
+            MusicPlay.play(this, m.songs, 0, false, m.title);
+        }
+    }
+
     /** When a song of these was last played or added, whichever is later. */
     private static long latest(final List<MusicSong> songs) {
         long best = 0;
@@ -506,8 +536,7 @@ public final class MusicActivity extends AppCompatActivity {
         mini.setVisibility(View.VISIBLE);
         if (!item.getUrl().equals(miniUrl)) {
             miniUrl = item.getUrl();
-            final MusicLibrary.Snapshot lib = MusicLibrary.current();
-            final MusicSong s = lib == null ? null : lib.find(item.getServiceId(), item.getUrl());
+            final MusicSong s = RadioQueue.song(item.getServiceId(), item.getUrl());
             miniTitle.setText(s != null ? s.name : item.getTitle());
             miniArtist.setText(s != null ? s.artist : item.getUploader());
             CoilHelper.INSTANCE.loadThumbnail(miniPicture, item.getThumbnails());

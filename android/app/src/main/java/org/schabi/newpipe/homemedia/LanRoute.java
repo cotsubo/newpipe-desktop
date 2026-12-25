@@ -196,7 +196,7 @@ public final class LanRoute implements HomeNetwork.Access {
     //////////////////////////////////////////////////////////////////////////*/
 
     /** On a home network, but nothing this phone is on has internet. */
-    static boolean internetOut() {
+    public static boolean internetOut() {
         return ME.wifi != null && ME.withInternet.isEmpty();
     }
 

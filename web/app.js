@@ -1279,13 +1279,14 @@ async function closePlayer() {
 
 // ---------------------------------------------------------------- queue
 
-function emptyQueue() { Q.items = []; Q.index = -1; Q.name = ''; Q.music = false; }
+function emptyQueue() { Q.items = []; Q.index = -1; Q.name = ''; Q.music = false; M.radio = null; }
 
 // Whether the queue's next one plays as sound: as chosen for the music, else as this one does.
 const soundNext = () => (Q.music ? Q.music === 'sound' : P.audioOnly);
 
 function setQueue(items, current, name = '') {
   Q.music = false;
+  M.radio = null;
   Q.items = items.slice();
   Q.index = current ? Q.items.indexOf(current) : 0;
   Q.name = name;
@@ -3071,6 +3072,7 @@ async function viewSettings(ctx) {
       row('Start videos as audio only', 'Like NewPipe’s background player: sound without the picture.', toggle('audioOnly')),
       row('Autoplay', 'Play a related video when one ends (only when no queue is playing).', toggle('autoplay')),
       row('Smart shuffle', 'A playlist’s Shuffle plays songs you haven’t heard lately first and the ones you just heard last, and keeps one artist’s songs apart. Off: plain random.', toggle('smartShuffle')),
+      row('New songs on the radio', 'In the music player, a song’s radio and the mixes made for you also play songs like yours that you haven’t saved or downloaded, about one after every two of your own. Off: only your own songs.', toggle('radioNew')),
       row('Resume where you left off', null, toggle('resumePlayback')),
       S.platform === 'linux' ? row('Hardware video decoding', 'Uses the graphics chip, which saves power. If a video plays sound over a black picture, turn this off and reopen NewPipe.', toggle('hardwareDecoding')) : null,
       row('Captions language', 'Show captions in this language when a video has them (two-letter code, e.g. en). Leave empty for off.',

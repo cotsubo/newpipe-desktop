@@ -10,6 +10,9 @@ import java.util.List;
  * and the mixes on a computer.
  */
 public final class MusicSong {
+    /** Home Media's service id (ServiceList, android/apply.py). */
+    private static final int HOME_MEDIA = 5;
+
     public final int serviceId;
     public final String url;
     /** As the service gives it ("Coldplay - Yellow (Official Video)"). */
@@ -42,6 +45,8 @@ public final class MusicSong {
     public int skips;
     /** Your own choice of genre: "" none, {@link MusicGenres#NOT_MUSIC}, or a genre's key. */
     public String override = "";
+    /** Not one of yours: the radio found it ({@link MusicRadio}). */
+    public boolean fresh;
 
     // what the sorting decided
     public boolean music;
@@ -66,6 +71,19 @@ public final class MusicSong {
     /** The same for the same song: its service and address. */
     public String id() {
         return serviceId + " " + url;
+    }
+
+    /** You keep it: it is in a playlist of yours, or on Home Media. */
+    public boolean saved() {
+        return !playlists.isEmpty() || serviceId == HOME_MEDIA;
+    }
+
+    /**
+     * You left it early every time it came, and never saved it: a song the radio tried on you
+     * ({@link MusicRadio}) that you didn't want. It stays out of what the app picks for you.
+     */
+    public boolean passedOver() {
+        return skips > 0 && skips >= plays && !saved();
     }
 
     /** The group it flows with in a mix: its genre, or for a holiday song also its kind. */

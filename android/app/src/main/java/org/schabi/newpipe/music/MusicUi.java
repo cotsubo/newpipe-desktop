@@ -504,9 +504,12 @@ final class MusicUi {
         actions.add(() -> MusicPlay.enqueue(a, List.of(s), false));
         labels.add("Song radio (" + MusicGenres.label(s.flowGroup()) + ")");
         actions.add(() -> radio(a, s));
-        labels.add("Go to " + s.artist);
-        actions.add(() -> MusicListActivity.open(a, MusicListActivity.ARTIST,
-                MusicGenres.compact(MusicGenres.firstArtist(s.artist)), s.artist));
+        final String artist = MusicGenres.compact(MusicGenres.firstArtist(s.artist));
+        if (!s.fresh || hasArtist(artist)) {        // (a new song's: when you have others by them)
+            labels.add("Go to " + s.artist);
+            actions.add(() -> MusicListActivity.open(a, MusicListActivity.ARTIST, artist,
+                    s.artist));
+        }
         labels.add("Change genre (now " + MusicGenres.label(s.genre) + ")");
         actions.add(() -> changeGenre(a, s, changed));
         labels.add(a.getString(R.string.add_to_playlist));
@@ -525,7 +528,19 @@ final class MusicUi {
                 .show();
     }
 
-    /** This song, then a mix of its genre and the ones like it. */
+    private static boolean hasArtist(final String key) {
+        final MusicLibrary.Snapshot lib = MusicLibrary.current();
+        if (lib != null) {
+            for (final MusicSong s : lib.songs) {
+                if (key.equals(MusicGenres.compact(MusicGenres.firstArtist(s.artist)))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** This song, then a mix of its genre and the ones like it, with new songs among yours. */
     static void radio(final Activity a, final MusicSong s) {
         final MusicLibrary.Snapshot lib = MusicLibrary.current();
         if (lib == null) {
@@ -543,7 +558,7 @@ final class MusicUi {
                 songs.add(o);
             }
         }
-        MusicPlay.play(a, songs, 0, false, s.name + " radio");
+        MusicPlay.radio(a, songs, 0, false, s.name + " radio");
     }
 
     /** Lets you put a song in another genre, or say it isn't music. */
@@ -564,6 +579,7 @@ final class MusicUi {
                 .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, which) -> {
                     d.dismiss();
                     PlayLog.choose(a, s.id(), keys.get(which));
+                    RadioQueue.chosen(s.id(), keys.get(which));
                     MusicLibrary.stale();
                     Toast.makeText(a, keys.get(which).isEmpty() ? "NewPipe Sync decides again"
                             : "Now in " + (MusicGenres.NOT_MUSIC.equals(keys.get(which))

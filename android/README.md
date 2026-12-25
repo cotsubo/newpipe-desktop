@@ -563,7 +563,7 @@ signed in, sorted into genres the way Movies sorts films.
   songs; holidays in season first, out of season last and dimmed), *Your playlists* (the ones
   that are mostly music) and *Your artists*. A bar at the bottom shows what plays (play/pause,
   next; tap it for Now Playing). The toolbar: *Find a song*, *All songs*, *Read the library
-  again*, *How the mixes are made*.
+  again*, *New songs on the radio* (below), *How the mixes are made*.
 - **A list** (a mix, genre, artist, playlist, all songs or a search): *Play* plays it in its
   order, *Shuffle* in genre runs (below); *Sort* (A–Z, Artist, Recently added, Most played, Not
   played lately, or its own order; kept per kind of list). Tap a song to play the list from it;
@@ -614,6 +614,23 @@ picked less, songs you play often more. Mixes stay the same through a day (*now*
 hour). Smart shuffle (above) uses the same runs for a list of songs of several genres
 (`MusicShuffle.java`); a list that is mostly one genre is shuffled as before.
 
+**New songs on the radio** (`MusicRadio.java`, `SongsLike.java`, `RadioQueue.java`): a song's
+radio (Song radio, Played lately) and the mixes the app makes up (*now*, a holiday's, a genre's)
+also play songs like yours that you haven't saved, downloaded or heard, about one after every two
+of your own; with few songs of your own it goes on with new ones up to 30. Your songs start at
+once; a few seconds later the new ones join the queue, marked *New* under Up next. How: up to five
+songs of the queue (the one playing, one of every other genre) are looked up in YouTube's own mix
+of that song, without an account; a Home Media song is searched for by name and artist first. Of
+the answers it keeps songs of a genre like that song's (a holiday's only with that holiday's),
+between one and twelve minutes (classical to twenty), not another upload or version of one you
+have, at most two by an artist when there are enough others; each goes where the songs around it
+sound like it. The first one has to load: where YouTube refuses the connection (a VPN's shared
+address), or there is no internet, the radio stays your own songs. A new song you hear is in your
+history like any other and can come in later mixes; one that you skipped every time and never saved
+doesn't come back. *Recently added* only takes one that you saved or played again. Off: Settings →
+Video and audio → Player behavior → *New songs on the radio*, or the music player's ⋮. Rediscover,
+Recently added, playlists, albums and artists play your own songs only.
+
 **What it keeps** (`PlayLog.java`, the app's own storage): every stream that starts in the
 player and is at most 20 minutes long (time, title, channel, length; skips),
 `music/plays.jsonl`, the newest 4,000; what YouTube says about a song when it plays (tags,
@@ -628,7 +645,8 @@ reached they are left out (they couldn't play), and the page says why.
 Tests: `android/music-test/run.sh` (also in CI) checks the sorting (artists, titles, holidays,
 what isn't music, playlists, your choices, one entry per song), the holiday dates, and that mixes
 have no song twice, no jump between unlike genres, no lone song of a genre, no Christmas out of
-season, the season's share, and follow Sunday-morning and weekday-night listening.
+season, the season's share, and follow Sunday-morning and weekday-night listening; and for the
+radio which songs are asked about, which answers are new and fit, and where each goes.
 
 ## The next three songs, loaded ahead
 

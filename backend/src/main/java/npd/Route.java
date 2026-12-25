@@ -86,7 +86,9 @@ final class Route {
     /** Refused on both ways within this time: it is not the VPN. */
     static final long BOTH_MS = 60_000;
     /** How long "nothing gets past this VPN" holds before it is tried again. */
-    static final long BLOCKED_MS = 60_000;
+    static final long BLOCKED_MS = 15_000;
+    /** After this long without a request, the next one gets a new connection: see {@link #rested}. */
+    static final long REST_MS = 60_000;
     private static final int CHECK_SECONDS = 4;
     private static final URI CHECK = URI.create("https://www.youtube.com/generate_204");
 
@@ -111,8 +113,9 @@ final class Route {
     private final Network network;
     private final Function<InetAddress, HttpClient> newClient;
     private final LongSupplier clock;
-    private final HttpClient system;
+    private volatile HttpClient system;
     private final Map<InetAddress, HttpClient> ownClients = new ConcurrentHashMap<>();
+    private long lastAsked;                                // for anything at all; under the lock of ownClients
     private final AtomicReference<At> at = new AtomicReference<>(START);
     private final ThreadLocal<Way> lookup = new ThreadLocal<>();
     private final Map<String, Way> media = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
@@ -145,6 +148,7 @@ final class Route {
         this.newClient = newClient;
         this.clock = clock;
         this.system = newClient.apply(null);
+        this.lastAsked = clock.getAsLong();
         try {
             if (file != null && Files.exists(file)) {
                 final JsonObject o = JsonParser.object().from(Files.readString(file, StandardCharsets.UTF_8));
@@ -170,6 +174,12 @@ final class Route {
         choice = known(s);
         told = "on".equals(choice);      // it was just picked: no need to say that it happens
         at.set(START);
+        if (!told) {
+            // what is on its way past the VPN ends too
+            final List<HttpClient> own = List.copyOf(ownClients.values());
+            ownClients.clear();
+            own.forEach(Route::end);
+        }
         synchronized (this) {
             blocked = Long.MIN_VALUE / 2;
             ownRefused = Long.MIN_VALUE / 2;
@@ -241,6 +251,7 @@ final class Route {
     }
 
     HttpClient client(final Way way) {
+        rested();
         if (!way.own()) {
             return system;
         }
@@ -250,6 +261,30 @@ final class Route {
 
     private HttpClient ownClient(final InetAddress from) {
         return ownClients.computeIfAbsent(from, newClient);     // null (can't be done) is asked again
+    }
+
+    /**
+     * A client keeps its connections open for the next request. While the computer sleeps they die, but
+     * nobody tells it: what is asked for over them then gets no answer until its time is up. So after a
+     * while without requests they are not used any more. (What is still on its way over them goes on.)
+     */
+    private void rested() {
+        final long t = clock.getAsLong();
+        synchronized (ownClients) {
+            if (t - lastAsked > REST_MS) {
+                system = newClient.apply(null);
+                ownClients.clear();
+            }
+            lastAsked = t;
+        }
+    }
+
+    private static void end(final HttpClient c) {
+        try {
+            HttpClient.class.getMethod("shutdownNow").invoke(c);
+        } catch (final ReflectiveOperationException e) {
+            // before Java 21: what is on its way over it comes to its own end
+        }
     }
 
     /** Looking a video up is a few requests that belong together: all of this thread's go one way. */
@@ -302,7 +337,9 @@ final class Route {
     static boolean robotCheck(final Throwable error) {
         Throwable e = error;
         for (int i = 0; e != null && i < 5; i++, e = e.getCause()) {
-            if (e instanceof SignInConfirmNotBotException || e instanceof ReCaptchaException) {
+            // (other sites get too many requests too)
+            if (e instanceof SignInConfirmNotBotException
+                    || e instanceof ReCaptchaException r && isYouTube(URI.create(r.getUrl()))) {
                 return true;
             }
         }
@@ -327,8 +364,25 @@ final class Route {
     }
 
     /**
-     * YouTube refused what went this way. True: ask again, {@link #now()} is another way by now.
-     * May take a few seconds, to see whether anything gets past the VPN.
+     * YouTube refused something else than a video that was asked for this way: too many requests. The way
+     * to ask for it once more, null: none. (Past the VPN that is about this request only: videos still
+     * play there, and the VPN's address was refused.)
+     */
+    Way other(final Way used) {
+        if (used.own()) {
+            return SYSTEM;
+        }
+        return refused(used) ? now() : null;
+    }
+
+    /** … and it was refused that way too. */
+    void bothRefused() {
+        why = "both";
+    }
+
+    /**
+     * YouTube refused a video that was asked for this way. True: ask again, {@link #now()} is another way
+     * by now. May take a few seconds, to see whether anything gets past the VPN.
      */
     synchronized boolean refused(final Way used) {
         if (!used.equals(now())) {
@@ -366,7 +420,13 @@ final class Route {
         if (!own.isEmpty() && own.stream().allMatch(a -> ownClient(a) == null)) {
             return stands("java");
         }
-        final InetAddress from = past(own);
+        final InetAddress from;
+        try {
+            from = past(own);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;                                     // this request is given up, which says nothing
+        }
         if (from == null) {
             blocked = clock.getAsLong();
             return stands("blocked");
@@ -384,24 +444,32 @@ final class Route {
 
     /**
      * A request that went past the VPN got no answer. True: that way is closed (a kill switch was
-     * turned on, the Wi-Fi went away), and what comes next goes through the VPN again, the videos
-     * that were looked up this way included.
+     * turned on, the Wi-Fi went away, it was taken back), and what comes next goes through the VPN
+     * again, the videos that were looked up this way included. That may just as well be a line that is
+     * down for a moment, so it doesn't count when the VPN is refused next: then this way gets its try.
      */
     boolean closed(final Way used) {
-        if (!used.own()) {
-            return false;
+        if (!used.own() || Thread.currentThread().isInterrupted()) {
+            return false;                                     // (a request that was given up says nothing)
+        }
+        if (!open(used)) {
+            return true;
         }
         synchronized (this) {
             final boolean inUse = used.equals(now());
             if (!inUse && !media.containsValue(used)) {
                 return true;                                  // another request has found that out
             }
-            if (past(List.of(used.from)) != null) {
-                return false;                                 // only a hiccup
+            try {
+                if (past(List.of(used.from)) != null) {
+                    return false;                             // only a hiccup
+                }
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
             }
             media.values().removeIf(used::equals);
             if (inUse) {
-                blocked = clock.getAsLong();
                 at.set(START);
             }
             return true;
@@ -421,19 +489,23 @@ final class Route {
         return refused(used);
     }
 
-    /** The first of these addresses from which YouTube answers, null: none. */
-    private InetAddress past(final List<InetAddress> own) {
+    /**
+     * The first of these addresses from which YouTube answers, null: none. Over new connections, which
+     * what is asked for next then uses: that an old one is dead says nothing about the way.
+     */
+    private InetAddress past(final List<InetAddress> own) throws InterruptedException {
         for (int attempt = 1; ; attempt++) {
             final long started = System.nanoTime();
             final CompletableFuture<InetAddress> first = new CompletableFuture<>();
             final List<CompletableFuture<Void>> asked = new ArrayList<>();
             for (final InetAddress a : own) {
-                final HttpClient c = ownClient(a);
+                final HttpClient c = newClient.apply(a);
                 if (c != null) {
                     asked.add(c.sendAsync(HttpRequest.newBuilder(CHECK).timeout(Duration.ofSeconds(CHECK_SECONDS))
                                     .header("User-Agent", HttpDownloader.USER_AGENT).build(),
                             HttpResponse.BodyHandlers.discarding()).handle((r, e) -> {
                                 if (e == null && r.statusCode() == 204) {
+                                    ownClients.put(a, c);
                                     first.complete(a);
                                 }
                                 return null;
@@ -444,9 +516,6 @@ final class Route {
             InetAddress found = null;
             try {
                 found = first.get(CHECK_SECONDS + 1, TimeUnit.SECONDS);
-            } catch (final InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
             } catch (final ExecutionException | TimeoutException e) {
                 // nothing got through
             }
@@ -502,9 +571,14 @@ final class Route {
 
     // ------------------------------------------------------------------ this computer
 
+    /** Past a VPN, HttpDownloader looks at where a redirect leads before it is followed. */
+    static HttpClient.Redirect redirects(final InetAddress from) {
+        return from == null ? HttpClient.Redirect.NORMAL : HttpClient.Redirect.NEVER;
+    }
+
     private static HttpClient client(final InetAddress from) {
         final HttpClient.Builder b = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
+                .followRedirects(redirects(from))
                 .connectTimeout(Duration.ofSeconds(10));
         if (from != null) {
             try {

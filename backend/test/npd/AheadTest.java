@@ -3,6 +3,7 @@ package npd;
 import com.grack.nanojson.JsonArray;
 import com.grack.nanojson.JsonObject;
 import com.sun.net.httpserver.HttpServer;
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -36,6 +37,7 @@ public final class AheadTest {
     private static final Map<String, Integer> SIZES = new ConcurrentHashMap<>();
     private static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
     private static volatile boolean out;
+    private static volatile boolean refused;        // YouTube takes the connection for a robot's
     private static volatile int slowMs;
     private static int failed;
     private static int checks;
@@ -136,8 +138,11 @@ public final class AheadTest {
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("song-9"), "left behind by a crash");
         final List<String> found = Collections.synchronizedList(new ArrayList<>());
-        final Ahead a = new Ahead(dir, (url, like) -> {
+        final Ahead.Finder finder = (url, like) -> {
             found.add(url + " " + like);
+            if (refused) {
+                throw new SignInConfirmNotBotException("Sign in to confirm that you're not a bot");
+            }
             if (url.startsWith("live")) {
                 return null;
             }
@@ -156,7 +161,8 @@ public final class AheadTest {
                             HttpResponse.BodyHandlers.ofInputStream());
                 }
             };
-        }, 50);
+        };
+        final Ahead a = new Ahead(dir, finder, 50);
         check("files left by a crash are gone", !Files.exists(dir.resolve("song-9")), "still there");
         for (final String s : List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m")) {
             SIZES.put(s, 2_500_000 + s.charAt(0) * 1000);
@@ -227,6 +233,27 @@ public final class AheadTest {
         check("and carries on when it is back", until(() -> ready(a)) && a.whole("k") && a.whole("l"), a.state());
         check("from there, not from the start", ASKED.get(0).equals("k bytes=" + had + "-" + (Math.min(SIZES.get("k"), had + (1 << 20)) - 1)), ASKED);
         check("k is right", right("k", a.slice("yt/k/140", null)), "");
+
+        // ---- YouTube refuses the connection: tried again before long, and at once after a yes to another
+        SIZES.put("o", 1_500_000);
+        refused = true;
+        found.clear();
+        a.want("k", List.of("o"), null);
+        check("refused: asked for", until(() -> !found.isEmpty()) && !ready(a), a.state());
+        refused = false;
+        check("refused: loaded all the same", until(() -> ready(a)), a.state());
+        refused = true;
+        found.clear();
+        Files.createDirectories(tmp.resolve("patient"));
+        final Ahead patient = new Ahead(tmp.resolve("patient"), finder, 60_000);
+        patient.want("k", List.of("o"), null);
+        check("refused, and patient: asked for", until(() -> !found.isEmpty()), patient.state());
+        refused = false;
+        Thread.sleep(100);
+        patient.again();
+        check("a yes: loaded at once", until(() -> ready(patient)), patient.state());
+        patient.shutdown();
+        Files.deleteIfExists(tmp.resolve("patient"));
 
         // ---- an hour-long talk, a live stream, the same song twice
         SIZES.put("talk", 70 << 20);

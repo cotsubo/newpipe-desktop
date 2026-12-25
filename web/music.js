@@ -104,6 +104,8 @@ const songFacts = (x) => ({ url: x.url, title: x.title, uploader: x.uploader, du
 async function addNewSongs() {
   if (S.radioNew === false || NET.out || !Q.music) return;
   const radio = M.radio = {};
+  await untilItPlays();                  // the song itself goes first
+  if (M.radio !== radio) return;
   for (let tries = 0; tries < 3; tries++) {
     const asked = Q.items.slice(Q.index + 1);
     let r;
@@ -336,7 +338,7 @@ function wireMusic(v) {
     const n = nextItem();
     if (!n || M.prefetched === n.item.url) return;
     M.prefetched = n.item.url;
-    streamInfo(n.item.url).catch(() => { /* said when it is its turn */ });
+    streamInfo(n.item.url, false, 'next').catch(() => { /* said when it is its turn */ });
   });
 }
 

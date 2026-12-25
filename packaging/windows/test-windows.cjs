@@ -17,7 +17,8 @@ const SETUP = path.join(DIST, `NewPipe-${VERSION}-windows-setup.exe`);
 const INSTALLED = path.join(process.env.LOCALAPPDATA, 'Programs', 'NewPipe');
 const EXE = path.join(INSTALLED, 'NewPipe.exe');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'NewPipe tëst '));
-const CDP = 9333, FEED = 8099, NEXT = '99.0.0';
+const CDP = 9333, FEED = 8099, FAMILY = 8098, NEXT = '99.0.0';
+const LIST = 'ab'.repeat(16);
 const env = {
   ...process.env, NPD_DATA_DIR: DATA, NPD_UPDATE_FEED: `http://127.0.0.1:${FEED}/latest.json`,
   NPD_DEVTOOLS_PORT: String(CDP),
@@ -52,6 +53,49 @@ const screenshot = (name) => spawnSync('powershell', ['-NoProfile', '-Command',
   'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;'
   + '$i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);'
   + `$i.Save('${path.join(DIST, name)}')`]);
+
+/** A made-up family server for Home Media, with one list of 150 songs; {@code asked}: for what. */
+function familyServer(asked) {
+  const b = fs.readFileSync(path.join(ROOT, 'android', 'home-test', 'song.m4a'));
+  // as songs saved from YouTube are: the index ("moov") after the sound
+  const boxes = {};
+  for (let i = 0; i < b.length; i += b.readUInt32BE(i)) boxes[b.toString('latin1', i + 4, i + 8)] = [i, i + b.readUInt32BE(i)];
+  const moov = Buffer.from(b.subarray(...boxes.moov)), chunks = moov.indexOf('stco');
+  for (let i = 0, at = chunks + 12; i < moov.readUInt32BE(chunks + 8); i++, at += 4) moov.writeUInt32BE(moov.readUInt32BE(at) - moov.length, at);
+  const song = Buffer.concat([b.subarray(0, boxes.moov[0]), b.subarray(boxes.moov[1]), moov]);
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  const item = (i) => {
+    const Id = (i + 1).toString(16).padStart(32, '0');
+    return { Id, Name: 'Song ' + i, Type: 'Audio', MediaType: 'Audio', RunTimeTicks: 1500000000, ImageTags: { Primary: 't' },
+      MediaSources: [{ Id, Container: 'm4a', Size: song.length, MediaStreams: [{ Type: 'Audio', Index: 0, Codec: 'aac', BitRate: 23000 }] }] };
+  };
+  return http.createServer(async (q, r) => {
+    const u = new URL(q.url, 'http://family'), p = u.pathname;
+    asked.push(p);
+    q.resume();
+    const send = (type, body) => { r.setHeader('Content-Type', type); r.end(body); };
+    const json = (o) => send('application/json', JSON.stringify(o));
+    if (p.startsWith('/Audio/')) {
+      await sleep(300);
+      const [, from, to] = /bytes=(\d+)-(\d*)/.exec(q.headers.range || 'bytes=0-');
+      const part = song.subarray(+from, to ? +to + 1 : song.length);
+      if (q.headers.range) {
+        r.statusCode = 206;
+        r.setHeader('Content-Range', `bytes ${from}-${+from + part.length - 1}/${song.length}`);
+      }
+      r.setHeader('Content-Length', part.length);
+      send('audio/mp4', part);
+    } else if (p.includes('/Images/')) send('image/gif', gif);
+    else if (p === '/System/Info/Public') json({ Id: 'f'.repeat(32), ProductName: 'Jellyfin Server' });
+    else if (p === '/Users/AuthenticateByName') json({ AccessToken: 't', ServerId: 'f'.repeat(32), User: { Id: 'e'.repeat(32), Name: 'tester' } });
+    else if (p === '/Items/' + LIST) json({ Id: LIST, Name: 'A long list', Type: 'Playlist', IsFolder: true });
+    else if (p === `/Playlists/${LIST}/Items`) {
+      const from = +u.searchParams.get('StartIndex'), count = Math.min(150 - from, +(u.searchParams.get('Limit') ?? 150));
+      json({ TotalRecordCount: 150, Items: Array.from({ length: count }, (_, i) => item(from + i)) });
+    } else if (/^\/Items\/0/.test(p)) json(item(parseInt(p.slice(7), 16) - 1));
+    else json({ Items: [], TotalRecordCount: 0 });
+  }).listen(FAMILY, '127.0.0.1');
+}
 
 /** The app's page: run something in it and get the answer. */
 async function page() {
@@ -177,6 +221,51 @@ async function main() {
     music.front && music.first && !!music.bar && music.next && music.songs === 10, music);
   screenshot('newpipe-windows-music.png');
   await p.run('closePlayer()');
+
+  // ---- Home Media: a song that is started goes before its list's pictures, and the list goes on
+  // past the server's first hundred
+  const asked = [];
+  const family = familyServer(asked);
+  await new Promise((ok) => family.on('listening', ok));      // (the first server takes a while)
+  const tools = `const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (what) => { for (let i = 0; i < 100; i++) { if (what()) return true; await wait(100); } return false; };`;
+  const inView = await p.run(`(async () => {
+    ${tools}
+    await post('home/address', { address: 'http://127.0.0.1:${FAMILY}' });
+    await post('home/signin', { user: 'tester', password: 'made up' });
+    location.hash = '#/playlist?url=' + encodeURIComponent('http://127.0.0.1:${FAMILY}/web/#/list?parentId=${LIST}');
+    await until(() => $$('#main img').length >= 100);
+    await wait(1000);
+    return $$('#main img').filter((x) => x.naturalWidth > 0).length;
+  })()`).catch((e) => ({ error: e.message }));
+  check('a long list opens with only the pictures near its top', inView > 0 && inView < 60, inView);
+  asked.length = 0;
+  const song = await p.run(`(async () => {
+    ${tools}
+    const t = performance.now();
+    $$('#main button').find((x) => x.textContent.trim() === 'Background').click();
+    await wait(50);
+    const far = $$('#main img')[80];
+    far.scrollIntoView();
+    const plays = await until(() => P.video && P.video.currentTime > 0.3 && !P.video.paused);
+    const ms = Math.round(performance.now() - t);
+    const picture = await until(() => far.naturalWidth > 0);
+    P.video.currentTime = 120;
+    const skips = await until(() => P.video.currentTime > 120.3 && P.info.title === 'Song 0');
+    $$('#main img').at(-1).scrollIntoView();
+    const more = await until(() => $$('#main img').length >= 150);
+    return { plays, ms, picture, from: new URL(far.src).hostname, skips, more,
+      songs: new Set($$('#main a[href*="details"]').map((x) => x.href)).size };
+  })()`).catch((e) => ({ error: e.message }));
+  const firstSound = asked.findIndex((x) => x.startsWith('/Audio/')), firstPicture = asked.findIndex((x) => x.includes('/Images/'));
+  check('a song of the family server plays, and goes before the pictures',
+    song.plays && song.skips && firstSound >= 0 && firstPicture > firstSound, { ...song, firstSound, firstPicture });
+  check("the pictures come after it, from this computer's other name", song.picture && song.from === 'localhost', song.from);
+  check('a list longer than a hundred goes on to its end', song.more && song.songs === 150, song.songs);
+  screenshot('newpipe-windows-home-media.png');
+  await p.run("closePlayer().then(() => post('home/signout', {}))").catch(() => {});
+  family.close();
+  family.closeAllConnections();
 
   // ---- update from a feed on this computer
   const next = path.join(ROOT, 'build', 'windows', 'next', `NewPipe-${NEXT}-windows-setup.exe`);

@@ -79,7 +79,9 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 
 /** The local web server the app window talks to (127.0.0.1 only, behind a secret path). */
 final class Server {
@@ -116,6 +118,9 @@ final class Server {
     }
 
     private final Map<String, Cached<StreamInfo>> streams = lru(48);
+    private final Map<String, Cached<StreamInfo>> alone = lru(48);     // see playInfo
+    private final PlayFirst first = new PlayFirst();
+    private final SongStart starting = new SongStart();
     private final Map<String, Cached<ChannelInfo>> channels = lru(32);
     private final Map<String, Object> pages = lru(2000);
 
@@ -461,13 +466,32 @@ final class Server {
             case "/api/suggest" -> suggest(r);
             case "/api/search" -> search(r);
             case "/api/search/more" -> searchMore(r);
-            case "/api/stream" -> stream(r);
+            case "/api/stream" -> {
+                // start=now: something that is to play at once, start=next: a song looked up early
+                final boolean now = "now".equals(r.p("start")) && !ahead.whole(aheadUrl(r.need("url")));
+                if (now) {
+                    first.starts();
+                    ahead.hold(PlayFirst.LONGEST);
+                }
+                try {
+                    stream(r);
+                } catch (final Exception e) {
+                    if (now) {
+                        itPlays();          // it won't
+                    }
+                    throw e;
+                }
+            }
             case "/api/manifest.mpd" -> manifest(r);
             case "/api/hls.m3u8" -> hls(r);
             case "/api/mp3.m3u8" -> archiveMp3(r);
             case "/api/subtitle.vtt" -> subtitle(r);
             case "/api/chapters.vtt" -> chaptersVtt(r);
             case "/api/ahead" -> ahead(r);
+            case "/api/started" -> {
+                itPlays();
+                ok(r, obj("ok", true));
+            }
             case "/proxy" -> proxy(r);
             case "/media" -> media(r);
             case "/api/comments" -> comments(r);
@@ -624,6 +648,7 @@ final class Server {
             }
             case "/api/home/signout" -> {
                 streams.clear();
+                alone.clear();
                 ok(r, home.signOut());
             }
             case "/api/home/playing" -> {
@@ -845,10 +870,12 @@ final class Server {
             if (changes.containsKey("restricted")) {
                 downloader.setRestrictedMode(settings.bool("restricted"));
                 streams.clear();
+                alone.clear();
             }
             if (changes.containsKey("country") || changes.containsKey("language")) {
                 applyLocalization(settings);
                 streams.clear();
+                alone.clear();
                 channels.clear();
             }
         }
@@ -991,6 +1018,33 @@ final class Server {
 
     private String streamUrl(final String url) throws Exception {
         return Services.forUrl(url).getStreamLHFactory().fromUrl(url).getUrl();
+    }
+
+    /** What was started plays, or won't: what waited for it may go on; {@link PlayFirst}. */
+    private void itPlays() {
+        first.plays();
+        ahead.hold(0);
+    }
+
+    /**
+     * What it takes to play something: of Home Media's, not the rest of its album or series
+     * ("related"), which can be a hundred times that. The window asks for it once this plays.
+     */
+    private StreamInfo playInfo(final String url) throws Exception {
+        if (Services.forUrl(url) != Services.HOME_MEDIA) {
+            return info(url, false);
+        }
+        final String key = streamUrl(url);
+        for (final Map<String, Cached<StreamInfo>> known : List.of(streams, alone)) {
+            final Cached<StreamInfo> c = known.get(key);
+            if (c != null && (System.currentTimeMillis() - c.at() < 20 * 60_000 || ahead.whole(key))) {
+                return c.value();
+            }
+        }
+        home.address();
+        final StreamInfo i = AskAgain.ask(() -> MacHome.alone(Services.HOME_MEDIA, key));
+        alone.put(key, new Cached<>(i, System.currentTimeMillis()));
+        return i;
     }
 
     private StreamInfo info(final String url, final boolean fresh) throws Exception {
@@ -1206,9 +1260,27 @@ final class Server {
      */
     private void otherStream(final Req r) throws Exception {
         final StreamingService svc = Services.forUrl(r.need("url"));
-        final StreamInfo i = info(r.need("url"), r.b("fresh"));
+        final Set<String> caps = Set.of((r.p("caps") == null ? "" : r.p("caps")).split(","));
+        final boolean quick = r.p("start") != null && !r.b("fresh") && svc == Services.HOME_MEDIA;
+        // (two small questions to the server, asked at once)
+        final FutureTask<JsonObject> files = quick ? new FutureTask<>(() -> {
+            final JsonObject p = home.player(HomeMedia.itemId(r.need("url")), caps);
+            final Ahead.Song song = "now".equals(r.p("start")) ? homeSong(p) : null;
+            if (song != null && !ahead.whole(streamUrl(r.need("url")))) {
+                starting.begin(song);
+            }
+            return p;
+        }) : null;
+        if (quick) {
+            final Thread t = new Thread(files, "home-files");
+            t.setDaemon(true);
+            t.start();
+        }
+        final StreamInfo i = quick ? playInfo(r.need("url")) : info(r.need("url"), r.b("fresh"));
+        final Cached<StreamInfo> lean = quick ? alone.get(streamUrl(r.need("url"))) : null;
         final String enc = URLEncoder.encode(i.getUrl(), StandardCharsets.UTF_8);
         final JsonObject o = new JsonObject();
+        o.put("lean", lean != null && lean.value() == i);     // "related" is still to come
         o.put("service", Services.name(svc));
         o.put("url", i.getUrl());
         o.put("id", i.getId());
@@ -1249,8 +1321,13 @@ final class Server {
         o.put("subtitles", subs);
         final JsonObject player = new JsonObject();
         player.put("live", false);
-        final Set<String> caps = Set.of((r.p("caps") == null ? "" : r.p("caps")).split(","));
-        if (svc == Services.HOME_MEDIA) {
+        if (quick) {
+            try {
+                player.putAll(files.get());
+            } catch (final ExecutionException e) {
+                throw e.getCause() instanceof Exception x ? x : e;
+            }
+        } else if (svc == Services.HOME_MEDIA) {
             player.putAll(home.player(i.getId(), caps));
         } else {
             archiveSources(i, caps, player);
@@ -1342,7 +1419,32 @@ final class Server {
             send(r.ex, 403, "text/plain", "forbidden".getBytes(StandardCharsets.UTF_8));
             return;
         }
-        if (r.b("static") && r.p("MediaSourceId") != null && fromAhead(homeKey(path, r.p("MediaSourceId")), r)) {
+        if (r.b("static") && r.p("MediaSourceId") != null) {
+            final String key = homeKey(path, r.p("MediaSourceId"));
+            final String range = r.ex.getRequestHeaders().getFirst("Range");
+            if (fromAhead(key, r) || "GET".equals(r.ex.getRequestMethod()) && starting.answer(key, range, (part, size, mime) -> {
+                final Headers h = r.ex.getResponseHeaders();
+                if (mime != null) {
+                    h.set("Content-Type", mime);
+                }
+                h.set("Accept-Ranges", "bytes");
+                h.set("Cache-Control", "no-store");
+                if (range != null) {
+                    h.set("Content-Range", "bytes " + part.from() + "-" + part.to() + "/" + size);
+                }
+                r.ex.sendResponseHeaders(range == null ? 200 : 206, part.to() - part.from() + 1);
+                return r.ex.getResponseBody();
+            })) {
+                return;
+            }
+        }
+        if (path.startsWith("/Items/") && path.contains("/Images/")) {
+            first.picture();
+            try {
+                relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), null, "HEAD".equals(r.ex.getRequestMethod())), r);
+            } finally {
+                first.loaded();
+            }
             return;
         }
         relay(homeMedia(path, r.ex.getRequestURI().getRawQuery(), r.ex.getRequestHeaders().getFirst("Range"),
@@ -1593,9 +1695,23 @@ final class Server {
         }
     }
 
+    /** The file of a Home Media song, of what its player is offered; null: the server converts it. */
+    private Ahead.Song homeSong(final JsonObject player) {
+        final JsonObject sound = player.getObject("audio");
+        final String at = sound == null ? "" : sound.getString("url", "");
+        if (!"original".equals(sound == null ? null : sound.getString("kind")) || !at.startsWith("hm/Audio/")) {
+            return null;           // converted by the server while it plays
+        }
+        final int q = at.indexOf('?');
+        final java.util.regex.Matcher m = HOME_SOURCE.matcher(at);
+        final String path = at.substring(2, q);
+        return m.find() ? song(homeKey(path, URLDecoder.decode(m.group(1), StandardCharsets.UTF_8)),
+                range -> homeMedia(path, at.substring(q + 1), range, false)) : null;
+    }
+
     private Ahead.Song songAhead(final String url, final String like) throws Exception {
         final StreamingService svc = Services.forUrl(url);
-        final StreamInfo i = info(url, false);
+        final StreamInfo i = playInfo(url);
         if (i.getStreamType() == StreamType.LIVE_STREAM || i.getStreamType() == StreamType.AUDIO_LIVE_STREAM) {
             return null;
         }
@@ -1605,16 +1721,7 @@ final class Server {
                     range -> youTube(i.getId(), Dash.key(a), range, false));
         }
         if (svc == Services.HOME_MEDIA) {
-            final JsonObject sound = home.player(i.getId(), aheadCaps).getObject("audio");
-            final String at = sound == null ? "" : sound.getString("url", "");
-            if (!"original".equals(sound == null ? null : sound.getString("kind")) || !at.startsWith("hm/Audio/")) {
-                return null;           // converted by the server while it plays
-            }
-            final int q = at.indexOf('?');
-            final java.util.regex.Matcher m = HOME_SOURCE.matcher(at);
-            final String path = at.substring(2, q);
-            return m.find() ? song(homeKey(path, URLDecoder.decode(m.group(1), StandardCharsets.UTF_8)),
-                    range -> homeMedia(path, at.substring(q + 1), range, false)) : null;
+            return homeSong(home.player(i.getId(), aheadCaps));
         }
         for (final AudioStream a : i.getAudioStreams()) {
             if (a.isUrl() && a.getContent() != null && a.getContent().startsWith("https://archive.org/download/")) {
@@ -2233,6 +2340,7 @@ final class Server {
             return res;
         });
         streams.clear();
+        alone.clear();
         ok(r, result);
     }
 

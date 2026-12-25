@@ -12,6 +12,8 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   if (attrs) {
+    // (before its address: a picture given that first loads at once, wherever it is on the page)
+    if (tag === 'img' && attrs.loading) el.setAttribute('loading', attrs.loading);
     for (const [k, v] of Object.entries(attrs)) {
       if (v == null || v === false) continue;
       if (k === 'class') el.className = v;
@@ -34,10 +36,17 @@ function h(tag, attrs, ...kids) {
 }
 
 // Home Media's pictures are on the family's server, under whichever address it had when they were
-// listed (on the phone: Tailscale). This engine fetches them from wherever the server is now.
+// listed (on the phone: Tailscale). This engine fetches them from wherever the server is now, after
+// a song that is starting (PlayFirst.java). They wait on connections of their own, under this
+// computer's other name: a page has six to each name, and the song needs one.
+const PICTURES = (() => {
+  const u = new URL('.', location.href);
+  u.hostname = u.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  return u.origin + u.pathname;
+})();
 function img(u) {
   const m = typeof u === 'string' && /^https?:\/\/[^/]+(\/Items\/[0-9a-fA-F]{32}\/Images\/.*)$/.exec(u);
-  return m ? 'hm' + m[1] : u;
+  return m ? PICTURES + 'hm' + m[1] : u;
 }
 
 // What this Mac's web engine plays besides H.264 and AAC, so the engine offers Home Media's films
@@ -56,7 +65,9 @@ const CAPS = (() => {
   ].filter(Boolean).join(',');
 })();
 
-const streamInfo = (url, fresh) => api('stream', { url, caps: CAPS, fresh: fresh ? 1 : null }).then((info) => {
+// start: 'now' for something to be played at once (it goes before all else until it plays), 'next'
+// for a song looked up early. Either may come without its related videos: see completeInfo.
+const streamInfo = (url, fresh, start) => api('stream', { url, caps: CAPS, fresh: fresh ? 1 : null, start }).then((info) => {
   if (info.news) toast(info.news, 10000, { label: 'Settings', run: () => go('#/settings') });   // (once: Route.java)
   return info;
 });
@@ -1150,6 +1161,7 @@ async function addTracks(info, seq) {
 
 async function onPlayerError(err) {
   if (!err || err.code === 7000) return;
+  itPlays();
   console.warn('player error', err);
   post('log', { message: `player error ${err.code} on ${P.info ? P.info.url : '?'} (${P.source ? P.source.mime + ' ' + P.source.id : 'dash'}): ${JSON.stringify(err.data || []).slice(0, 300)} ${String(err && err.message || err).slice(0, 200)}` }).catch(() => {});
   const status = err.data && err.data[1];
@@ -1193,8 +1205,30 @@ async function onPlayerError(err) {
       !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
 }
 
+// What was started plays (or won't): the pictures and the next songs may load now.
+function itPlays() {
+  if (!P.starting) return;
+  P.starting = false;
+  post('started', {}).catch(() => {});
+}
+
+// That moment, or a while when it doesn't come.
+async function untilItPlays() {
+  for (let i = 0; P.starting && i < 40; i++) await new Promise((r) => setTimeout(r, 250));
+}
+
+// What something started without, for "Up next": the others of its album or series, those like it.
+function completeInfo(info) {
+  if (!info.lean) return Promise.resolve();
+  info.rest ??= streamInfo(info.url).then((all) => { info.related = all.related; info.lean = false; },
+    () => { info.rest = null; });
+  return info.rest;
+}
+
 function onPlaying() {
   playerMsg(null);
+  itPlays();
+  if (relatedNext()) completeInfo(P.info);
   if (P.info && !P.viewed) {
     P.viewed = true;
     post('history/viewed', { url: P.info.url, item: P.info.item }).catch(() => {});
@@ -1355,12 +1389,20 @@ function nextItem() {
   return null;
 }
 
+// Whether one of the related videos would play next, if they were known.
+const relatedNext = () => !!P.info && !!P.info.lean && !Q.music && S.autoplay && !nextItem();
+
 // The video that opened by itself because the one before it ended. If it cannot play (a live
 // stream that has not started yet, a removed or private video), the queue moves on to the next
 // one instead of stopping on an error.
 let autoNext = null;
 
 async function playNext(auto, skipping) {
+  if (relatedNext()) {
+    const { info } = P;
+    await completeInfo(info);
+    if (P.info !== info) return;          // something else was started meanwhile
+  }
   const n = nextItem();
   if (!n) { if (!auto) toast('Nothing up next'); return; }
   if (n.fromQueue) Q.index = n.at ?? Q.index + 1;
@@ -1420,7 +1462,8 @@ async function playInBackground(item, audioOnly, keepQueue) {
     playerMsg(h('div', { class: 'spinner' }));
     syncMusic();
     if (Q.music && P.video && !P.video.paused) P.video.pause();     // the song you left is over at once
-    const info = await streamInfo(item.url);
+    P.starting = true;
+    const info = await streamInfo(item.url, false, 'now');
     if (!current()) return;
     const start = Q.music ? 0 : resumePoint(info);                   // songs play from the start
     if (!info.progressMs) resumeToast(info, start);
@@ -2696,8 +2739,9 @@ async function viewWatch(ctx, url, t) {
     if (P.video && !P.video.paused) P.video.pause();
     P.active = true;
     playerMsg(h('div', { class: 'spinner' }));
+    P.starting = true;
     try {
-      info = await streamInfo(url);
+      info = await streamInfo(url, false, 'now');
     } catch (e) {
       if (!ctx.alive()) return;
       P.active = false;
@@ -2859,10 +2903,16 @@ function drawWatchSide(side, info) {
   const autoplay = h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: !!S.autoplay, onchange: (e) => setSetting('autoplay', e.target.checked) }), 'Autoplay');
   const qbox = h('div', { id: 'queue-box' });
   const related = h('div', { class: 'rows' });
-  const relList = info.related.slice();
-  for (const it of relList) { const el = it.type === 'stream' ? streamRow(it, { compact: true }) : anyItem(it, {}); if (el) related.append(el); }
   side.append(qbox, h('div', { class: 'autoplay-line' }, h('h3', { text: 'Up next' }), autoplay), related);
   drawQueue();
+  if (info.lean) {
+    related.append(spinner());
+    untilItPlays().then(() => related.isConnected && completeInfo(info)).then(() => drawRelated(related, info));
+  } else drawRelated(related, info);
+}
+
+function drawRelated(box, info) {
+  box.replaceChildren(...info.related.map((it) => (it.type === 'stream' ? streamRow(it, { compact: true }) : anyItem(it, {}))).filter(Boolean));
 }
 
 // The play queue: on the video page above "Up next", and in the mini player's queue panel.

@@ -5,7 +5,12 @@ import com.grack.nanojson.JsonObject;
 import com.grack.nanojson.JsonParser;
 import com.grack.nanojson.JsonParserException;
 
+import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.InfoItemExtractor;
+import org.schabi.newpipe.extractor.InfoItemsCollector;
+import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
 
 import java.io.IOException;
 
@@ -28,6 +33,20 @@ public final class MacHome {
     public static JsonObject item(final String id) throws IOException, ExtractionException {
         return HomeMediaConfig.getJson("/Items/" + id + "?userId=" + HomeMediaConfig.userId()
                 + "&Fields=MediaSources,Path");
+    }
+
+    /**
+     * What there is to say about one item, without the others of its album or series: those are
+     * up to 400 items, half a megabyte, and playing it needs none of them. Network.
+     */
+    public static StreamInfo alone(final StreamingService home, final String url)
+            throws IOException, ExtractionException {
+        return StreamInfo.getInfo(new HomeStreamExtractor(home, home.getStreamLHFactory().fromUrl(url)) {
+            @Override
+            public InfoItemsCollector<? extends InfoItem, ? extends InfoItemExtractor> getRelatedItems() {
+                return null;
+            }
+        });
     }
 
     /** A GET on the server, signed in, as JSON. Network. */

@@ -415,8 +415,9 @@ public final class HomeFilm {
         return m.toString();
     }
 
+    /** The server rounds to a whole number, and takes one off an odd one (GetFixedOutputSize). */
     private static int even(final double size) {
-        return Math.max(2, (int) Math.round(size / 2) * 2);
+        return Math.max(2, (int) Math.round(size) / 2 * 2);
     }
 
     /** One quality's pieces, as an HLS list. */

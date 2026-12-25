@@ -30,6 +30,7 @@ public final class FilmTest {
         still.stands = true;
         still.films.test(false);
         lists();
+        sizes();
         places();
         speeds();
         opened();
@@ -68,11 +69,29 @@ public final class FilmTest {
         return s.toString();
     }
 
+    /** What the list says has to be what comes: read from the server's pieces for every shape of picture in the library (2026-12-25). */
+    private static void sizes() throws Exception {
+        for (final String[] came : new String[][] {
+                {"1920x1080", "1280x720 852x480 640x360 426x240 256x144"},
+                {"1920x818", "1280x544 854x364 640x272 426x180 256x108"},
+                {"1920x800", "1280x532 854x356 640x266 426x178 256x106"},
+                {"1920x798", "1280x532 854x354 640x266 426x176 256x106"},
+                {"1728x1080", "1152x720 768x480 576x360 384x240 230x144"},
+                {"720x404", "640x358 426x238 256x144"}}) {
+            final int w = Integer.parseInt(came[0].split("x")[0]);
+            final StringBuilder said = new StringBuilder();
+            for (final HomeFilm.Quality q : film(w, Integer.parseInt(came[0].split("x")[1]), 23.976, "h264", 5_200_000, 600).qualities()) {
+                said.append(q.width < w ? " " + q.width + "x" + q.height : "");
+            }
+            check("the sizes the server makes of " + came[0], said.toString().trim(), came[1]);
+        }
+    }
+
     private static void lists() throws Exception {
         final HomeFilm film = film(1920, 1080, 23.976025, "hevc", 5_200_000, 5940);
-        check("a film's qualities", qualities(film), "1920x1080@7411 1920x1080@3526 1280x720@2206 854x480@1290 640x360@795 426x240@395 256x144@252");
+        check("a film's qualities", qualities(film), "1920x1080@7411 1920x1080@3526 1280x720@2206 852x480@1290 640x360@795 426x240@395 256x144@252");
         check("the server gives H.264 no more bits than it had", qualities(film(1920, 1080, 23.81, "h264", 5_200_000, 600)),
-                "1920x1080@5981 1920x1080@3526 1280x720@2206 854x480@1290 640x360@795 426x240@395 256x144@252");
+                "1920x1080@5981 1920x1080@3526 1280x720@2206 852x480@1290 640x360@795 426x240@395 256x144@252");
         check("sizes to choose from", film.sizes().toString(), "[1080, 720, 480, 360, 240, 144]");
         // 72 pictures: measured on the server, piece 617 starts at 1852.851 s
         check("a piece is a whole number of pictures", film.pieceMicros(617), 1_852_850_921L);
@@ -108,9 +127,9 @@ public final class FilmTest {
 
         // what the server makes of it (it shrinks a picture that has too few bits for its size)
         check("30 pictures a second: 1080p needs more", qualities(film(1920, 1080, 30.0025, "h264", 8_000_000, 600)),
-                "1920x1080@7411 1280x720@3526 1280x720@2206 854x480@1290 640x360@795 426x240@395 256x144@252");
+                "1920x1080@7411 1280x720@3526 1280x720@2206 852x480@1290 640x360@795 426x240@395 256x144@252");
         check("not many more bits than the original has", qualities(film(1920, 1080, 23.81, "h264", 2_100_000, 600)),
-                "1920x1080@3655 1280x720@2206 854x480@1290 640x360@795 426x240@395 256x144@252");
+                "1920x1080@3655 1280x720@2206 852x480@1290 640x360@795 426x240@395 256x144@252");
         check("a still picture has to be readable", qualities(film(1920, 1080, 30, "h264", 200_000, 600)),
                 "1920x1080@520 426x240@395");
         check("a video with few bits stays as big as it is", qualities(film(1920, 1080, 30, "h264", 516_000, 600)),
@@ -118,8 +137,8 @@ public final class FilmTest {
         check("a lecture with a still picture: one quality, all of it", qualities(film(1920, 1080, 30, "h264", 60_000, 600)),
                 "1920x1080@465");
         check("a wide film", qualities(film(1920, 800, 23.976, "h264", 2_600_000, 600)),
-                "1920x800@4480 1920x800@3526 1280x534@2206 854x356@1290 640x266@795 426x178@395 256x106@252");
-        check("a small old video", qualities(film(720, 404, 29.97, "h264", 900_000, 600)), "640x360@795 426x240@395 256x144@252");
+                "1920x800@4480 1920x800@3526 1280x532@2206 854x356@1290 640x266@795 426x178@395 256x106@252");
+        check("a small old video", qualities(film(720, 404, 29.97, "h264", 900_000, 600)), "640x358@795 426x238@395 256x144@252");
         check("a tiny one", qualities(film(320, 240, 30, "h264", 300_000, 600)), "320x240@685 320x240@395 192x144@252");
         check("4K", film(3840, 2160, 24, "hevc", 20_000_000, 600).sizes().toString(), "[1080, 720, 480, 360, 240, 144]");
         check("a song is no film", HomeFilm.of(new JsonObject(), new JsonObject(), null, null) == null, true);

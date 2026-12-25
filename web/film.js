@@ -360,8 +360,30 @@ function filmPiece(type, address) {
   return m ? +m[1] : -1;
 }
 
+/**
+ * The player wraps the pictures up for the web engine in the size that the list gives them, and
+ * looks at the pictures for it only when the list gives none. The server's are now and then a
+ * little smaller than the list says (852 across, not 854), depending on how it converts: what the
+ * wrapping has too much of is a green line on the screen. So a film's pictures say it themselves.
+ */
+function pictureSizes() {
+  const { TransmuxerEngine, TsTransmuxer } = shaka.transmuxer;
+  class Wrapping extends TsTransmuxer {
+    transmux(piece, stream, reference, duration, type) {
+      const { width, height } = stream;
+      if (isFilm() && type === 'video') stream.width = stream.height = 0;
+      const wrapped = super.transmux(piece, stream, reference, duration, type);
+      stream.width ||= width;            // (there was no picture in it)
+      stream.height ||= height;
+      return wrapped;
+    }
+  }
+  TransmuxerEngine.registerTransmuxer('video/mp2t', () => new Wrapping('video/mp2t'), TransmuxerEngine.PluginPriority.APPLICATION);
+}
+
 /** Once, when the player is made. */
 function wireFilm(player, v) {
+  pictureSizes();
   const net = player.getNetworkingEngine();
   net.registerRequestFilter((type, request) => {
     const n = filmPiece(type, request.uris[0]);

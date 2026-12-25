@@ -6,7 +6,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.regex.Matcher;
@@ -26,6 +29,9 @@ import java.util.regex.Pattern;
  *
  * <p>Many songs carry their cover in their index: a picture, often three quarters of it, that would
  * be loaded before the first sound. It is left out ({@link #index}).</p>
+ *
+ * <p>Who skips through songs waits for the last one only: what is on its way for one that was left
+ * is dropped ({@link #leave}).</p>
  */
 final class SongStart {
     static final int HEAD = 64 * 1024;
@@ -43,6 +49,10 @@ final class SongStart {
     private static final long AGAIN = 60_000_000_000L;        // ns; the same song until then: clicked twice
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
 
+    private interface Source {
+        HttpResponse<InputStream> open(String range) throws Exception;
+    }
+
     private record Part(long from, byte[] data, long size, String mime) {
         long end() {
             return from + data.length;
@@ -58,16 +68,45 @@ final class SongStart {
         private long sent;                     // of its beginning, to the player
         private int waiting;                   // answers that wait for the connection
         private long waited = begun;           // the last time one did
+        private final List<HttpResponse<InputStream>> coming = new ArrayList<>();    // of head and index
+        private boolean left;                  // something else was started since
 
         File(final Ahead.Song song) {
             this.song = song;
-            this.head = new FutureTask<>(() -> part(song, 0, HEAD - 1));
+            this.head = new FutureTask<>(() -> part(this::early, 0, HEAD - 1));
             this.index = new FutureTask<>(() -> {
                 final Part h = head.get();
                 final long at = indexAt(h.data(), h.size());
                 return at < h.data().length || h.size() - at > LONGEST_INDEX ? null
-                        : index(song, Math.max(h.data().length, at - at % STEP), at, h.size());
+                        : index(this::early, Math.max(h.data().length, at - at % STEP), at, h.size());
             });
+        }
+
+        /** Asks for what the player hasn't asked for yet: only while this song is wanted. */
+        private HttpResponse<InputStream> early(final String range) throws Exception {
+            if (!head.isCancelled() && !index.isCancelled()) {
+                final HttpResponse<InputStream> r = song.open(range);
+                synchronized (this) {
+                    if (!left) {
+                        coming.add(r);
+                        return r;
+                    }
+                }
+                close(r);
+            }
+            throw new Refused("something else goes first");
+        }
+
+        /** Drops what is on its way; false: nothing is, head and index are here. */
+        synchronized boolean leave() {
+            if (head.isDone() && index.isDone()) {
+                return false;
+            }
+            left = true;
+            head.cancel(false);
+            index.cancel(false);
+            coming.forEach(SongStart::close);
+            return true;
         }
 
         synchronized void waits(final boolean yes) {
@@ -121,7 +160,30 @@ final class SongStart {
         OutputStream begin(Range part, long size, String mime) throws IOException;
     }
 
+    private final PlayFirst first;
     private volatile File file;
+    private volatile String left;             // the key of a song that was dropped for another one
+
+    SongStart(final PlayFirst first) {
+        this.first = first;
+    }
+
+    /**
+     * Something is started: what is still on its way for the song before would hold it up, and is
+     * dropped. ({@code item}: the id of what is started, or null; it may be that same song again.)
+     */
+    synchronized void leave(final String item) {
+        if (file != null && (item == null || !file.song.key().contains(item))) {
+            drop();
+        }
+    }
+
+    private void drop() {
+        if (file != null && file.leave()) {
+            left = file.song.key();
+            file = null;
+        }
+    }
 
     /** This song starts now: begins to fetch what the player will ask for first. */
     synchronized void begin(final Ahead.Song song) {
@@ -130,8 +192,12 @@ final class SongStart {
                 && !before.failed()) {
             return;                       // it is on its way
         }
+        drop();
         final File f = new File(song);
         file = f;
+        if (song.key().equals(left)) {
+            left = null;
+        }
         final Thread t = new Thread(() -> {
             f.head.run();
             f.index.run();
@@ -157,6 +223,9 @@ final class SongStart {
 
     /** Answers a request for this song's file; false: not from here (nothing was sent). */
     boolean answer(final String key, final String range, final Answer to) throws Exception {
+        if (key.equals(left) && first.starting()) {
+            throw new Left();
+        }
         final File f = file;
         if (f == null || !f.song.key().equals(key)) {
             return false;
@@ -164,6 +233,8 @@ final class SongStart {
         final Part head;
         try {
             head = f.head.get();
+        } catch (final CancellationException e) {
+            throw new Left();
         } catch (final ExecutionException e) {
             forget(f);                    // as if it had never been tried
             return false;
@@ -180,6 +251,8 @@ final class SongStart {
                 Part index = null;
                 try {
                     index = f.index.get();              // before any more of the rest
+                } catch (final CancellationException e) {
+                    throw new Left();
                 } catch (final ExecutionException e) {
                     // then it is fetched like the rest
                 }
@@ -188,7 +261,7 @@ final class SongStart {
                     continue;
                 }
                 final long last = Math.min(Math.min(r.to(), at + piece - 1), index == null ? Long.MAX_VALUE : index.from() - 1);
-                pass(f.song, at, last, out);
+                pass(f.song::open, at, last, out);
                 at = last + 1;
                 piece = Math.min(PIECE, piece * 2);
             }
@@ -239,7 +312,7 @@ final class SongStart {
      * and cover ("udta") come last in it. In their place stands an empty box ("free") of the same
      * size, so that everything else is where it was. (The window has the picture from the server.)
      */
-    private static Part index(final Ahead.Song song, final long from, final long at, final long size) throws Exception {
+    private static Part index(final Source song, final long from, final long at, final long size) throws Exception {
         final byte[] b = new byte[(int) (size - from)];
         final int moov = (int) (at - from);
         // the rest of it grows with the song: four bytes for each of its some 370 (at 128 kbit/s)
@@ -264,7 +337,7 @@ final class SongStart {
     }
 
     /** Of what starts at {@code from}, {@code have} bytes are in {@code b}: fetches what is missing up to {@code to}. */
-    private static int more(final Ahead.Song song, final long from, final byte[] b, final int have, final long to)
+    private static int more(final Source song, final long from, final byte[] b, final int have, final long to)
             throws Exception {
         final int end = (int) Math.min(b.length, to);
         if (end <= have) {
@@ -287,7 +360,7 @@ final class SongStart {
         return n;
     }
 
-    private static Part part(final Ahead.Song song, final long from, final long to) throws Exception {
+    private static Part part(final Source song, final long from, final long to) throws Exception {
         final ByteArrayOutputStream all = new ByteArrayOutputStream();
         final HttpResponse<InputStream> r = pass(song, from, to, all);
         return new Part(from, all.toByteArray(), number(r, 3), r.headers().firstValue("content-type").orElse(null));
@@ -300,7 +373,7 @@ final class SongStart {
      *
      * @return the last answer (read to its end)
      */
-    private static HttpResponse<InputStream> pass(final Ahead.Song song, final long from, final long to,
+    private static HttpResponse<InputStream> pass(final Source song, final long from, final long to,
                                                   final OutputStream out) throws Exception {
         long at = from;
         int failures = 0;
@@ -334,11 +407,11 @@ final class SongStart {
         return m.matches() ? Long.parseLong(m.group(which)) : -1;
     }
 
-    private static HttpResponse<InputStream> open(final Ahead.Song song, final long from, final long to) throws Exception {
+    private static HttpResponse<InputStream> open(final Source song, final long from, final long to) throws Exception {
         final HttpResponse<InputStream> r = song.open("bytes=" + from + "-" + to);
         if (r.statusCode() != 206 || number(r, 1) != from) {
             close(r);
-            throw new NoParts("the server doesn't send it in parts (HTTP " + r.statusCode() + ")");
+            throw new Refused("the server doesn't send it in parts (HTTP " + r.statusCode() + ")");
         }
         return r;
     }
@@ -351,11 +424,20 @@ final class SongStart {
         }
     }
 
-    /** An answer, but not this one: asking again won't change it. */
-    private static final class NoParts extends Exception {
+    /** Something else was started before this song could play: what is asked for of it only holds that up. */
+    static final class Left extends IOException {
         private static final long serialVersionUID = 1L;
 
-        NoParts(final String why) {
+        Left() {
+            super("something else was started");
+        }
+    }
+
+    /** Asking again won't change it. */
+    private static final class Refused extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        Refused(final String why) {
             super(why);
         }
     }

@@ -77,6 +77,9 @@ public final class PlayFirstTest {
     private static final Set<String> HANGS = ConcurrentHashMap.newKeySet();      // no answer to these, once
     private static final byte[] PICTURE = Arrays.copyOf(FILE, 40_000);
     private static volatile CountDownLatch halfway = new CountDownLatch(0);      // of a picture
+    private static volatile CountDownLatch otherGate = new CountDownLatch(0);    // before the second half of OTHER's parts
+    private static volatile CountDownLatch detailsGate = new CountDownLatch(0);  // before OTHER's details
+    private static final AtomicInteger OTHER_CUT = new AtomicInteger();          // its parts nobody wanted any more
     private static final AtomicInteger CUT = new AtomicInteger();                // pictures nobody wanted any more
     private static String home;
     private static String base;
@@ -188,6 +191,9 @@ public final class PlayFirstTest {
         } else if (path.equals("/System/Info/Public")) {
             json(ex, "{\"Id\":\"" + SERVER_ID + "\",\"ProductName\":\"Jellyfin Server\"}");
         } else if (List.of(SONG, OTHER, NEXT).stream().anyMatch(id -> path.equals("/Items/" + id))) {
+            if (path.contains(OTHER)) {
+                await(detailsGate);
+            }
             json(ex, JsonWriter.string(song(path.substring(7))));
         } else if (path.equals("/Items/" + GONE)) {
             send(ex, 404, "text/plain", new byte[0]);
@@ -211,6 +217,7 @@ public final class PlayFirstTest {
         }
         ex.getResponseHeaders().set("Content-Type", "audio/mp4");
         ex.sendResponseHeaders(range == null || noRanges ? 200 : 206, to - from + 1);
+        int slowly = 0;
         for (int at = from; at <= to; at += 16 * 1024) {
             final int n = Math.min(16 * 1024, to - at + 1);
             if (first && at > breaksOffAt && BREAKS.getAndDecrement() > 0) {
@@ -228,8 +235,27 @@ public final class PlayFirstTest {
                 throw new IOException(e);
             }
             pause(first ? slowMs : 0);
-            ex.getResponseBody().write(FILE, at, n);
+            if (!first && at > from && otherGate.getCount() > 0) {
+                await(otherGate);
+                slowly = 5;                     // (a closed connection isn't noticed at once)
+            }
+            pause(slowly);
+            try {
+                ex.getResponseBody().write(FILE, at, n);
+                ex.getResponseBody().flush();
+            } catch (final IOException e) {
+                OTHER_CUT.addAndGet(first ? 0 : 1);
+                throw e;
+            }
             SENT.addAndGet(first ? n : 0);
+        }
+    }
+
+    private static void await(final CountDownLatch gate) throws IOException {
+        try {
+            gate.await();
+        } catch (final InterruptedException e) {
+            throw new IOException(e);
         }
     }
 
@@ -479,6 +505,85 @@ public final class PlayFirstTest {
         check("... from the server again", asked("/Images/").size() == 4, asked("/Images/"));
     }
 
+    private static CompletableFuture<JsonObject> click(final String id) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return stream(id, "now");
+            } catch (final Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    private static CompletableFuture<HttpResponse<byte[]>> song(final String id, final String range) {
+        return HTTP.sendAsync(HttpRequest.newBuilder(URI.create(base + link(id))).header("Range", range).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    /** A song that is left before it could play: nothing more is fetched of it, and its player gets an end. */
+    private static void skipped() throws Exception {
+        // its beginning is on its way
+        ASKED.clear();
+        OTHER_CUT.set(0);
+        otherGate = new CountDownLatch(1);
+        stream(OTHER, "now");
+        final CompletableFuture<HttpResponse<byte[]>> player = song(OTHER, "bytes=0-");
+        check("a song's beginning is on its way", until(() -> asked("/Audio/" + OTHER).size() == 1), ASKED);
+        Thread.sleep(200);
+        stream(SONG, "now");
+        check("another one is started: that one's player gets an end", player.get(1, TimeUnit.SECONDS).statusCode() == 410, "");
+        check("... also when it asks again", song(OTHER, "bytes=0-").get(1, TimeUnit.SECONDS).statusCode() == 410, "");
+        final HttpResponse<byte[]> r = get(link(SONG), "bytes=0-");
+        check("... the new song comes", same(r.body(), 0, FILE.length - 1), r.body().length);
+        otherGate.countDown();
+        check("... what was on its way is dropped", until(() -> OTHER_CUT.get() == 1), OTHER_CUT);
+        check("... and nothing more is fetched of it", asked("/Audio/" + OTHER).size() == 1, asked("/Audio/" + OTHER));
+        started();
+        check("the new one plays: the other can be had again", song(OTHER, "bytes=0-99").get(5, TimeUnit.SECONDS).statusCode() == 206, "");
+
+        // its index is on its way, and its player waits in the middle of an answer
+        anotherSong();
+        indexGate = new CountDownLatch(1);
+        stream(SONG, "now");
+        final String index = "/Audio/" + SONG + "/stream bytes=" + INDEX_AT + "-" + INDEX_END;
+        check("the index of a song is on its way", until(() -> asked(index).size() == 1), ASKED);
+        final CompletableFuture<HttpResponse<byte[]>> middle = song(SONG, "bytes=0-");
+        Thread.sleep(200);
+        check("... its player waits for it", !middle.isDone(), "");
+        detailsGate = new CountDownLatch(1);
+        final CompletableFuture<JsonObject> next = click(OTHER);
+        boolean ended = false;
+        try {
+            middle.get(1, TimeUnit.SECONDS);
+        } catch (final java.util.concurrent.ExecutionException e) {
+            ended = true;                          // (in the middle: no answer can say so)
+        }
+        check("... and gets an end when another one is started, before anything is known of that", ended && !next.isDone(), ended);
+        detailsGate.countDown();
+        indexGate.countDown();
+        next.get(10, TimeUnit.SECONDS);
+        get(link(OTHER), "bytes=" + INDEX_AT + "-");     // (all of it is here)
+        started();
+    }
+
+    /** The server takes its time to say what a song is, and another one is started meanwhile. */
+    private static void late() throws Exception {
+        ASKED.clear();
+        detailsGate = new CountDownLatch(1);
+        final CompletableFuture<JsonObject> slow = click(OTHER);
+        check("a song is looked up", until(() -> !asked("/Items/" + OTHER).isEmpty()), ASKED);
+        stream(SONG, "now");
+        check("another one goes first", until(() -> asked("/Audio/" + SONG).size() == 2), ASKED);
+        detailsGate.countDown();
+        slow.get(10, TimeUnit.SECONDS);
+        Thread.sleep(200);
+        check("... nothing of the late one is fetched", asked("/Audio/" + OTHER).isEmpty(), asked("/Audio/"));
+        final HttpResponse<byte[]> r = get(link(SONG), "bytes=" + INDEX_AT + "-");
+        check("... and the one that was started last is still the first", same(r.body(), INDEX_AT, FILE.length - 1)
+                && asked("/Audio/" + SONG).size() == 2, asked("/Audio/"));
+        started();
+    }
+
     /** The start of the song comes slowly, or not in one go: nothing is fetched twice. */
     private static void slowly() throws Exception {
         final long[] patience = AskAgain.patienceMs;
@@ -560,7 +665,7 @@ public final class PlayFirstTest {
 
     /** A player that has enough for now: it leaves the connection to the others, and is no longer waited for. */
     private static void enough() throws Exception {
-        final SongStart s = new SongStart();
+        final SongStart s = new SongStart(new PlayFirst());
         final Ahead.Song song = made(FILE, Collections.synchronizedList(new ArrayList<>()));
         s.begin(song);
         final Semaphore takes = new Semaphore(3);
@@ -626,7 +731,7 @@ public final class PlayFirstTest {
     /** Reads {@code file} as a player does; {@code questions}: how many its index takes, at most. */
     private static void reads(final String what, final byte[] file, final byte[] wanted, final int questions) throws Exception {
         final List<String> ranges = Collections.synchronizedList(new ArrayList<>());
-        final SongStart s = new SongStart();
+        final SongStart s = new SongStart(new PlayFirst());
         s.begin(made(file, ranges));
         final int index = 36 + 500_000;
         final java.io.ByteArrayOutputStream end = new java.io.ByteArrayOutputStream();
@@ -848,6 +953,8 @@ public final class PlayFirstTest {
             askAgain();
             song();
             onTheirWay();
+            skipped();
+            late();
             slowly();
             store();
             hanging();

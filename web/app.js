@@ -874,7 +874,7 @@ function markNav() {
 
 const P = {
   player: null, ui: null, video: null, box: null, info: null, active: false,
-  audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0, wanted: 0,
+  audioOnly: false, viewed: false, lastSave: 0, retried: false, loadSeq: 0, loading: null, wanted: 0,
   // Home Media and Internet Archive: the file or HLS address playing (one of info.player.sources),
   // a quality picked from the menu, and Home Media's play session (for the server's reports)
   source: null, sourceId: null, homeQuality: null, playSession: '', reported: false, reportAt: 0,
@@ -909,6 +909,7 @@ async function ensurePlayer() {
     playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3],
   });
   P.player.addEventListener('error', (e) => onPlayerError(e.detail));
+  P.player.addEventListener('loading', () => { if (!P.loading) dropLoad(); });   // given up before it got to it
   const v = P.video;
   v.volume = Math.max(0, Math.min(1, S.volume ?? 1));
   v.addEventListener('playing', onPlaying);
@@ -1083,6 +1084,7 @@ function homeReport(event) {
 
 async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sourceId = null } = {}) {
   await ensurePlayer();
+  letGo();
   const seq = ++P.loadSeq;
   if (P.info && !sameVideo(P.info.url, info.url)) saveProgress();
   homeReport('stop');   // the one before (or this one in another quality)
@@ -1109,7 +1111,7 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   if (!src) { playerMsg(h('div', { text: 'This video has nothing this app can play.' })); return; }
   playerMsg(h('div', { class: 'spinner' }));
   try {
-    await P.player.load(src, startAt > 1 ? startAt : null, mime);
+    await loadSource(src, startAt, mime);
   } catch (e) {
     if (seq !== P.loadSeq || (e && e.code === 7000)) return; // replaced by a newer load
     onPlayerError(e);
@@ -1123,6 +1125,30 @@ async function startPlayback(info, { startAt = 0, audioOnly = !!S.audioOnly, sou
   setMediaSession(info);
   P.video.play().catch(() => { /* waits for a click */ });
   updateQueueHighlight();
+}
+
+function loadSource(src, at, mime) {
+  const p = P.player.load(src, at > 1 ? at : null, mime);
+  const over = () => { if (P.loading === p) P.loading = null; };
+  P.loading = p;
+  p.then(over, over);
+  return p;
+}
+
+const dropLoad = () => P.player.unload(false).catch(() => {});
+
+// What the player still loads is given up. The player library loads one after the other: the next one
+// would have to wait until this one has its index, or fails.
+function letGo() {
+  if (!P.loading) return;
+  P.loading = null;
+  P.loadSeq++;                              // (how it ends is no news to anybody)
+  dropLoad();                               // the library takes it no further
+  const v = P.video;
+  if (v.readyState || !v.src || v.src.startsWith('blob:')) return;
+  v.removeAttribute('src');                 // a file is not on its way any more,
+  v.load();
+  v.dispatchEvent(new Event('error'));      // and isn't waited for
 }
 
 // Lock the picture at the default resolution (or let it adapt when the setting is Auto).
@@ -1162,6 +1188,7 @@ async function addTracks(info, seq) {
 
 async function onPlayerError(err) {
   if (!err || err.code === 7000) return;
+  const seq = P.loadSeq;
   itPlays();
   console.warn('player error', err);
   post('log', { message: `player error ${err.code} on ${P.info ? P.info.url : '?'} (${P.source ? P.source.mime + ' ' + P.source.id : 'dash'}): ${JSON.stringify(err.data || []).slice(0, 300)} ${String(err && err.message || err).slice(0, 200)}` }).catch(() => {});
@@ -1182,13 +1209,15 @@ async function onPlayerError(err) {
     const at = P.video.currentTime;
     try {
       const fresh = await streamInfo(P.info.url, true);
+      if (seq !== P.loadSeq) return;       // something else plays now
       P.info.player = fresh.player;
       const [src, mime] = sourceFor(P.info, P.audioOnly);
-      await P.player.load(src, at > 1 ? at : null, mime);
+      await loadSource(src, at, mime);
       playerMsg(null);
       P.video.play().catch(() => {});
       return;
     } catch (e2) {
+      if (seq !== P.loadSeq) return;
       console.warn('retry failed', e2);
       if (e2.kind === 'RobotCheck') refused = e2;
     }
@@ -1204,6 +1233,12 @@ async function onPlayerError(err) {
       canGoAround(route) ? h('button', { class: 'btn red', onclick: () => goAround(() => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); }) }, 'Use my normal connection for YouTube') : null,
       h('button', { class: 'btn', onclick: () => { P.retried = false; startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: P.audioOnly }); } }, 'Try again'),
       !P.audioOnly && P.info && (P.info.player.dashAudio || P.info.player.audio) ? h('button', { class: 'btn ghost', onclick: () => startPlayback(P.info, { startAt: P.video.currentTime, audioOnly: true }) }, 'Play audio only') : null)]);
+}
+
+// Something is started, and looked up first.
+function startsNow() {
+  P.starting = true;
+  letGo();
 }
 
 // What was started plays (or won't): the pictures and the next songs may load now.
@@ -1300,6 +1335,7 @@ function undockPlayer() {
 }
 
 async function closePlayer() {
+  letGo();
   itPlays();
   saveProgress();
   homeReport('stop');
@@ -1464,7 +1500,7 @@ async function playInBackground(item, audioOnly, keepQueue) {
     playerMsg(h('div', { class: 'spinner' }));
     syncMusic();
     if (Q.music && P.video && !P.video.paused) P.video.pause();     // the song you left is over at once
-    P.starting = true;
+    startsNow();
     const info = await streamInfo(item.url, false, 'now');
     if (!current()) return;
     const start = Q.music ? 0 : resumePoint(info);                   // songs play from the start
@@ -2741,7 +2777,7 @@ async function viewWatch(ctx, url, t) {
     if (P.video && !P.video.paused) P.video.pause();
     P.active = true;
     playerMsg(h('div', { class: 'spinner' }));
-    P.starting = true;
+    startsNow();
     try {
       info = await streamInfo(url, false, 'now');
     } catch (e) {

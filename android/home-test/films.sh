@@ -259,20 +259,24 @@ await 60 is 'p[-1]["width"] >= 640' || fail "it stays small: $(film 'p[-1]["widt
 N=$(film 'len(p)')
 line 800000 0.2
 await 60 is "any(x['bits'] < 800000 for x in p[$N:])" || fail "it still loads pieces that are too big"
-sleep 25
+SINCE=$SECONDS
+sleep 17                         # (what was loaded before plays first)
+whole smaller
+while [ $((SECONDS - SINCE)) -lt 25 ]; do sleep 1; done
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
 log "   … now $(film 'p[-1]["width"]') wide"
-whole smaller
 
 log "it gets faster: a better picture"
 N=$(film 'len(p)')
 line 12000000 0.1
 await 60 is 'p[-1]["width"] >= 1280' || fail "it stays small: $(film 'p[-1]["width"]') wide"
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
+# (at the first change it may be too little for that: up to 46 seconds of it stay)
+replaced() { is "min(x['piece'] for x in p[$N:] if x['width'] > 640) < max(x['piece'] for x in p if x['width'] <= 640)"; }
+await 15 replaced || fail "you have to look at all that was loaded of the small picture"
 SMALL=$(film 'max(x["piece"] for x in p if x["width"] <= 640)')
-BETTER=$(film "next(x['piece'] for x in p[$N:] if x['width'] > 640)")
+BETTER=$(film "min(x['piece'] for x in p[$N:] if x['width'] > 640)")
 log "   … the small picture was loaded up to piece $SMALL, a better one comes from $BETTER on"
-[ "$BETTER" -lt "$SMALL" ] || fail "you have to look at all that was loaded of the small picture"
 sleep 18                         # (12 seconds of the small one stay)
 whole better
 log "   … $(film 'sum(a["session"] != b["session"] for a, b in zip(p, p[1:]))') changes of the size by now"

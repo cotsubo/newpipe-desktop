@@ -1470,6 +1470,25 @@ def keep_films_playing(np, edit):
          "                || index != playQueue.getIndex()\n"
          f"                && {film}FilmPlay.isOfOtherKind(mediaSource,\n"
          "                        playbackListener));\n")
+    # "Next", just as it is put there: NewPipe sends the player to it at once. But the player still
+    # has what was there before, loses that while it is at it, and stops, or goes on to the one after
+    edit(queue,
+         "    private final Handler removeMediaSourceHandler = new Handler();\n",
+         "    private final Handler removeMediaSourceHandler = new Handler();\n\n"
+         "    // NewPipe Sync: what was put into the list just now, and the player doesn't have yet\n"
+         "    private final Set<ManagedMediaSource> onItsWay = new java.util.HashSet<>();\n")
+    edit(queue,
+         "        return mediaSource.isStreamEqual(playQueueItem);\n",
+         "        // NewPipe Sync: the player is sent there once it has it (onMediaSourceReceived)\n"
+         "        return mediaSource.isStreamEqual(playQueueItem) && !onItsWay.contains(mediaSource);\n")
+    edit(queue,
+         "            playlist.update(itemIndex, mediaSource, removeMediaSourceHandler,\n"
+         "                    this::maybeSynchronizePlayer);\n",
+         "            onItsWay.add(mediaSource);          // (NewPipe Sync)\n"
+         "            playlist.update(itemIndex, mediaSource, removeMediaSourceHandler, () -> {\n"
+         "                onItsWay.remove(mediaSource);\n"
+         "                maybeSynchronizePlayer();\n"
+         "            });\n")
     edit(queue,
          "        if (!currentSource.shouldBeReplacedWith(currentItem, true)) {\n",
          "        if (!currentSource.shouldBeReplacedWith(currentItem, true)     // (NewPipe Sync)\n"

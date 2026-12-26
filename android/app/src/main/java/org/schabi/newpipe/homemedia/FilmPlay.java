@@ -472,11 +472,30 @@ public final class FilmPlay {
                 == ((org.schabi.newpipe.player.Player) listener).isAudioOnly();
     }
 
-    /** Whether it is its turn now, you look, and only its sound is there. */
+    /**
+     * Whether it is its turn now, you look, and only its sound is there (MediaSourceManager puts
+     * it into the queue anew then). When the one before it has just ended, the player is at it
+     * by itself: if it was taken away there, the player would go on to the one after it. So it
+     * is looked up anew where it is, like a film that you come back to.
+     */
     public static boolean lacksPicture(@NonNull final MediaSource found,
                                        @NonNull final PlaybackListener listener) {
-        return isOfOtherKind(found, listener)
-                && !((org.schabi.newpipe.player.Player) listener).isAudioOnly();
+        if (!isOfOtherKind(found, listener)
+                || ((org.schabi.newpipe.player.Player) listener).isAudioOnly()) {
+            return false;
+        }
+        final PlayQueue queue = ((org.schabi.newpipe.player.Player) listener).getPlayQueue();
+        final ExoPlayer exo = SmartPlay.player();
+        if (exo == null || queue == null || exo.getCurrentMediaItemIndex() != queue.getIndex()) {
+            return true;
+        }
+        Log.i(TAG, "it plays already, and you look: goes on with its picture");
+        main().post(() -> {
+            if (reload != null) {
+                reload.run();
+            }
+        });
+        return false;
     }
 
     /**

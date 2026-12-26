@@ -413,7 +413,9 @@ were back within a few seconds it began at its beginning.
   isn't lost any more. (NewPipe makes "at the beginning" of any place while it doesn't know a video's
   length. That is mended for all videos.)
 - *What comes next in the queue* is looked up with its picture when you look, and as its sound alone
-  when you don't, and once more when that changes.
+  when you don't, and once more when that changes. If you press "next" at that very moment, the
+  player goes there once it has the new one. (NewPipe sent it there at once: it lost what it was at,
+  and stopped. That is mended for all videos.)
 
 `home-test/away.py` does all of that with the APK on an emulator, and measures how long the film
 stands still (GitHub runs it, in two halves: `away` and `mobile`).

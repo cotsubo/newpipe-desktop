@@ -1,0 +1,38 @@
+name: Try, the APK
+on:
+  push:
+    branches: [try-film-keeps-playing]
+    paths: ['android/app/**', 'android/apply.py', 'android/extractor/**', 'android/upstream.properties', '.github/workflows/try-apk.yml']
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Get NewPipe
+        run: |
+          TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)
+          git clone --depth 1 --branch "$TAG" https://github.com/TeamNewPipe/NewPipe.git android/build/NewPipe
+      - name: Add sync
+        id: apply
+        run: |
+          set -o pipefail
+          python3 android/apply.py android/build/NewPipe | tee -a "$GITHUB_OUTPUT"
+      - name: Build
+        working-directory: android/build/NewPipe
+        run: >
+          ./gradlew assembleRelease --stacktrace
+          -DpackageSuffix=.sync
+          -DversionCodeOverride=${{ steps.apply.outputs.version_code }}
+          -DversionNameSuffix=${{ steps.apply.outputs.version_suffix }}
+      - run: |
+          mkdir out
+          mv android/build/NewPipe/app/build/outputs/apk/release/*.apk out/new-unsigned.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: try-apk
+          path: out/
+          retention-days: 3

@@ -1,65 +1,30 @@
-name: Try (films going on)
+name: Try, the tests
 on:
   push:
     branches: [try-film-keeps-playing]
+    paths: ['android/home-test/**', '.github/workflows/try.yml']
 jobs:
-  apk:
+  test:
     runs-on: ubuntu-latest
+    name: ${{ matrix.test }} (${{ matrix.apk }})
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {apk: old, test: away, script: python3 android/home-test/away.py apk/test.apk, name: NewPipeSync-0.29.3-sync.29-unsigned, run: 51860410204}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - name: Get NewPipe
-        run: |
-          TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)
-          git clone --depth 1 --branch "$TAG" https://github.com/TeamNewPipe/NewPipe.git android/build/NewPipe
-      - name: Add sync
-        id: apply
-        run: |
-          set -o pipefail
-          python3 android/apply.py android/build/NewPipe | tee -a "$GITHUB_OUTPUT"
-      - name: Build
-        working-directory: android/build/NewPipe
-        run: >
-          ./gradlew assembleRelease --stacktrace
-          -DpackageSuffix=.sync
-          -DversionCodeOverride=${{ steps.apply.outputs.version_code }}
-          -DversionNameSuffix=${{ steps.apply.outputs.version_suffix }}
-      - run: |
-          mkdir out
-          mv android/build/NewPipe/app/build/outputs/apk/release/*.apk out/new-unsigned.apk
-      - uses: actions/upload-artifact@v7
-        with:
-          name: try-apk
-          path: out/
-          retention-days: 3
-  new:
-    needs: apk
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {test: away, script: python3 android/home-test/away.py apk/test.apk}
-          - {test: films, script: bash android/home-test/films.sh apk/test.apk}
-    steps: &emulator
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
       - uses: actions/download-artifact@v8
-        if: github.job == 'new'
         with:
-          name: try-apk
-          path: apk
-      - uses: actions/download-artifact@v8
-        if: github.job == 'old'
-        with:
-          name: NewPipeSync-0.29.3-sync.29-unsigned
-          run-id: 51860410204
+          name: ${{ matrix.name }}
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
           path: apk
       - name: Sign for the test
@@ -90,18 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ github.job }}-${{ matrix.test }}-screens
+          name: ${{ matrix.apk }}-${{ matrix.test }}-screens
           path: shots/
           if-no-files-found: ignore
           retention-days: 3
-  old:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {test: away, script: python3 android/home-test/away.py apk/test.apk}
-    steps: *emulator

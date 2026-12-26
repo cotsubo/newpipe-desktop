@@ -36,7 +36,9 @@ FILM = "540 300"         # a place on the film, with the phone upright and in fu
 HOME = "input keyevent KEYCODE_HOME"
 # the button in the player's notification (NewPipe's name for that is a bit long)
 PRESS = f"am broadcast -a {PKG}.player.MainPlayer..player.MainPlayer.PLAY_PAUSE > /dev/null"
-OPEN = f"am start -W -n {PKG}/org.schabi.newpipe.MainActivity > /dev/null"
+# like a tap on its icon: what was on the screen is there again (anything else opens the first page)
+OPEN = (f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000"
+        f" -n {PKG}/org.schabi.newpipe.MainActivity > /dev/null")
 MOST = 1.0               # seconds that a film may stand still
 WRONG = []
 TOLD = set()
@@ -406,6 +408,7 @@ def money():
 
 def main():
     install(APK, caption_user_set_key="English")
+    shell("settings put secure immersive_mode_confirmations confirmed")      # (Android's word about full screen)
     server(f"stopped?at={STOPPED}")
     opened()
     begin()

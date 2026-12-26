@@ -65,6 +65,18 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   done
   return 1
 }
+reminder() { # NewPipe's "Keep Android Open", every 30 days, covers the page: tapped away until it is gone (a tap
+             # that comes before Android has put it on the screen is lost)
+  local now
+  shows "Keep Android Open" 20 || return 0
+  for _ in $(seq 20); do
+    now=$(screen)
+    if grep -qF "Keep Android Open" <<< "$now"; then tap OK || true
+    elif [ -n "$now" ]; then return 0; fi
+    sleep 1
+  done
+  fail "NewPipe's reminder doesn't go away"
+}
 await() { # await <seconds> <command…>
   local until=$((SECONDS + $1)); shift
   while ! "$@"; do [ $SECONDS -lt $until ] || return 1; sleep 1; done
@@ -114,7 +126,7 @@ adb install -r "$WORK/vpn.apk" > /dev/null
 adb shell appops set npd.vpntest ACTIVATE_VPN allow
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
 adb shell am start -W -n $PKG/org.schabi.newpipe.MainActivity > /dev/null
-tap OK 15 || true                # NewPipe's "Keep Android Open", every 30 days, covers the page
+reminder
 
 log "a video, without a VPN"
 adb logcat -c

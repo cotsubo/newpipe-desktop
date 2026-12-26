@@ -73,6 +73,18 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   done
   return 1
 }
+reminder() { # NewPipe's "Keep Android Open", every 30 days, covers the page: tapped away until it is gone (a tap
+             # that comes before Android has put it on the screen is lost)
+  local now
+  shows "Keep Android Open" 20 || return 0
+  for _ in $(seq 20); do
+    now=$(screen)
+    if grep -qF "Keep Android Open" <<< "$now"; then tap OK || true
+    elif [ -n "$now" ]; then return 0; fi
+    sleep 1
+  done
+  fail "NewPipe's reminder doesn't go away"
+}
 row() { # a row of a settings screen, which may be further down
   local size w h
   for _ in 1 2 3 4; do
@@ -135,7 +147,7 @@ PY
 first_start() { # the app opened once and closed: its settings files are there
   open_app
   await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
-  if shows "Keep Android Open" 8; then tap OK || true; fi   # NewPipe's notice, every 30 days
+  reminder
   sleep 3
   close_app
   OWNER=$(adb shell "stat -c %u:%g $PREFS/home_media.xml" | tr -d '\r')

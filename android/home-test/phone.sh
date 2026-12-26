@@ -63,6 +63,18 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   done
   return 1
 }
+reminder() { # NewPipe's "Keep Android Open", every 30 days, covers the page: tapped away until it is gone (a tap
+             # that comes before Android has put it on the screen is lost)
+  local now
+  shows "Keep Android Open" 20 || return 0
+  for _ in $(seq 20); do
+    now=$(screen)
+    if grep -qF "Keep Android Open" <<< "$now"; then tap OK || true
+    elif [ -n "$now" ]; then return 0; fi
+    sleep 1
+  done
+  fail "NewPipe's reminder doesn't go away"
+}
 served() { curl -fsS "http://127.0.0.1:$PORT/test/log"; }
 service() { adb shell cat "$PREFS/${PKG}_preferences.xml" | sed -n 's/.*name="service">\(.*\)<.*/\1/p' | tr -d '\r'; }
 starts() { adb logcat -b events -d | grep am_proc_start | grep "$PKG" | cut -c1-200; }
@@ -108,7 +120,7 @@ adb shell ip -4 addr show wlan0 | grep -q "inet 10.0.2" || fail "the emulator's 
 log "sign in (no home address given: only one for when you are away)"
 open_app
 await 60 adb shell "ls $PREFS/home_media.xml" > /dev/null 2>&1 || fail "the app didn't start"
-tap OK || true                   # NewPipe's "Keep Android Open", every 30 days, covers the page
+reminder
 sleep 3
 adb shell am force-stop $PKG     # Android's status bar has to hear of it now: later it would close the film
 adb shell "timeout 120 am wait-for-broadcast-barrier" > /dev/null 2>&1 || true

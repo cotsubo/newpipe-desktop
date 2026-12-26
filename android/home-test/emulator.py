@@ -84,6 +84,23 @@ def place(text, seconds=60, view=""):
     raise RuntimeError(f"nothing on the screen says {text!r}")
 
 
+def reminder():
+    """NewPipe's "Keep Android Open", every 30 days, covers the page: tapped away until it is gone (a tap
+    that comes before Android has put it on the screen is lost)."""
+    try:
+        ok = place("OK", 15)
+    except RuntimeError:
+        return
+    for _ in range(20):
+        now = screen()
+        if "Keep Android Open" in now:
+            shell(f"input tap {ok[0]} {ok[1]}")
+        elif "<node" in now:     # (it can't always be read)
+            return
+        time.sleep(1)
+    raise RuntimeError("NewPipe's reminder doesn't go away")
+
+
 def put(name, text):
     """Into a file that the app made: a new one wouldn't have the app's SELinux label."""
     shell(f"[ -f {DATA}/shared_prefs/{name} ]")
@@ -164,16 +181,7 @@ def install(apk, **settings):
     until = time.time() + 60
     while not shell(f"ls {DATA}/shared_prefs/home_media.xml", check=False) and time.time() < until:
         time.sleep(1)
-    try:
-        at = place("OK", 15)         # NewPipe's "Keep Android Open", every 30 days
-        for _ in range(10):          # (a tap that comes before Android has put it on the screen is lost)
-            shell(f"input tap {at[0]} {at[1]}")
-            time.sleep(2)
-            at = find("OK")
-            if not at:
-                break
-    except RuntimeError:
-        pass
+    reminder()
     stop_app()
     put("home_media.xml", SIGNED_IN)
     prefer(service="Home Media", **settings)

@@ -342,6 +342,7 @@ def queue():
         count, alone = len(asked()), sound_alone()
         shell(HOME)
         time.sleep(4)            # (… once more: only its sound is needed now)
+        check(plays(SHORT), f"in the background the first film doesn't play on: {session()}")
         if looks:
             shell(f"{OPEN}; cmd media_session dispatch next")
         else:
@@ -372,7 +373,6 @@ def metered():
 def money():
     """In the background on mobile data: a film's own file, and one in pieces."""
     log("— mobile data")
-    server("sound?on=1")
     opened(50_000_000, 0.02)
     begin(SHORT)
     own = f"GET /Videos/{SHORT_ID}/stream"
@@ -411,6 +411,7 @@ def main():
     install(APK, caption_user_set_key="English")
     shell("settings put secure immersive_mode_confirmations confirmed")      # (Android's word about full screen)
     server(f"stopped?at={STOPPED}")
+    server("sound?on=1")
     opened()
     begin()
     time.sleep(5)

@@ -1,5 +1,5 @@
 name: Try, all of it
-# round 9
+# round 10
 on:
   push:
     branches: [try-film-keeps-playing]
@@ -15,16 +15,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {apk: before1, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
-          - {apk: new1, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
-          - {apk: before2, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
-          - {apk: new2, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
-          - {apk: before3, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
-          - {apk: new3, test: busy, script: python3 android/try/race.py apk/test.apk busy, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
-          - {apk: before1, test: end, script: python3 android/try/race.py apk/test.apk end, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
-          - {apk: new1, test: end, script: python3 android/try/race.py apk/test.apk end, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
-          - {apk: before2, test: end, script: python3 android/try/race.py apk/test.apk end, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
-          - {apk: new2, test: end, script: python3 android/try/race.py apk/test.apk end, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: before1, test: held, script: python3 android/try/race.py apk/test.apk held, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
+          - {apk: new1, test: held, script: python3 android/try/race.py apk/test.apk held, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: before2, test: held, script: python3 android/try/race.py apk/test.apk held, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
+          - {apk: new2, test: held, script: python3 android/try/race.py apk/test.apk held, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: before1, test: late, script: python3 android/try/race.py apk/test.apk late, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
+          - {apk: new1, test: late, script: python3 android/try/race.py apk/test.apk late, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: before2, test: late, script: python3 android/try/race.py apk/test.apk late, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
+          - {apk: new2, test: late, script: python3 android/try/race.py apk/test.apk late, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: new1, test: during, script: python3 android/try/race.py apk/test.apk during, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: new2, test: during, script: python3 android/try/race.py apk/test.apk during, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51892247246'}
+          - {apk: before1, test: during, script: python3 android/try/race.py apk/test.apk during, name: NewPipeSync-0.29.3-sync.30-unsigned, run: '51890246797'}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

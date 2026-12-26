@@ -34,6 +34,35 @@ func picture(_ w: Int, _ h: Int, _ i: Int) -> CVPixelBuffer {
     return p
 }
 
+/// The settings of a film (SPS), with what VideoToolbox leaves out of them: that no picture has to wait for
+/// a later one. A decoder that isn't told holds back as many as the film's level allows, up to 16 of the
+/// smallest size, and Android's own one never gives a picture again when a film gets smaller then: it takes
+/// no more of them than it held back before. What a server makes with x264 or VAAPI says it.
+func withLimits(_ settings: Data) -> Data {
+    var raw = [UInt8](), zeros = 0
+    for byte in settings {               // without the bytes that keep 0 0 1 out of it
+        if zeros == 2 && byte == 3 { zeros = 0; continue }
+        zeros = byte == 0 ? zeros + 1 : 0
+        raw.append(byte)
+    }
+    var bits = raw.flatMap { byte in (0..<8).map { byte >> (7 - $0) & 1 } }
+    bits.removeSubrange(bits.lastIndex(of: 1)!...)       // the 1 that ends it
+    precondition(bits.removeLast() == 0, "it says more already")
+    // more follows; nothing on shape, edges, colours, their place, time, two kinds of rate, or fields; but on
+    // limits: none for vectors (1, 0, 0, 15, 15), 0 pictures out of order, 1 to be kept. And the end
+    bits += [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1] + [0, 0, 0, 0, 1, 0, 0, 0, 0] + [0, 0, 0, 0, 1, 0, 0, 0, 0] + [1, 0, 1, 0, 1]
+    while bits.count % 8 != 0 { bits.append(0) }
+    var out = Data()
+    zeros = 0
+    for i in stride(from: 0, to: bits.count, by: 8) {
+        let byte = bits[i..<i + 8].reduce(0) { $0 << 1 | $1 }
+        if zeros == 2 && byte < 4 { out.append(3); zeros = 0 }
+        zeros = byte == 0 ? zeros + 1 : 0
+        out.append(byte)
+    }
+    return out
+}
+
 /// H.264 as in a TS file: every picture begins with a delimiter, the first with the settings.
 func encode(_ w: Int, _ h: Int) -> Data {
     var session: VTCompressionSession?
@@ -60,7 +89,8 @@ func encode(_ w: Int, _ h: Int) -> Data {
                     var p: UnsafePointer<UInt8>?, size = 0
                     CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: n, parameterSetPointerOut: &p,
                                                                        parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-                    data += start + Data(bytes: p!, count: size)
+                    let settings = Data(bytes: p!, count: size)
+                    data += start + (n == 0 ? withLimits(settings) : settings)
                 }
             }
             let block = CMSampleBufferGetDataBuffer(sample)!

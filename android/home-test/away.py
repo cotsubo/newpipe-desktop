@@ -173,14 +173,15 @@ def once(what, at, count):
 
 
 def button(view):
-    """The middle of a button of the player's: it shows them for two seconds after a tap on the film."""
+    """The middle of a button of the player's. (The film is paused for that: they stay on the screen then.)"""
     end = time.time() + 60
     while time.time() < end:
+        shell("cmd media_session dispatch pause")
+        time.sleep(1.5)
         at = find(view=view)
         if at:
             return f"{at[0]} {at[1]}"
         shell(f"input tap {FILM}")
-        time.sleep(0.5)
     raise RuntimeError(f"the player shows no {view}; turns by itself: "
                        + shell("settings get system accelerometer_rotation").strip())
 
@@ -208,16 +209,14 @@ def begin(title=LONG):
 def full_screen():
     """In and out, paused and while it plays. Gives back where the page has its "Background" button."""
     log("— full screen, and back")
-    shell("cmd media_session dispatch pause")
-    time.sleep(2)
-    was = session()
-    background = find(view="detail_controls_background")
     to_full = button("screenRotationButton")
+    background = find(view="detail_controls_background")
     shell(f"input tap {to_full}")
     if not check(until(10, turned), "the player's button doesn't turn the screen"):
         return background
-    time.sleep(2)
+    time.sleep(2)                # (there NewPipe plays a video that was paused)
     back = button("screenRotationButton")
+    was = session()
     shell(f"input tap {back}")
     check(until(10, lambda: not turned()), "the player's button doesn't turn the screen back")
     time.sleep(2)

@@ -184,16 +184,18 @@ def upright():
 
 
 def button(view):
-    """The middle of a button of the player's. (The film is paused for that: they stay on the screen then.)"""
-    end = time.time() + 60
-    while time.time() < end:
+    """The middle of a button of the player's. The film is paused for that: then they stay on the screen, but
+    only if it was playing before."""
+    for _ in range(5):
         upright()
+        if not plays():
+            shell("cmd media_session dispatch play")
+            until(20, plays)
         shell("cmd media_session dispatch pause")
         time.sleep(1.5)
         at = find(view=view)
         if at:
             return f"{at[0]} {at[1]}"
-        shell(f"input tap {FILM}")
     raise RuntimeError(f"the player shows no {view}")
 
 
@@ -237,7 +239,10 @@ def full_screen():
     time.sleep(4)
     for name, at, full in ("to full screen", to_full, True), ("back from full screen", back, False):
         upright()
-        began = steady(name, f"input tap {FILM}; sleep 0.7; input tap {at}")
+        press = f"input tap {FILM}; sleep 0.7; input tap {at}"
+        began = steady(name, press)
+        if turned() != full:     # (the player's buttons were there already: the first tap took them away)
+            began = steady(name, press)
         if check(turned() == full, f"{name}: the screen didn't turn"):
             whole(name.replace(" ", "-"))
         once(name, *began)
@@ -376,21 +381,22 @@ def money():
     """In the background on mobile data: a film's own file, and one in pieces."""
     log("— mobile data")
     opened(50_000_000, 0.02)
-    begin(SHORT)
     own = f"GET /Videos/{SHORT_ID}/stream"
-    check(until(10, lambda: own in server("log")), "the short film doesn't play as it is")
+    had, alone = server("log").count(own), sound_alone(SHORT_ID)     # (in the queue, both were right)
+    begin(SHORT)
+    check(until(10, lambda: server("log").count(own) > had), "the short film doesn't play as it is")
     shell(HOME)
     time.sleep(2)
     check(plays(SHORT), f"in the background its own file doesn't play on: {session()}")
     shell("cmd media_session dispatch pause")
-    check(not sound_alone(SHORT_ID), "at home its sound was looked up alone")
+    check(sound_alone(SHORT_ID) == alone, "at home its sound was looked up alone")
     name = shell("cmd netpolicy list wifi-networks").splitlines()[0].split(";")[0]
     shell(f"cmd netpolicy set metered-network {name} true", check=False)        # (it says that it failed when it didn't)
     try:
         shell("svc wifi disable; sleep 3; svc wifi enable")
         if not until(90, lambda: wifi(1) and metered()):
             raise RuntimeError(f"the emulator's Wi-Fi {name} doesn't pass for mobile data")
-        check(until(30, lambda: sound_alone(SHORT_ID)),
+        check(until(30, lambda: sound_alone(SHORT_ID) > alone),
               "in the background, on mobile data, it isn't only the sound of a film's own file that is loaded")
         told()
         opened(50_000_000, 0.02)

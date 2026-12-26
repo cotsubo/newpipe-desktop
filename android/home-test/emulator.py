@@ -165,9 +165,13 @@ def install(apk, **settings):
     while not shell(f"ls {DATA}/shared_prefs/home_media.xml", check=False) and time.time() < until:
         time.sleep(1)
     try:
-        x, y = place("OK", 15)       # NewPipe's "Keep Android Open", every 30 days
-        shell(f"input tap {x} {y}")
-        time.sleep(2)
+        at = place("OK", 15)         # NewPipe's "Keep Android Open", every 30 days
+        for _ in range(10):          # (a tap that comes before Android has put it on the screen is lost)
+            shell(f"input tap {at[0]} {at[1]}")
+            time.sleep(2)
+            at = find("OK")
+            if not at:
+                break
     except RuntimeError:
         pass
     stop_app()

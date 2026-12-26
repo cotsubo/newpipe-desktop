@@ -37,6 +37,8 @@ import org.schabi.newpipe.local.history.HistoryRecordManager;
 import org.schabi.newpipe.player.PlayerType;
 import org.schabi.newpipe.player.helper.PlayerHelper;
 import org.schabi.newpipe.player.helper.PlayerHolder;
+import org.schabi.newpipe.player.mediaitem.MediaItemTag;
+import org.schabi.newpipe.player.playback.PlaybackListener;
 import org.schabi.newpipe.player.playqueue.PlayQueue;
 import org.schabi.newpipe.player.playqueue.PlayQueueItem;
 import org.schabi.newpipe.player.resolver.PlaybackResolver;
@@ -62,6 +64,10 @@ import java.util.UUID;
  * <p>Where the connection is much faster than the film's own file (at home), "Auto" plays that,
  * through {@link SmartPlay} but without its waiting; if it doesn't keep up after all, the film
  * goes on in the sizes that follow the connection.</p>
+ *
+ * <p>Full screen, the app left and opened again: NewPipe looked up what plays anew each time, to
+ * go over from a film to its sound alone or back. That stopped it for seconds. Now it goes on as
+ * it is, with its picture switched off while nobody looks ({@link #reloads}).</p>
  *
  * <p>How fast the connection is, is known from everything the server sends: opening Home Media
  * loads pictures, and when they don't tell, a short test ({@link #opened}). And the server begins
@@ -94,6 +100,10 @@ public final class FilmPlay {
     private static final long OPENS_MS = 30_000;
     /** What a page said about where you stopped is true for this long. */
     private static final long PAGE_MS = 60_000;
+    /** After this long Android knows what a new network costs. */
+    private static final long SETTLES_MS = 3_000;
+    /** A place this near to where a film is, is where it is. */
+    private static final long THERE_MS = 1_000;
 
     private static Context app;
     private static volatile long behindAt;       // SystemClock.elapsedRealtime(), 0: never
@@ -171,6 +181,24 @@ public final class FilmPlay {
         behindAt = 0;
         FilmLoad.moved();
         FilmTrack.moved();
+        main().removeCallbacks(SETTLED);
+        main().postDelayed(SETTLED, SETTLES_MS);
+    }
+
+    private static final Runnable SETTLED = FilmPlay::settled;
+
+    /**
+     * … a moment later. A film's own file, or a size you picked, has its picture in it, also
+     * while nobody looks: from here on, on mobile data, only its sound is loaded.
+     */
+    private static void settled() {
+        FilmTrack.moved();
+        final ExoPlayer exo = SmartPlay.player();
+        if (exo != null && reload != null && isUnseen(exo)
+                && reloads(false, pictureOf(exo), true)) {
+            Log.i(TAG, "nobody looks, and it costs money: goes on with its sound alone");
+            reload.run();
+        }
     }
 
     private static boolean since(final long at, final long ms) {
@@ -350,6 +378,75 @@ public final class FilmPlay {
         final double before = page == null ? 0
                 : (System.nanoTime() - page[0]) / 1e9 - waited();
         return before > 0 && before < 10 && PlayerHelper.isAutoplayAllowedByUser(app) ? before : 0;
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Whether you look (Player)
+    //////////////////////////////////////////////////////////////////////////*/
+
+    /**
+     * The app was left or opened again, or the phone turned (Player.useVideoAndSubtitles):
+     * whether a video from Home Media, whose sound also comes alone, has to be looked up anew. It
+     * hasn't when its picture is there already; nor when nobody looks: it goes on, with its
+     * picture switched off, and a film in pieces takes small ones from then on
+     * ({@link FilmTrack}). But where it costs money, only the sound of any other is loaded.
+     *
+     * @param seen    whether you look
+     * @param picture what plays, if its picture comes with it; null: only its sound does
+     * @param known   whether the player knows by now what is in it. Until then nothing of it plays;
+     *                and it would load the biggest picture, as it isn't asked for any
+     */
+    public static boolean reloads(final boolean seen, @Nullable final VideoStream picture,
+                                  final boolean known) {
+        if (seen || picture == null) {
+            return seen && picture == null;
+        }
+        return !known || HomeFilm.asked(picture.getContent()) == null && SmartPlay.metered();
+    }
+
+    /** Whether nobody looks at what plays: the app is in the background. */
+    private static boolean isUnseen(final ExoPlayer exo) {
+        return exo.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO);
+    }
+
+    /** What plays, if it is a video whose sound also comes alone, and has its picture with it. */
+    @Nullable
+    private static VideoStream pictureOf(final ExoPlayer exo) {
+        final MediaItemTag tag = MediaItemTag.from(exo.getCurrentMediaItem()).orElse(null);
+        return tag == null || !tag.getMaybeStreamInfo().filter(SmartPlay::hasSoundAlone).isPresent()
+                ? null : tag.getMaybeQuality().map(MediaItemTag.Quality::getSelectedVideoStream)
+                .orElse(null);
+    }
+
+    /**
+     * Whether what the queue has looked up for later is of the wrong kind by now
+     * (MediaSourceManager): a video from Home Media with its picture, though nobody looks, or
+     * only its sound, though you are back.
+     */
+    public static boolean isOfOtherKind(@NonNull final MediaSource found,
+                                        @NonNull final PlaybackListener listener) {
+        final MediaItemTag tag = MediaItemTag.from(found.getMediaItem()).orElse(null);
+        return tag != null && listener instanceof org.schabi.newpipe.player.Player
+                && tag.getMaybeStreamInfo().filter(SmartPlay::hasSoundAlone).isPresent()
+                && tag.getMaybeQuality().isPresent()
+                == ((org.schabi.newpipe.player.Player) listener).isAudioOnly();
+    }
+
+    /** Whether it is its turn now, you look, and only its sound is there. */
+    public static boolean lacksPicture(@NonNull final MediaSource found,
+                                       @NonNull final PlaybackListener listener) {
+        return isOfOtherKind(found, listener)
+                && !((org.schabi.newpipe.player.Player) listener).isAudioOnly();
+    }
+
+    /**
+     * Whether the player is where that item is to go on (Player.handleIntent). When a film goes
+     * over to the background by its button, NewPipe notes its place, and jumps there right after:
+     * a jump back, by a few hundredths of a second, to what the player has just thrown away.
+     */
+    public static boolean isAt(@NonNull final ExoPlayer exo, @NonNull final PlayQueueItem item) {
+        return item.getServiceId() == ServiceList.HomeMedia.getServiceId()
+                && Math.abs(exo.getCurrentPosition() - item.getRecoveryPosition()) < THERE_MS;
     }
 
     /*//////////////////////////////////////////////////////////////////////////

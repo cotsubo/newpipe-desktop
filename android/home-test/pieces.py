@@ -47,6 +47,10 @@ HEAD = (table(0, 0, 1, b"\0\1" + (0xe000 | TABLE).to_bytes(2, "big"))
         + table(TABLE, 2, 1, (0xe000 | VIDEO).to_bytes(2, "big") + b"\xf0\0"
                 + b"\x1b" + (0xe000 | VIDEO).to_bytes(2, "big") + b"\xf0\0"
                 + b"\x0f" + (0xe000 | AUDIO).to_bytes(2, "big") + b"\xf0\0"))
+SOUND_HEAD = (table(0, 0, 1, b"\0\1" + (0xe000 | TABLE).to_bytes(2, "big"))
+              + table(TABLE, 2, 1, (0xe000 | AUDIO).to_bytes(2, "big") + b"\xf0\0"
+                      + b"\x0f" + (0xe000 | AUDIO).to_bytes(2, "big") + b"\xf0\0"))
+SOUND_SECONDS = 3            # a piece of a film's sound alone
 
 
 class Stream:
@@ -103,6 +107,20 @@ def piece(n, width, bps, film_seconds, since=0, off=0):
             out += audio.packets(LATER + begins + sound * TONE_TIME, TONE * frames)
             sound += frames
         out += EMPTY * max(0, (int(bps * (k + 1) / FPS / 8) - len(out)) // 188)
+    return bytes(out)
+
+
+def sound(n, film_seconds, bps):
+    """Piece n of a film's sound alone: about bps bits a second of the tone."""
+    frames = [-(-i * SOUND_SECONDS * 90_000 // TONE_TIME) for i in (n, n + 1)]
+    last = min(frames[1], int(film_seconds * 90_000 / TONE_TIME))
+    if last <= frames[0]:
+        return None
+    out, audio = bytearray(SOUND_HEAD), Stream(AUDIO, 0xc0)
+    for f in range(frames[0], last, 12):
+        out += audio.packets(LATER + f * TONE_TIME, TONE * min(12, last - f), True)
+        done = (min(f + 12, last) - frames[0]) * TONE_TIME / 90_000
+        out += EMPTY * max(0, (int(bps * done / 8) - len(out)) // 188)
     return bytes(out)
 
 

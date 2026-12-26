@@ -11,8 +11,11 @@ file is said to be that big, with /test/stopped?at=1800 the long one was watched
 another device, and with /test/short?seconds=4 there is that much less of it than the server
 says. The long one has subtitles; with /test/captions?wait=20 it takes the server that long to
 find them, and with &fail=1 it can't. With /test/page?kb=90 pictures are as big as real ones, and
-there are ten films like each one. With /test/saved?on=1 the songs are as those saved from YouTube
-(saved()), and with /test/album?songs=400 there are that many of them, on one album.
+there are ten films like each one; with /test/next?on=1 the other film is what each one is like, so
+that it comes next in a queue. With /test/sound?on=1 the short film has a sound, too: the server
+sends the sound of its films alone, for the background, in pieces of its own. With /test/saved?on=1
+the songs are as those saved from YouTube (saved()), and with /test/album?songs=400 there are that
+many of them, on one album.
 
 One of the films is long, and its original is nothing to play as it is: the server converts it
 while it plays (pieces.py). /test/line?bps=2500000&trip=0.2 makes the connection that slow (bps=0:
@@ -99,7 +102,7 @@ ALBUM = "ab" * 16
 SONGS = {f"{n:x}" * 32: f"Test Song {n}" for n in range(1, 7)}
 STATE = {"internet": True, "songs": True, "films": True, "refuse": False, "convert": False,
          "own": 100_000, "stopped": 0, "short": 0, "wait": 0, "fail": False, "page": 0,
-         "saved": False}
+         "saved": False, "next": False, "sound": False}
 LOG = []
 TIMES = []
 CAPTIONS = b"WEBVTT\n\n" + b"\n".join(
@@ -131,7 +134,9 @@ def film():
             "Path": "/srv/media/movies/Snowed In.mp4", "RunTimeTicks": SECONDS * 10_000_000,
             "MediaStreams": [{"Type": "Video", "Index": 0,
                               "Codec": "mpeg2video" if STATE["convert"] else "h264", "Width": 640,
-                              "Height": 360, "BitRate": STATE["own"], "RealFrameRate": 23.976025}]}],
+                              "Height": 360, "BitRate": STATE["own"], "RealFrameRate": 23.976025},
+                             *([{"Type": "Audio", "Index": 1, "Codec": "aac", "BitRate": 128_000,
+                                 "Channels": 2}] if STATE["sound"] else [])]}],
     }
 
 
@@ -153,6 +158,7 @@ def long_film():
 
 
 FILMS = {FILM_ID: film, LONG_ID: long_film}
+LENGTHS = {FILM_ID: SECONDS, LONG_ID: LONG_SECONDS}
 
 
 def song(item):
@@ -258,7 +264,10 @@ class Handler(BaseHTTPRequestHandler):
         if m and m[1] in FILMS:
             if STATE["refuse"]:
                 return self.send(500, b"Error processing request.", "text/plain")
-            return self.piece(int(m[2]), SECONDS if m[1] == FILM_ID else LONG_SECONDS, q)
+            return self.piece(int(m[2]), LENGTHS[m[1]], q)
+        m = re.fullmatch(r"/Audio/(\w+)/(master\.m3u8|main\.m3u8|hls1/main/(\d+)\.ts)", p)
+        if m and m[1] in FILMS:
+            return self.sound(m[2], m[3], LENGTHS[m[1]], q)
         if re.fullmatch(r"/Videos/\w+/\w+/Subtitles/.*", p):
             time.sleep(STATE["wait"])
             if STATE["fail"]:
@@ -269,7 +278,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(204)
         if p.startswith("/Items/") and p[7:] in FILMS:
             return self.send(200, FILMS[p[7:]]())
-        if re.fullmatch(r"/Items/\w+/Similar", p) and STATE["page"]:
+        m = re.fullmatch(r"/Items/(\w+)/Similar", p)
+        if m and STATE["next"]:
+            other = [f() for of, f in FILMS.items() if of != m[1]]
+            return self.send(200, {"Items": other, "TotalRecordCount": len(other)})
+        if m and STATE["page"]:
             like = [{**film(), "Id": f"{n:032x}", "Name": f"Like It {n}"} for n in range(1, 11)]
             return self.send(200, {"Items": like, "TotalRecordCount": len(like)})
         if p.startswith("/Items/") and p[7:] in SONGS:
@@ -298,7 +311,8 @@ class Handler(BaseHTTPRequestHandler):
     def test(self, p, q):
         if p == "/test/internet":
             STATE["internet"] = q.get("on") == "1"
-        if p in ("/test/songs", "/test/films", "/test/refuse", "/test/convert", "/test/saved"):
+        if p in ("/test/songs", "/test/films", "/test/refuse", "/test/convert", "/test/saved",
+                 "/test/next", "/test/sound"):
             STATE[p[6:]] = q.get("on") == "1"
         if p == "/test/own":
             STATE["own"] = int(q.get("bps", 100_000))
@@ -357,6 +371,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500, b"Error processing request.", "text/plain")
         self.send(200, body, "video/mp2t")
         note["took"] = round(time.time() - asked, 2)
+
+    def sound(self, what, n, seconds, q):
+        """A film's sound alone, as Jellyfin sends it: a list of one list, which names every piece
+        with all that was asked for (half a megabyte for the long film), and the pieces."""
+        asked = urlparse(self.path).query
+        if what == "master.m3u8":
+            return self.send(200, (f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={q['audiobitrate']},"
+                                   f'CODECS="mp4a.40.2"\nmain.m3u8?{asked}\n').encode(),
+                             "application/vnd.apple.mpegurl")
+        if what == "main.m3u8":
+            length, lines, at = pieces.SOUND_SECONDS, [], 0
+            while at < seconds:
+                lines.append(f"#EXTINF:{min(length, seconds - at):.6f}, nodesc\n"
+                             f"hls1/main/{len(lines)}.ts?{asked}&runtimeTicks={at * 10_000_000}"
+                             f"&actualSegmentLengthTicks={length * 10_000_000}\n")
+                at += length
+            return self.send(200, ("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:3\n"
+                                   f"#EXT-X-TARGETDURATION:{length}\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                                   + "".join(lines) + "#EXT-X-ENDLIST\n").encode(),
+                             "application/vnd.apple.mpegurl")
+        made = CONVERSIONS.wait(q["playsessionid"], int(n), 0, seconds)
+        body = made and pieces.sound(int(n), seconds, int(q["audiobitrate"]))
+        if not body:
+            return self.send(500, b"Error processing request.", "text/plain")
+        return self.send(200, body, "video/mp2t")
 
     def file(self, data, kind):
         m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")

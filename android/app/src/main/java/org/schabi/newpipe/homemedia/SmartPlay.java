@@ -77,6 +77,11 @@ public final class SmartPlay {
     private static final String TAG = "SmartPlay";
     static final double SAFETY = 0.85;
     static final double LEAD_SEC = 30;
+    /**
+     * The same for a video's sound alone, in the background: that is a small part of what a
+     * connection carries, and until then you hear nothing.
+     */
+    static final double LEAD_SOUND_SEC = 8;
     /** Keep the player's reading this far behind the end of what is downloaded. */
     private static final long READ_MARGIN_BYTES = 4L << 20;
     private static final int CHUNK_BYTES = 2 << 20;
@@ -313,8 +318,8 @@ public final class SmartPlay {
         final int from = metered() ? Math.max(0, newPipeChoice) : 0;
         for (int i = from; i < streams.size(); i++) {
             final long bitrate = bitrateOf(streams.get(i));
-            if (bitrate > 0 && plan(info.getDuration(), 0, 0, bitrate, speed, false).waitSec
-                    <= PATIENCE_SEC) {
+            if (bitrate > 0 && plan(info.getDuration(), 0, 0, bitrate, speed, false, LEAD_SEC)
+                    .waitSec <= PATIENCE_SEC) {
                 return i;
             }
         }
@@ -712,10 +717,11 @@ public final class SmartPlay {
      *
      * @param downloadedSec how far, from the playback position on, the download has got
      *                      (as a position in the video)
+     * @param leadSec       how far ahead of playback it is to be
      */
     static Plan plan(final double durationSec, final double positionSec,
                      final double downloadedSec, final double bitrateBps, final double speedBps,
-                     final boolean done) {
+                     final boolean done, final double leadSec) {
         if (done || downloadedSec >= durationSec - 0.5) {
             return new Plan(true, 0);
         }
@@ -725,7 +731,7 @@ public final class SmartPlay {
         }
         final double r = bitrateBps / eff;
         final double remainingPlay = Math.max(durationSec - positionSec, 0);
-        final double margin = Math.min(LEAD_SEC, Math.min(remainingPlay,
+        final double margin = Math.min(leadSec, Math.min(remainingPlay,
                 (durationSec - downloadedSec) * r + 5));
         final double ahead = downloadedSec - positionSec;
         final double waitLead = (margin - ahead) * r;
@@ -981,7 +987,8 @@ public final class SmartPlay {
             final double position = positionUs / 1e6;
             final double downloaded = downloadedUntilSec(position);
             final double bitrate = bitrateBps();
-            return SmartPlay.plan(duration, position, downloaded, bitrate, speedBps, done);
+            return SmartPlay.plan(duration, position, downloaded, bitrate, speedBps, done,
+                    uri.contains("/Audio/") ? LEAD_SOUND_SEC : LEAD_SEC);
         }
 
         private double bitrateBps() {

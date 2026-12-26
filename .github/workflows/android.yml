@@ -92,13 +92,14 @@ jobs:
           path: out/
           retention-days: 30
 
-  # The APK on an Android emulator, signed with a throwaway key just for this. Six tests, side
+  # The APK on an Android emulator, signed with a throwaway key just for this. Seven tests, side
   # by side: against the Mac engine (on this machine) it pairs and syncs both ways by itself,
   # the library and the music player's log (android/e2e.sh); when the internet goes out at home
   # it goes over to Home Media, plays a film over the Wi-Fi, and loads a queue's next three songs,
   # which play on without the server (android/home-test/phone.sh); a film plays in Auto over a
   # connection that is slow, gets slower and faster, and is gone for a while
-  # (android/home-test/films.sh); a song is heard soon after a tap, over slow connections, too
+  # (android/home-test/films.sh), and goes on in full screen, in the background, and when you are
+  # back (android/home-test/away.py); a song is heard soon after a tap, over slow connections, too
   # (android/home-test/songs.py);
   # a phone in use is exported, wiped and imported again, with its settings and NewPipe Sync's
   # own data (android/backup-test/phone.sh); and when YouTube refuses a VPN's address the page
@@ -118,6 +119,10 @@ jobs:
             script: mkdir -p shots && OUT=shots bash android/home-test/films.sh apk/test.apk
             profile: pixel_6       # a screen big enough for 1080p
             # Android's own decoder: the emulator's doesn't follow when a film's size changes
+            options: -feature -HardwareDecoder
+          - test: away
+            script: mkdir -p shots && OUT=shots python3 android/home-test/away.py apk/test.apk
+            profile: pixel_6
             options: -feature -HardwareDecoder
           - test: songs
             script: mkdir -p shots && OUT=shots python3 android/home-test/songs.py apk/test.apk

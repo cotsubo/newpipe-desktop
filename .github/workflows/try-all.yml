@@ -1,4 +1,5 @@
 name: Try, all of it
+# round 3
 on:
   push:
     branches: [try-film-keeps-playing]
@@ -14,8 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {apk: old1, test: away, script: python3 android/home-test/away.py apk/test.apk, name: NewPipeSync-0.29.3-sync.29-unsigned, run: '51860410204'}
-          - {apk: old2, test: away, script: python3 android/home-test/away.py apk/test.apk, name: NewPipeSync-0.29.3-sync.29-unsigned, run: '51860410204'}
           - {apk: new1, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: '51882476559'}
           - {apk: new2, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: '51882476559'}
           - {apk: new3, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: '51882476559'}

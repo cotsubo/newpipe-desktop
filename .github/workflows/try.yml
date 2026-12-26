@@ -15,7 +15,8 @@ jobs:
       matrix:
         include:
           - {apk: old, test: away, script: python3 android/home-test/away.py apk/test.apk, name: NewPipeSync-0.29.3-sync.29-unsigned, run: 51860410204}
-          - {apk: new, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: 51877629931}
+          - {apk: new1, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: 51878336877}
+          - {apk: new2, test: away, script: python3 android/home-test/away.py apk/test.apk, name: try-apk, run: 51878336877}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

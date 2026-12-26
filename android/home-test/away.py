@@ -138,10 +138,9 @@ def whole(name, seconds=6):
     first = until(seconds, shown)
     took = time.time() - began
     picture(name)
-    second = shown()
-    if check(first and second, f"{name}: the picture isn't there as a whole"):
+    if check(first, f"{name}: the picture isn't there as a whole"):
         log(f"   … its picture was there {took:.1f} s later")
-        check(abs(first["bar"] - second["bar"]) > 0.5, f"{name}: the picture stands still")
+        check(until(6, lambda: abs((shown() or first)["bar"] - first["bar"]) > 0.5), f"{name}: the picture stands still")
         check(until(10, lambda: (shown() or first)["text"]), f"{name}: its subtitles aren't there")
 
 

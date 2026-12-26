@@ -84,7 +84,7 @@ public final class FilmTrack extends BaseTrackSelection {
     private boolean begun;
     private boolean off;                   // its picture is switched off: nobody looks
     private volatile boolean unseen;       // … and the pieces are chosen for that
-    private boolean small;                 // … and some were
+    private boolean small;                 // … and some of those are loaded
     private boolean back;                  // you are, and better ones are to take their place
 
     private FilmTrack(final HomeFilm.Asked asked, final String address,
@@ -169,7 +169,6 @@ public final class FilmTrack extends BaseTrackSelection {
         if (unseen != off) {
             unseen = off;
             back = !off && small;
-            small = false;
             showing.atMost(most());
             Log.i(TAG, off ? "nobody looks: small pieces, once what is loaded runs low"
                     : "you look again");
@@ -303,7 +302,7 @@ public final class FilmTrack extends BaseTrackSelection {
                                     @NonNull final MediaChunkIterator[] iterators) {
         final int was = selected;
         look();
-        small |= unseen;
+        small = unseen || small && !queue.isEmpty();
         if (queue.isEmpty()) {                          // at the start, or after a jump
             final int n = film.pieceAt((positionUs + aheadUs) / 1e6);
             whole = false;
@@ -325,7 +324,7 @@ public final class FilmTrack extends BaseTrackSelection {
         final double ahead = Math.max(0, aheadUs) / 1e6;
         showing.has(qualityOf(last), ahead, FilmPlay.moves(), speed);
         if (back) {
-            back = false;
+            back = small = false;
             goesOn(showing.jump(), last);
         }
         if (better >= 0) {
@@ -406,6 +405,7 @@ public final class FilmTrack extends BaseTrackSelection {
         } else if (back && n < film.pieces()) {
             goesOn(to, last);
         }
+        small &= !back;
         back = false;
         return stay;
     }

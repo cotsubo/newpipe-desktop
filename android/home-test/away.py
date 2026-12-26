@@ -5,6 +5,7 @@ open it again: the real NewPipe Sync APK on an Android emulator, with a stand-in
 server (server.py) on this machine, over a connection that is slow.
 
     python3 android/home-test/away.py <signed NewPipe Sync apk>
+    python3 android/home-test/away.py <signed NewPipe Sync apk> mobile        (the second half of it)
 
 Checks: to full screen and back a film doesn't stop, and nothing of it is loaded once more. Nor when
 you leave the app: its sound goes on, and once what is loaded runs low it loads small pieces; in the
@@ -12,8 +13,11 @@ notification it can be paused and goes on at once. Opened again its picture is t
 take the place of the small ones; after a few seconds away nothing is loaded once more. The "Background"
 button does the same. Left before it played, a film begins where you had stopped, not at its
 beginning, and so does its sound when you stay away. The next film in the queue has its picture when
-you look, and is only its sound when you don't. On mobile data the smallest pieces are loaded in the
-background, and of a film's own file only its sound.
+you look, and is only its sound when you don't.
+
+And when the phone goes over to mobile data in the background: without any network a film plays on, with
+what is loaded. Then the smallest pieces are loaded, and of a film's own file only its sound; but while it
+is paused it stays as it is. Nor does it need its picture when it was paused first, and then left.
 
 How long a film stands still comes from Android's media controls (dumpsys media_session). When something
 is wrong the test says so and goes on; it lists all of that at its end.
@@ -27,7 +31,7 @@ import time
 from emulator import (PKG, clock, crashed, find, install, log, picture, place, prefer, run, server, session,
                       shell, stop_app, test, wifi)
 
-APK = sys.argv[1]
+APK, MOBILE = sys.argv[1], sys.argv[2:] == ["mobile"]
 LONG, SHORT = "The Long Way Home", "Snowed In"
 LONG_ID, SHORT_ID = "c" * 32, "a" * 32
 STOPPED = 1800           # seconds: there it was stopped on the TV
@@ -377,39 +381,75 @@ def metered():
         n for n in shell("dumpsys connectivity").splitlines() if "NetworkAgentInfo{" in n)
 
 
-def money():
-    """In the background on mobile data: a film's own file, and one in pieces."""
-    log("— mobile data")
+def leave():
+    """The app, by the home button, until its page has told the player that nobody looks."""
+    now = shell("date '+%m-%d %H:%M:%S.000'").strip()
+    shell(HOME)
+    until(20, lambda: "moved to background" in shell(f"logcat -t '{now}' -s MainActivity:D", check=False))
+    shell("timeout 120 am wait-for-broadcast-barrier", check=False)
+
+
+def own_file(name, how):
+    """A film's own file, which has its picture in it, when the phone goes over from this Wi-Fi to mobile data."""
+    log(f"— a film's own file, and then mobile data: {how}")
+    # (it says that it failed when it didn't)
+    shell(f"cmd netpolicy set metered-network {name} false", check=False)
+    if not until(60, lambda: wifi(1) and not metered()):
+        raise RuntimeError(f"the emulator's Wi-Fi {name} costs money")
     opened(50_000_000, 0.02)
-    count, alone = len(asked()), sound_alone(SHORT_ID)       # (in the queue its sound was looked up alone, rightly)
+    count, alone = len(asked()), sound_alone(SHORT_ID)
     begin(SHORT)
     check(len(asked()) == count, "the short film doesn't play as it is")
-    shell(HOME)
+    if how == "paused, and then left":
+        shell("cmd media_session dispatch pause")
+        time.sleep(2)
+    leave()
+    if how == "paused in the background":
+        shell("cmd media_session dispatch pause")
+        time.sleep(1)
+    was = session()
+    check(sound_alone(SHORT_ID) == alone, f"{how}: at home its sound was looked up alone")
+    gone = f"cmd netpolicy set metered-network {name} true; svc wifi disable; sleep {{}}; svc wifi enable"
+    if how == "it plays on":
+        steady("without a network for eight seconds", gone.format(8), 1)
+    else:
+        shell(gone.format(3))
+    if not until(90, lambda: wifi(1) and metered()):
+        raise RuntimeError(f"the emulator's Wi-Fi {name} doesn't pass for mobile data")
+    if how != "it plays on":
+        time.sleep(5)            # (three seconds after that the app sees to it)
+        check(sound_alone(SHORT_ID) == alone, f"{how}: it was looked up anew, though it is paused")
+        shell("cmd media_session dispatch play")
+    if check(until(30, lambda: sound_alone(SHORT_ID) > alone), f"{how}: on mobile data its picture is loaded, too"):
+        now = until(20, lambda: plays(SHORT))
+        if check(now and now["at"] >= was["at"] - 1, f"{how}: its sound alone doesn't go on from {was}: {session()}"):
+            log(f"   … goes on with its sound alone, at {now['at']:.1f} s")
+    told()
+
+
+def in_pieces():
+    """A film in pieces, in the background on mobile data, and without a network for a while."""
+    log("— a film in pieces, on mobile data")
+    opened(50_000_000, 0.02)
+    tap(LONG)
+    place("Add To")              # (nothing plays by itself there, unless you tell NewPipe to)
     time.sleep(2)
-    check(plays(SHORT), f"in the background its own file doesn't play on: {session()}")
-    shell("cmd media_session dispatch pause")
-    check(sound_alone(SHORT_ID) == alone, "at home its sound was looked up alone")
+    shell(f"input tap {FILM}")
+    if not until(30, plays):
+        raise RuntimeError(f"{LONG} doesn't play on mobile data")
+    time.sleep(2)
+    at, count = steady("left on mobile data", HOME, 8)
+    check(until(60, lambda: [p for p in asked()[count:] if p["width"] <= 256]),
+          f"in the background it loads more than it has to: {[p['width'] for p in asked()[count:]]}")
+    steady("without a network for eight seconds", "svc wifi disable; sleep 8; svc wifi enable", 5)
+
+
+def mobile():
     name = shell("cmd netpolicy list wifi-networks").splitlines()[0].split(";")[0]
-    shell(f"cmd netpolicy set metered-network {name} true", check=False)        # (it says that it failed when it didn't)
     try:
-        shell("svc wifi disable; sleep 3; svc wifi enable")
-        if not until(90, lambda: wifi(1) and metered()):
-            raise RuntimeError(f"the emulator's Wi-Fi {name} doesn't pass for mobile data")
-        check(until(30, lambda: sound_alone(SHORT_ID) > alone),
-              "in the background, on mobile data, it isn't only the sound of a film's own file that is loaded")
-        told()
-        opened(50_000_000, 0.02)
-        tap(LONG)
-        place("Add To")          # (nothing plays by itself there, unless you tell NewPipe to)
-        time.sleep(2)
-        shell(f"input tap {FILM}")
-        if not until(30, plays):
-            raise RuntimeError(f"{LONG} doesn't play on mobile data")
-        time.sleep(2)
-        at, count = steady("left on mobile data", HOME, 8)
-        check(until(60, lambda: [p for p in asked()[count:] if p["width"] <= 256]),
-              f"in the background it loads more than it has to: {[p['width'] for p in asked()[count:]]}")
-        told()
+        for how in "it plays on", "paused in the background", "paused, and then left":
+            own_file(name, how)
+        in_pieces()
     finally:
         shell(f"cmd netpolicy set metered-network {name} false", check=False)
 
@@ -419,17 +459,19 @@ def main():
     shell("settings put secure immersive_mode_confirmations confirmed")      # (Android's word about full screen)
     server(f"stopped?at={STOPPED}")
     server("sound?on=1")
-    opened()
-    begin()
-    time.sleep(5)
-    steady("it plays", ":", 5)
-    whole("film")
-    button_at = full_screen()
-    left()
-    background(button_at)
-    early()
-    queue()
-    money()
+    if MOBILE:
+        mobile()
+    else:
+        opened()
+        begin()
+        time.sleep(5)
+        steady("it plays", ":", 5)
+        whole("film")
+        button_at = full_screen()
+        left()
+        background(button_at)
+        early()
+        queue()
     if crashed():
         print(crashed())
         WRONG.append("NewPipe Sync crashed")

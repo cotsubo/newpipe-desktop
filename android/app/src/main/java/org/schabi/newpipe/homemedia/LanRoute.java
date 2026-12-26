@@ -132,6 +132,11 @@ public final class LanRoute implements HomeNetwork.Access {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
                 new ConnectivityManager.NetworkCallback() {
                     @Override
+                    public void onAvailable(@NonNull final Network network) {
+                        FilmPlay.settles();     // (behind a VPN nothing else tells of mobile data)
+                    }
+
+                    @Override
                     public void onCapabilitiesChanged(@NonNull final Network network,
                                                       @NonNull final NetworkCapabilities c) {
                         if (hasInternet(c) ? withInternet.add(network)
@@ -167,6 +172,27 @@ public final class LanRoute implements HomeNetwork.Access {
         HomeMediaConfig.networkChanged();
         FilmPlay.moved();
         OfflineSwitch.changed();
+    }
+
+    /** Whether this phone is on a network. (A VPN isn't one: it may have none below it.) */
+    @SuppressWarnings("deprecation") // getAllNetworks: what is there at this moment
+    static boolean isOnline() {
+        if (ME.cm == null) {
+            return true;
+        }
+        try {
+            for (final Network n : ME.cm.getAllNetworks()) {
+                final NetworkCapabilities c = ME.cm.getNetworkCapabilities(n);
+                if (c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        && (isLocal(c)
+                        || c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (final RuntimeException e) {
+            return true;
+        }
     }
 
     private static boolean isLocal(final NetworkCapabilities c) {

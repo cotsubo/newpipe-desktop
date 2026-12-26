@@ -107,7 +107,8 @@ in_time() { # the player says so when the sound is 200 ms off: each change of th
   if adb logcat -d | grep -q "Audio sink error"; then fail "the sound isn't in time with the picture"; fi
 }
 seen() { # what is white on the film: where the words in it begin (% of its width and height), and how much
-         # there is in the middle of its lowest fifth, where the subtitles are
+         # there is in the middle of its lowest fifth, where the subtitles are; and where the bar is that goes
+         # across it every three seconds
   adb exec-out screencap | python3 -c '
 import struct, sys
 b = sys.stdin.buffer.read()
@@ -118,18 +119,21 @@ film = [y for y in range(h) if all(abs(a - c) < 16 for a, c in zip(at(4, y), (47
 top, high = (film[0], film[-1] - film[0]) if film else (0, 0)
 white = [(x / w, (y - top) / high) for y in range(top, top + high, 2) for x in range(0, w, 2) if min(at(x, y)) > 225]
 words = [p for p in white if p[1] < 0.8] or [(0, 0)]
+bar = [x for x in range(0, w, 2) for red, _, blue in [at(x, top + high * 3 // 4)] if red > 150 and red - blue > 60]
 print(round(100 * min(x for x, y in words)), round(100 * min(y for x, y in words)),
-      sum(y > 0.8 and 0.35 < x < 0.65 for x, y in white))'
+      sum(y > 0.8 and 0.35 < x < 0.65 for x, y in white), sum(bar) // max(1, len(bar)))'
 }
 whole() { # whole <name>: takes a picture of the screen. The size that is written on the film begins 30% from
           # the left and 32% from the top of it, in every size; elsewhere when the decoder doesn't follow a
-          # change of the size and shows a corner of the picture
-  local at
+          # change of the size and shows a corner of the picture. And it moves: there the sound can go on alone
+  local x y subtitles bar
   adb exec-out screencap -p > "$OUT/$1.png"
-  at=$(seen)
-  log "   … the size is written at ${at% *} % of the picture (30 32)"
-  python3 -c 'import sys; x, y, _ = map(int, sys.argv[1].split()); sys.exit(abs(x - 30) > 3 or abs(y - 32) > 3)' "${at:-0 0 0}" \
+  read -r x y subtitles bar <<< "$(seen)"
+  log "   … the size is written at $x $y % of the picture (30 32)"
+  [ "${x:-0}" -ge 27 ] && [ "$x" -le 33 ] && [ "$y" -ge 29 ] && [ "$y" -le 35 ] \
     || fail "the picture isn't there as a whole ($1.png)"
+  moved() { [ "$(seen | cut -d ' ' -f 4)" != "$bar" ]; }
+  await 6 moved || fail "the picture stands still ($1.png)"
 }
 subtitled() { [ "$(seen | cut -d ' ' -f 3)" -gt 40 ]; }
 opened() { # Home Media's films, in an app that has just started
@@ -255,6 +259,7 @@ await 40 is 'p[-1]["bits"] < 800000' || fail "it still loads pieces that are too
 sleep 25
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
 log "   … now $(film 'p[-1]["width"]') wide"
+whole smaller
 
 log "it gets faster: a better picture"
 N=$(film 'len(p)')

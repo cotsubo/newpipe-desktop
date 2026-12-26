@@ -84,7 +84,8 @@ public final class FilmTrack extends BaseTrackSelection {
     private boolean begun;
     private boolean off;                   // its picture is switched off: nobody looks
     private volatile boolean unseen;       // … and the pieces are chosen for that
-    private boolean back;                  // you are, and nothing was chosen since
+    private boolean small;                 // … and some were
+    private boolean back;                  // you are, and better ones are to take their place
 
     private FilmTrack(final HomeFilm.Asked asked, final String address,
                       final MediaPeriodId period, final ExoTrackSelection.Definition from) {
@@ -167,7 +168,8 @@ public final class FilmTrack extends BaseTrackSelection {
     private void look() {
         if (unseen != off) {
             unseen = off;
-            back = !off;
+            back = !off && small;
+            small = false;
             showing.atMost(most());
             Log.i(TAG, off ? "nobody looks: small pieces, once what is loaded runs low"
                     : "you look again");
@@ -301,6 +303,7 @@ public final class FilmTrack extends BaseTrackSelection {
                                     @NonNull final MediaChunkIterator[] iterators) {
         final int was = selected;
         look();
+        small |= unseen;
         if (queue.isEmpty()) {                          // at the start, or after a jump
             final int n = film.pieceAt((positionUs + aheadUs) / 1e6);
             whole = false;

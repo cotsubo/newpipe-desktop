@@ -98,9 +98,9 @@ def turned():
 
 
 def shown():
-    """Whether the film's picture is on the screen as a whole: the size that is written on it begins 30%
-    from the left and 32% from the top of it, in every size. Gives back where the bar is that goes across it
-    every three seconds, in % (or 0.1: nowhere now); None if the picture isn't there."""
+    """What is on the screen, if the film's picture is, as a whole: the size that is written on it begins 30%
+    from the left and 32% from the top of it, in every size. "bar": where the bar is that goes across it
+    every three seconds, in %, or -1; "text": whether it has a subtitle now."""
     b = subprocess.run(["adb", "exec-out", "screencap"], capture_output=True, check=False).stdout
     if len(b) < 16:
         return None
@@ -119,28 +119,30 @@ def shown():
     if not down:
         return None
     left, wide, top, high = across[0], across[-1] - across[0] + 1, down[0], down[-1] - down[0] + 1
-    words = [(x, y) for y in range(top, top + high * 6 // 10, 2) for x in range(left, left + wide, 2)
-             if min(at(x, y)) > 225]
+    white = [(x, y) for y in range(top, top + high, 2) for x in range(left, left + wide, 2) if min(at(x, y)) > 225]
+    words = [(x, y) for x, y in white if y < top + high * 0.6]
     if not words:
         return None
     x, y = (min(x for x, y in words) - left) / wide, (min(y for x, y in words) - top) / high
     if abs(x - 0.30) > 0.03 or abs(y - 0.32) > 0.03:
         return None
     bar = [x for x in range(left, left + wide, 2)
-           for r, g, b_ in [at(x, top + high * 3 // 4)] if r > 150 and r - b_ > 60]
-    return 100 * (sum(bar) / len(bar) - left) / wide if bar else 0.1
+           for red, _, blue in [at(x, top + high * 3 // 4)] if red > 150 and red - blue > 60]
+    below = [y for x, y in white if y > top + high * 0.8 and 0.35 < (x - left) / wide < 0.65]
+    return {"bar": 100 * (sum(bar) / len(bar) - left) / wide if bar else -1, "text": len(below) > 40}
 
 
 def whole(name, seconds=6):
-    """The film's picture is there within so many seconds, and moves."""
+    """The film's picture is there within so many seconds, moves, and has its subtitles."""
     began = time.time()
     first = until(seconds, shown)
     took = time.time() - began
     picture(name)
     second = shown()
     if check(first and second, f"{name}: the picture isn't there as a whole"):
-        check(abs(first - second) > 0.5, f"{name}: the picture stands still")
-        log(f"   … its picture was there {took:.1f} s later, and moves")
+        log(f"   … its picture was there {took:.1f} s later")
+        check(abs(first["bar"] - second["bar"]) > 0.5, f"{name}: the picture stands still")
+        check(until(10, lambda: (shown() or first)["text"]), f"{name}: its subtitles aren't there")
 
 
 def steady(what, does, seconds=12):
@@ -179,7 +181,8 @@ def button(view):
             return f"{at[0]} {at[1]}"
         shell(f"input tap {FILM}")
         time.sleep(0.5)
-    raise RuntimeError(f"the player shows no {view}")
+    raise RuntimeError(f"the player shows no {view}; turns by itself: "
+                       + shell("settings get system accelerometer_rotation").strip())
 
 
 def tap(title):
@@ -341,7 +344,6 @@ def queue():
         now = until(40, lambda: shown() and plays())
         told()
         if check(now, f"the next film has no picture: {session()}"):
-            time.sleep(4)
             whole(f"next-{'back' if looks else 'background'}")
             log(f"   … at {now['at']:.0f} s")
         check([p for p in asked()[count:] if p["piece"] > 100], "the next film isn't loaded in pieces")
@@ -396,7 +398,9 @@ def money():
 
 def main():
     install(APK, caption_user_set_key="English")
-    shell("settings put system accelerometer_rotation 0")        # (else the player has no button for full screen)
+    # the player has a button for full screen when the phone doesn't turn its screen by itself
+    shell("wm user-rotation lock 0; settings put system accelerometer_rotation 0")
+    log("turns by itself:", shell("settings get system accelerometer_rotation; wm user-rotation").split())
     server(f"stopped?at={STOPPED}")
     opened()
     begin()

@@ -381,10 +381,9 @@ def money():
     """In the background on mobile data: a film's own file, and one in pieces."""
     log("— mobile data")
     opened(50_000_000, 0.02)
-    own = f"GET /Videos/{SHORT_ID}/stream"
-    had, alone = server("log").count(own), sound_alone(SHORT_ID)     # (in the queue, both were right)
+    count, alone = len(asked()), sound_alone(SHORT_ID)       # (in the queue its sound was looked up alone, rightly)
     begin(SHORT)
-    check(until(10, lambda: server("log").count(own) > had), "the short film doesn't play as it is")
+    check(len(asked()) == count, "the short film doesn't play as it is")
     shell(HOME)
     time.sleep(2)
     check(plays(SHORT), f"in the background its own file doesn't play on: {session()}")

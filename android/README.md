@@ -402,7 +402,12 @@ were back within a few seconds it began at its beginning.
 - *You are back:* the picture is there at once, as the player keeps what it needs for that. Better
   pieces take the place of the small ones, from eight seconds after where you are (`FilmTrack`).
 - *Its own file, or a size you picked,* goes on the same way at home. On mobile data only its sound
-  is loaded from the moment you leave.
+  is loaded from the moment you leave, or from when the phone goes over to that later. Not before
+  there is a network again (`LanRoute.isOnline`): until then what is loaded plays on. Nor while it is
+  paused: it may be you who comes back.
+- *Paused when you left,* it goes on without its picture, too, if it is the button of your headphones
+  that lets it. NewPipe only sees to that at its own button in the notification
+  (`FilmPlay.goesOnUnseen`).
 - *Before it plays* the player doesn't know its tracks yet: then its sound alone is looked up, as
   before, but it starts as soon as eight seconds of that are here (thirty until now), and the place
   isn't lost any more. (NewPipe makes "at the beginning" of any place while it doesn't know a video's
@@ -411,7 +416,7 @@ were back within a few seconds it began at its beginning.
   when you don't, and once more when that changes.
 
 `home-test/away.py` does all of that with the APK on an emulator, and measures how long the film
-stands still (GitHub runs it).
+stands still (GitHub runs it, in two halves: `away` and `mobile`).
 
 To see the rules at work without a server: `bash backend/test/run.sh` (`FilmTest`: films over
 made-up connections; with `table` it prints them all). `home-test/films.sh` plays a film with the APK
@@ -537,7 +542,7 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, films in Auto, songs, Smart Play, saving (and its bars) and the move/add menus |
 | `home-test/films.sh` | plays films in Auto with the APK on an emulator, over a connection that is slow, slower, fast and gone, one film after the other (CI runs it) |
-| `home-test/away.py` | a film goes on in full screen, in the background and when you are back, with the APK on an emulator (CI runs it) |
+| `home-test/away.py` | a film goes on in full screen, in the background and when you are back, and when the phone goes over to mobile data, with the APK on an emulator (CI runs it) |
 | `home-test/songs.py` | how soon a song is heard, with the APK on an emulator over slow connections (CI runs it) |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |

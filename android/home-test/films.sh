@@ -267,17 +267,26 @@ while [ $((SECONDS - SINCE)) -lt 25 ]; do sleep 1; done
 log "   … now $(film 'p[-1]["width"]') wide"
 
 log "it gets faster: a better picture"
+# Up to 46 seconds of the small one stay then. There is a minute of it first, or there may be nothing to
+# replace; while the film is paused, that is soon loaded.
+adb shell cmd media_session dispatch pause
+sleep 3
+AT=$(position)
+await 90 is "p[-1]['piece'] * 3 > $AT + 60" \
+  || fail "it doesn't load on while it is paused: piece $(film 'p[-1]["piece"]'), at $AT s"
 N=$(film 'len(p)')
+adb shell cmd media_session dispatch play
+SINCE=$SECONDS
 line 12000000 0.1
 await 60 is 'p[-1]["width"] >= 1280' || fail "it stays small: $(film 'p[-1]["width"]') wide"
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
-# (at the first change it may be too little for that: up to 46 seconds of it stay)
 replaced() { is "min(x['piece'] for x in p[$N:] if x['width'] > 640) < max(x['piece'] for x in p if x['width'] <= 640)"; }
 await 15 replaced || fail "you have to look at all that was loaded of the small picture"
 SMALL=$(film 'max(x["piece"] for x in p if x["width"] <= 640)')
 BETTER=$(film "min(x['piece'] for x in p[$N:] if x['width'] > 640)")
-log "   … the small picture was loaded up to piece $SMALL, a better one comes from $BETTER on"
-sleep 18                         # (12 seconds of the small one stay)
+log "   … the small picture was loaded up to piece $SMALL, a better one comes from $BETTER on," \
+  "$((BETTER * 3 - AT)) s after it plays again"
+while [ $((SECONDS - SINCE)) -lt $((BETTER * 3 - AT + 2)) ]; do sleep 1; done
 whole better
 log "   … $(film 'sum(a["session"] != b["session"] for a, b in zip(p, p[1:]))') changes of the size by now"
 in_time

@@ -29,6 +29,10 @@ def watch(seconds, name):
             pictured = True
             picture(f"{name}-stands-still")
     after = session()
+    picture(f"{name}-end")
+    widths = {p["piece"]: p["width"] for p in asked()}           # (the last one that was asked for counts)
+    first, last = int((told_at["at"] if told_at else 0) / 3.003), int((after["at"] if after else 0) / 3.003)
+    log(f"{name}: played", " ".join(f"{n}:{widths.get(n)}" for n in range(first, last + 1)))
     log(f"{name}: {'FROZEN, ' if worst > 5 else ''}the picture stood still for {worst:.1f} s at most; {looks} looks,"
         f" {gone} times it wasn't there as a whole; the film went from {told_at and told_at['at']}"
         f" to {after and after['at']}, plays: {after and after['plays']}")
@@ -39,7 +43,7 @@ def main():
     install(APK, caption_user_set_key="English")
     shell("settings put secure immersive_mode_confirmations confirmed")
     server(f"stopped?at={STOPPED}")
-    for n in range(1, 5):
+    for n in range(1, 4):
         log(f"— round {n}")
         opened()
         count = len(asked())
@@ -51,7 +55,7 @@ def main():
             continue
         watch(22, f"slow-{n}")
         line(12_000_000, 0.1)
-        watch(26, f"fast-{n}")
+        watch(60, f"fast-{n}")
     print("SIZES DONE")
 
 

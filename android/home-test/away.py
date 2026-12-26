@@ -69,9 +69,10 @@ def until(seconds, ask):
 def told():
     """What the app's log says about films since this was asked last."""
     for line in run("adb", "logcat", "-d", "-v", "time", "-s", "FilmPlay:V", "SmartPlay:V", check=False).splitlines():
-        if line not in TOLD and "beginning of" not in line:
+        what = line.split(": ", 1)[-1]
+        if line not in TOLD and "beginning of" not in line and not what.startswith(("\t", "Caused by")):
             TOLD.add(line)
-            print(f"   | {line[6:18]} {line.split(': ', 1)[-1][:130]}", flush=True)
+            print(f"   | {line[6:18]} {what[:130]}", flush=True)
 
 
 def asked():
@@ -341,6 +342,7 @@ def queue():
         count, alone = len(asked()), sound_alone()
         shell(HOME)
         time.sleep(4)            # (… once more: only its sound is needed now)
+        check(plays(SHORT), f"in the background the first film doesn't play on: {session()}")
         if looks:
             shell(f"{OPEN}; cmd media_session dispatch next")
         else:
@@ -371,7 +373,6 @@ def metered():
 def money():
     """In the background on mobile data: a film's own file, and one in pieces."""
     log("— mobile data")
-    server("sound?on=1")
     opened(50_000_000, 0.02)
     begin(SHORT)
     own = f"GET /Videos/{SHORT_ID}/stream"
@@ -410,6 +411,7 @@ def main():
     install(APK, caption_user_set_key="English")
     shell("settings put secure immersive_mode_confirmations confirmed")      # (Android's word about full screen)
     server(f"stopped?at={STOPPED}")
+    server("sound?on=1")
     opened()
     begin()
     time.sleep(5)

@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 import pieces
 
 HERE = pathlib.Path(__file__).resolve().parent
-FILM = (HERE / "film.mp4").read_bytes()
+FILM = (HERE / "film.mp4").read_bytes()     # 40 seconds, with the beginning of the tune
 SONG = (HERE / "song.m4a").read_bytes()     # 150 seconds of a made-up tune
 
 

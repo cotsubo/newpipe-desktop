@@ -1389,6 +1389,13 @@ def keep_films_playing(np, edit):
          "                // NewPipe Sync: it goes on. (Noting its place has the queue look at what\n"
          "                // comes next: MediaSourceManager.) \"Previous\" is to begin at its start.\n"
          "                playQueue.unsetRecovery(playQueue.getIndex());\n"
+         "                if (videoAndSubtitlesEnabled && currentState == STATE_PLAYING) {\n"
+         "                    // (a pause in the notification had brought its controls up)\n"
+         "                    UIs.get(VideoPlayerUi.class).filter(ui -> !ui.isSomePopupMenuVisible())\n"
+         "                            .ifPresent(ui -> ui.hideControls(\n"
+         "                                    VideoPlayerUi.DEFAULT_CONTROLS_DURATION,\n"
+         "                                    VideoPlayerUi.DEFAULT_CONTROLS_HIDE_TIME));\n"
+         "                }\n"
          "            }\n")
     # the place, also before the player knows how long the video is: any video, not only ours
     edit(player,

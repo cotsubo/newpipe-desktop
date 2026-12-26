@@ -37,7 +37,7 @@ func picture(_ w: Int, _ h: Int, _ i: Int) -> CVPixelBuffer {
 /// The settings of a film (SPS), with what VideoToolbox leaves out of them: that no picture has to wait for
 /// a later one. A decoder that isn't told holds back as many as the film's level allows, up to 16 of the
 /// smallest size, and Android's own one never gives a picture again when a film gets smaller then: it takes
-/// no more of them than it held back before. What a server converts says it.
+/// no more of them than it held back before. What a server makes with x264 or VAAPI says it.
 func withLimits(_ settings: Data) -> Data {
     var raw = [UInt8](), zeros = 0
     for byte in settings {               // without the bytes that keep 0 0 1 out of it

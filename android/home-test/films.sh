@@ -254,8 +254,11 @@ adb exec-out screencap -p > "$OUT/subtitles.png"
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
 
 log "the connection gets slower: smaller pieces, but no stop"
+# (its page's pictures can have made them smaller for a moment)
+await 60 is 'p[-1]["width"] >= 640' || fail "it stays small: $(film 'p[-1]["width"]') wide"
+N=$(film 'len(p)')
 line 800000 0.2
-await 40 is 'p[-1]["bits"] < 800000' || fail "it still loads pieces that are too big"
+await 60 is "any(x['bits'] < 800000 for x in p[$N:])" || fail "it still loads pieces that are too big"
 sleep 25
 [ "$(stops)" = 0 ] || fail "it stopped to load $(stops) times"
 log "   … now $(film 'p[-1]["width"]') wide"

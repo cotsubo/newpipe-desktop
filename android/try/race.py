@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Two films in a queue, and something happens just when the app is opened again, over and over:
+
+    python3 android/try/race.py <signed apk> next     "next" 0.25 to 0.6 s after the app is there
+    python3 android/try/race.py <signed apk> end      the first film ends 0.5 s after to 0.1 s before that
+
+NewPipe looks up anew what comes next 0.4 s after you are back. Says for each round how it went.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "home-test"))
+HOW, MINUTES = sys.argv[2], 8.5
+del sys.argv[2:]
+from away import *           # noqa
+from away import OPEN, APK, LONG, SHORT, HOME, STOPPED
+from emulator import screen
+
+BACK = OPEN.replace("start -W", "start")
+ROUNDS = []
+
+
+def wall():
+    """The phone's two clocks: ms since it was started, and the time of day in s."""
+    up, day = shell("cat /proc/uptime; date +%s.%N").split("\n")[:2]
+    return float(up.split()[0]) * 1000, float(day)
+
+
+def said(tag, what, after):
+    """When the phone's log last said that, after that time."""
+    lines = run("adb", "logcat", "-d", "-v", "epoch", "-s", tag, check=False).splitlines()
+    times = [float(l.split()[0]) for l in lines if what in l and re.match(r"\s*\d+\.\d+", l)]
+    return max([t for t in times if t > after] or [0])
+
+
+def back_and(press, wait):
+    """Opens the app, and so long after it says that it is there, "next" is pressed."""
+    log_of = subprocess.Popen(["adb", "logcat", "-T", "1", "-v", "epoch", "-s", "MainActivity:D"],
+                              stdout=subprocess.PIPE, text=True)
+    threading.Timer(12, log_of.kill).start()
+    time.sleep(0.3)
+    try:
+        subprocess.run(["adb", "shell", BACK], check=True)
+        for line in log_of.stdout:
+            if "moved to foreground" in line:
+                break
+        if press:
+            time.sleep(wait)
+            shell("cmd media_session dispatch next")
+    finally:
+        log_of.kill()
+
+
+def near_the_end():
+    """Jumps to about 0:32 of the 40 seconds."""
+    for _ in range(4):
+        shell(f"input tap {FILM_AT}")
+        time.sleep(0.3)
+        m = re.search(r'resource-id="[^"]*playbackSeekBar"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+        if m:
+            a, b, c, d = map(int, m.groups())
+            shell(f"input tap {a + (c - a) * 78 // 100} {(b + d) // 2}")
+            time.sleep(1)
+            if session() and session()["at"] > 25:
+                return True
+    return False
+
+
+FILM_AT = "540 300"
+
+
+def rounds():
+    install(APK, caption_user_set_key="English")
+    shell("settings put secure immersive_mode_confirmations confirmed")
+    server(f"stopped?at={STOPPED}")
+    server("sound?on=1")
+    server("next?on=1")
+    prefer(auto_queue_key=True)
+    over = time.time() + MINUTES * 60
+    n = 0
+    while time.time() < over:
+        n += 1
+        part = n * 0.618034 % 1
+        opened(50_000_000, 0.02)
+        begin(SHORT)
+        time.sleep(3)            # (the one after it is looked up)
+        if HOW == "end" and not near_the_end():
+            log("   (no seek bar)")
+            continue
+        shell(HOME)
+        time.sleep(2.5)          # (… once more: only its sound is needed now)
+        up, day = wall()
+        asked_at = time.time()
+        if HOW == "next":
+            back_and(True, 0.13 + 0.37 * part)
+            pressed = said("MediaSessionService:D", "KEYCODE_MEDIA_NEXT", day)
+            there = said("MainActivity:D", "moved to foreground", day)
+            when = f"next {1000 * (pressed - there):.0f} ms after the app is there"
+        else:
+            now = session()
+            if not now or not now["plays"]:
+                log("   (it doesn't play)", now)
+                continue
+            ends = day + (now["since"] + 40_000 - up) / 1000
+            wait = ends - day - (time.time() - asked_at) - 0.75 - 0.75 * part      # (it takes 0.3 s to open)
+            time.sleep(max(0, wait))
+            back_and(False, 0)
+            there = said("MainActivity:D", "moved to foreground", day)
+            when = f"the film ends {1000 * (ends - there):.0f} ms after the app is there"
+        now = until(20, lambda: shown() and plays(LONG))
+        ok = bool(now) and now["at"] >= (STOPPED - 10 if HOW == "next" else 0)
+        ROUNDS.append(ok)
+        log(f"round {n}: {'ok' if ok else 'WRONG'}: {when}; {now or session()}")
+        if not ok:
+            picture(f"wrong-{n}")
+        told()
+    stop_app()
+    print(f"DONE: {len(ROUNDS)} rounds, {ROUNDS.count(False)} WRONG")
+    if crashed():
+        print(crashed())
+        print("FAIL: it crashed")
+
+
+if __name__ == "__main__":
+    test(rounds)

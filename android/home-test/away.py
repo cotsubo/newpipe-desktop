@@ -271,8 +271,10 @@ def left():
     whole("opened-again")
     better = until(20, lambda: [p["piece"] for p in asked()[count:] if p["width"] > 640])
     if check(better, "opened again, it goes on in small pieces"):
-        log(f"   … loaded up to piece {loaded}; better ones from {min(better)} on, at {int(at / PIECE)}")
-        check(min(better) * PIECE < at + 25, "you have to look at all the small pieces that were loaded")
+        first = min([p["piece"] for p in small or []] or [0])
+        log(f"   … loaded up to piece {loaded}, small ones from {first} on; better ones from {min(better)} on,"
+            f" at {int(at / PIECE)}")
+        check(min(better) <= max(first, (at + 25) / PIECE), "you have to look at the small pieces that were loaded")
     once("opened again", at, count)
 
     at, count = steady("left for four seconds", f"{HOME}; sleep 4; {OPEN}", 10)

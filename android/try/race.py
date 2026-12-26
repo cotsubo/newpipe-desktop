@@ -5,15 +5,9 @@ Two films in a queue, and something happens just when the app is opened again, o
     python3 android/try/race.py <signed apk> next     "next" 0.25 to 0.6 s after the app is there
     python3 android/try/race.py <signed apk> busy     the same on a phone that has a lot to do: the player
                                                       is busy with its decoder for longer then
-    python3 android/try/race.py <signed apk> end      the first film ends 0.5 s after to 0.1 s before that
-
-    python3 android/try/race.py <signed apk> held     "next" while what comes next has been looked up and
-                                                      is on its way to the player: its thread is stopped
-                                                      for 1.7 s then (hold.c)
-    python3 android/try/race.py <signed apk> during   "next" while it is being looked up
-    python3 android/try/race.py <signed apk> late     the first film ends while it is being looked up
-
-In the last three the server takes 0.8 s for an answer, from just before you are back.
+    python3 android/try/race.py <signed apk> held     the same while the player's own thread is stopped
+                                                      (hold.c), from before what comes next is put there
+    python3 android/try/race.py <signed apk> end      the first film ends in the first 0.4 s after that
 
 NewPipe looks up anew what comes next 0.4 s after you are back. Says for each round how it went.
 """
@@ -26,11 +20,10 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "home-test"))
 HOW = sys.argv[2]
-TRIP = 0.8 if HOW in ("held", "during", "late") else 0
-MINUTES = 5 if TRIP else 8.5
+MINUTES = 5 if HOW in ("held", "end") else 8.5
 del sys.argv[2:]
 from away import *           # noqa
-from away import OPEN, APK, LONG, LONG_ID, SHORT, HOME, STOPPED
+from away import OPEN, APK, LONG, SHORT, HOME, STOPPED
 from emulator import PKG, find
 
 BACK = OPEN.replace("start -W", "start")
@@ -73,40 +66,34 @@ def back_and(press, wait):
         log_of.kill()
 
 
-def held():
-    """Opens the app, and "next" comes while the server is asked for what comes next, or right after that,
-    while the player's own thread is stopped. Says when that was."""
-    begun = time.time()
-    shell(BACK)
-    asked = None
-    while not asked and time.time() < begun + 8:
-        asked = next((t["at"] for t in server("times")
-                      if t["what"] == f"GET /Items/{LONG_ID}" and t["at"] >= begun), None)
-        time.sleep(0.01)
-    if not asked:
-        return None
-    stopped = None
-    if HOW == "held":
-        stopped = subprocess.Popen(["adb", "shell", f"/data/local/tmp/hold $(pidof {PKG}) ExoPlayer:Playb 1700"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        time.sleep(max(0, asked + TRIP + 0.25 - time.time()))
-    else:
-        time.sleep(TRIP * 0.8 * (len(ROUNDS) * 0.618034 % 1))
+def held(day, part):
+    """Opens the app; from 0.1 to 0.35 s after it is there the player's thread is stopped for 1.2 s, and
+    "next" comes while it is. Says when all of that was."""
+    log_of = subprocess.Popen(["adb", "logcat", "-T", "1", "-v", "epoch", "-s", "MainActivity:D"],
+                              stdout=subprocess.PIPE, text=True)
+    threading.Timer(12, log_of.kill).start()
+    time.sleep(0.3)
+    try:
+        subprocess.run(["adb", "shell", BACK], check=True)
+        for line in log_of.stdout:
+            if "moved to foreground" in line:
+                break
+    finally:
+        log_of.kill()
+    time.sleep(0.05 + 0.25 * part)
+    stopped = subprocess.Popen(["adb", "shell", f"/data/local/tmp/hold $(pidof {PKG}) ExoPlayer:Playb 1200"],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(0.5)
     shell("cmd media_session dispatch next")
-    before = time.time()
-    there = float(shell("date +%s.%N"))
-    ahead = there - (before + time.time()) / 2                # how far the phone's clock is ahead of this one
-    answered = asked + TRIP + ahead
-    said_when = f"next {1000 * (said('MediaSessionService:D', 'KEYCODE_MEDIA_NEXT', begun + ahead) - answered):.0f} ms"
-    if stopped:
-        what = stopped.communicate(timeout=20)[0].strip()
-        try:
-            a, b = (1000 * (float(x) - answered) for x in what.split())
-            what = f"the player's thread stopped from {a:.0f} to {b:.0f} ms"
-        except ValueError:
-            pass
-        return f"{said_when} after the answer; {what}"
-    return f"{said_when} after the answer"
+    what = stopped.communicate(timeout=20)[0].strip()
+    there = said("MainActivity:D", "moved to foreground", day)
+    pressed = said("MediaSessionService:D", "KEYCODE_MEDIA_NEXT", day)
+    try:
+        a, b, call = what.split()
+        what = f"stopped from {1000 * (float(a) - there):.0f} to {1000 * (float(b) - there):.0f} ms (in {call})"
+    except ValueError:
+        pass
+    return f"next {1000 * (pressed - there):.0f} ms after the app is there; the player's thread: {what}"
 
 
 def near_the_end():
@@ -144,21 +131,15 @@ def rounds():
         opened(50_000_000, 0.02)
         begin(SHORT)
         time.sleep(3)            # (the one after it is looked up)
-        if HOW in ("end", "late") and not near_the_end():
+        if HOW == "end" and not near_the_end():
             log("   (no seek bar)")
             continue
         shell(HOME)
         time.sleep(2.5)          # (… once more: only its sound is needed now)
-        if TRIP:
-            server(f"line?bps=50000000&trip={TRIP}")
-            server("times")
         up, day = wall()
         asked_at = time.time()
-        if HOW in ("held", "during"):
-            when = held()
-            if not when:
-                log("   (it wasn't looked up)")
-                continue
+        if HOW == "held":
+            when = held(day, part)
         elif HOW in ("next", "busy"):
             back_and(True, 0.13 + 0.37 * part)
             pressed = said("MediaSessionService:D", "KEYCODE_MEDIA_NEXT", day)
@@ -170,13 +151,13 @@ def rounds():
                 log("   (it doesn't play)", now)
                 continue
             ends = day + (now["since"] + 40_000 - up) / 1000
-            wait = ends - day - (time.time() - asked_at) - 0.75 - 0.75 * part      # (it takes 0.3 s to open)
+            wait = ends - day - (time.time() - asked_at) - 0.3 - 0.45 * part      # (it takes 0.3 s to open)
             time.sleep(max(0, wait))
             back_and(False, 0)
             there = said("MainActivity:D", "moved to foreground", day)
             when = f"the film ends {1000 * (ends - there):.0f} ms after the app is there"
         now = until(30, lambda: shown() and plays(LONG))
-        ok = bool(now) and now["at"] >= (0 if HOW in ("end", "late") else STOPPED - 10)
+        ok = bool(now) and now["at"] >= (0 if HOW == "end" else STOPPED - 10)
         ROUNDS.append(ok)
         log(f"round {n}: {'ok' if ok else 'WRONG'}: {when}; {now or session()}")
         if not ok:

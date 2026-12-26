@@ -1,5 +1,5 @@
-// hold <process> <beginning of a thread's name> <ms>: stops that one thread for so long, once it has nothing
-// to do (it waits for messages then, and holds nothing that the others wait for).
+// hold <process> <beginning of a thread's name> <ms>: stops that one thread for so long, once it is in the
+// kernel: it waits for something there, and the app's garbage collector doesn't have to wait for it.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <stdio.h>
@@ -38,17 +38,16 @@ int main(int argc, char **argv) {
         ptrace(PTRACE_INTERRUPT, tid, 0, 0);
         if (waitpid(tid, &status, __WALL) != tid) { perror("wait"); return 1; }
         int asked = (status >> 16) == PTRACE_EVENT_STOP;
-        if (asked && !ptrace(PTRACE_GETREGS, tid, 0, &r)
-                && (r.orig_rax == 232 || r.orig_rax == 281 || r.orig_rax == 441)) {     // epoll_wait, …
+        if (asked && !ptrace(PTRACE_GETREGS, tid, 0, &r) && (long long) r.orig_rax >= 0) {
             double from = now();
             usleep(atoi(argv[3]) * 1000);
             ptrace(PTRACE_DETACH, tid, 0, 0);
-            printf("%.3f %.3f\n", from, now());
+            printf("%.3f %.3f %lld\n", from, now(), (long long) r.orig_rax);
             return 0;
         }
         ptrace(PTRACE_CONT, tid, 0, asked ? 0 : WSTOPSIG(status));
         usleep(1000);
     }
-    puts("it always has something to do");
+    puts("it is never in the kernel");
     return 1;          // (the kernel lets go of it)
 }

@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * "Auto", the choice a Home Media video plays in unless you pick a size yourself: the picture
@@ -181,24 +182,46 @@ public final class FilmPlay {
         behindAt = 0;
         FilmLoad.moved();
         FilmTrack.moved();
+        settles();
+    }
+
+    /** … or one more: a moment later it is clear which one the phone goes by. */
+    static void settles() {
         main().removeCallbacks(SETTLED);
         main().postDelayed(SETTLED, SETTLES_MS);
     }
 
-    private static final Runnable SETTLED = FilmPlay::settled;
+    private static final Runnable SETTLED = () -> {
+        FilmTrack.moved();
+        dropPicture();
+    };
 
     /**
-     * … a moment later. A film's own file, or a size you picked, has its picture in it, also
-     * while nobody looks: from here on, on mobile data, only its sound is loaded.
+     * A film's own file, or a size you picked, has its picture in it, also while nobody looks.
+     * On mobile data only its sound is loaded from here on: when the phone has gone over to
+     * that, or when it goes on after a pause. (Paused, it stays as it is: you may be back
+     * before it does.)
      */
-    private static void settled() {
-        FilmTrack.moved();
+    private static void dropPicture() {
         final ExoPlayer exo = SmartPlay.player();
-        if (exo != null && reload != null && isUnseen(exo)
-                && reloads(false, pictureOf(exo), true)) {
+        if (exo == null || reload == null || !exo.getPlayWhenReady()
+                || exo.getPlaybackState() != Player.STATE_READY
+                && exo.getPlaybackState() != Player.STATE_BUFFERING) {
+            return;
+        }
+        if (isUnseen(exo) && reloads(false, pictureOf(exo), true)) {
             Log.i(TAG, "nobody looks, and it costs money: goes on with its sound alone");
             reload.run();
         }
+    }
+
+    /**
+     * Whether what is loaded costs money. Without any network, Android says so as well: but then
+     * what is here plays on, and nothing could be looked up. ({@link #settles} hears of the next
+     * one.)
+     */
+    private static boolean costs() {
+        return SmartPlay.metered() && LanRoute.isOnline();
     }
 
     private static boolean since(final long at, final long ms) {
@@ -401,7 +424,24 @@ public final class FilmPlay {
         if (seen || picture == null) {
             return seen && picture == null;
         }
-        return !known || HomeFilm.asked(picture.getContent()) == null && SmartPlay.metered();
+        return !known || HomeFilm.asked(picture.getContent()) == null && costs();
+    }
+
+    /**
+     * A video goes on that was paused when you left the app (MainPlayerUi). NewPipe leaves its
+     * picture on then, and switches it off only if its own button in the notification lets it go
+     * on, not that of your headphones: a film would be loaded as if you looked.
+     */
+    public static void goesOnUnseen(@NonNull final org.schabi.newpipe.player.Player player,
+                                    @NonNull final BooleanSupplier unseen) {
+        main().post(() -> {             // (the player tells others first that it plays)
+            if (unseen.getAsBoolean() && player.isPlaying() && !player.isAudioOnly()
+                    && player.getCurrentStreamInfo().filter(SmartPlay::hasSoundAlone)
+                    .isPresent()) {
+                Log.i(TAG, "it was paused when you left: goes on without its picture");
+                player.useVideoAndSubtitles(false);
+            }
+        });
     }
 
     /** Whether nobody looks at what plays: the app is in the background. */
@@ -710,6 +750,9 @@ public final class FilmPlay {
             @Override
             public void onPlayWhenReadyChanged(final boolean playWhenReady, final int why) {
                 watch(exo);
+                if (playWhenReady) {
+                    main().post(FilmPlay::dropPicture);
+                }
             }
         });
     }

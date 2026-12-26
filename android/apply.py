@@ -1428,6 +1428,28 @@ def keep_films_playing(np, edit):
          "                simpleExoPlayer.seekTo(playQueue.getIndex(),\n"
          "                        newQueue.getItem().getRecoveryPosition());\n"
          "            }\n")
+    # it was paused when you left, and goes on by the button of your headphones, say
+    page = java + "ui/MainPlayerUi.java"
+    edit(page,
+         "    private boolean fragmentIsVisible = false;\n",
+         "    private boolean fragmentIsVisible = false;\n"
+         "    private boolean wasLeft = false;        // (NewPipe Sync: the app, since this is there)\n")
+    edit(page,
+         "            fragmentIsVisible = false;\n"
+         "            onFragmentStopped();\n",
+         "            fragmentIsVisible = false;\n"
+         "            wasLeft = true;\n"
+         "            onFragmentStopped();\n")
+    edit(page,
+         "        super.onPlaying();\n"
+         "        checkLandscape();\n",
+         "        super.onPlaying();\n"
+         "        checkLandscape();\n"
+         "        if (wasLeft && !fragmentIsVisible && !player.isAudioOnly()\n"
+         "                && getMinimizeOnExitAction(context) == MINIMIZE_ON_EXIT_MODE_BACKGROUND) {\n"
+         "            // NewPipe Sync: nobody looks at a video from Home Media\n"
+         f"            {film}FilmPlay.goesOnUnseen(player, () -> !fragmentIsVisible);\n"
+         "        }\n")
     # its picture comes back at once when what it began with is still there: the player keeps that,
     # from the last whole picture on
     edit(java + "helper/LoadController.java",

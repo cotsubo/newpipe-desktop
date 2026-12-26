@@ -171,18 +171,27 @@ def once(what, at, count):
     check(not again, f"{what}: loaded again: pieces {again[:8]} at {at:.0f} s (piece {int(at / PIECE)})")
 
 
+def upright():
+    """The screen doesn't turn by itself: else the player has no button for full screen."""
+    now = shell("dumpsys settings | grep -m1 'name:accelerometer_rotation '").strip()
+    if " value:0" not in now:
+        log("   (the screen would turn by itself:", now + ")")
+        shell("settings put system accelerometer_rotation 0")
+        time.sleep(1)
+
+
 def button(view):
     """The middle of a button of the player's. (The film is paused for that: they stay on the screen then.)"""
     end = time.time() + 60
     while time.time() < end:
+        upright()
         shell("cmd media_session dispatch pause")
         time.sleep(1.5)
         at = find(view=view)
         if at:
             return f"{at[0]} {at[1]}"
         shell(f"input tap {FILM}")
-    raise RuntimeError(f"the player shows no {view}; turns by itself: "
-                       + shell("settings get system accelerometer_rotation").strip())
+    raise RuntimeError(f"the player shows no {view}")
 
 
 def tap(title):
@@ -224,6 +233,7 @@ def full_screen():
     shell("cmd media_session dispatch play")
     time.sleep(4)
     for name, at, full in ("to full screen", to_full, True), ("back from full screen", back, False):
+        upright()
         began = steady(name, f"input tap {FILM}; sleep 0.7; input tap {at}")
         if check(turned() == full, f"{name}: the screen didn't turn"):
             whole(name.replace(" ", "-"))
@@ -396,9 +406,6 @@ def money():
 
 def main():
     install(APK, caption_user_set_key="English")
-    # the player has a button for full screen when the phone doesn't turn its screen by itself
-    shell("wm user-rotation lock 0; settings put system accelerometer_rotation 0")
-    log("turns by itself:", shell("settings get system accelerometer_rotation; wm user-rotation").split())
     server(f"stopped?at={STOPPED}")
     opened()
     begin()

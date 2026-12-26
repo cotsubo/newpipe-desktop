@@ -330,8 +330,9 @@ adds only the new videos. It shows up in Home Media → **Playlists**
 Qualities: the **original** file, sent as it is, when the phone can play it (H.264/HEVC/AV1/VP9
 with AAC/MP3/Opus/FLAC), and smaller H.264 copies the server makes on the fly (HLS with MPEG-TS
 segments: this NewPipe's ExoPlayer 2.19 can't read Jellyfin's fragmented-MP4 segments) at 720p,
-480p and 360p (1080p too when the original is bigger or can't be played as it is). Background
-play of a film uses a sound-only AAC stream the server makes. A song plays as it is; of one that
+480p and 360p (1080p too when the original is bigger or can't be played as it is). A film that is
+started in the background uses a sound-only AAC stream the server makes (one that plays already goes
+on as it is, see below). A song plays as it is; of one that
 is AAC (all that are saved from YouTube) a converted copy is offered only when that is clearly
 smaller, since NewPipe plays the one with more bits and would take "128" over the song's own 127.
 
@@ -388,7 +389,29 @@ until you pick a size, on top of the list of sizes; the button says which size i
   change of the size. So the phone leaves that out (`HomeSound`).
 - Where the connection is 2.5 times as fast as the film's own file (at home), Auto plays that; when
   it doesn't keep up after all, the film goes on in pieces. On mobile data Auto stays at or below the
-  size NewPipe would choose there. In the background a film is sound only, as before.
+  size NewPipe would choose there.
+
+**Full screen, and the app left and opened again** (from 0.29.3-sync.30): a film goes on as it is.
+NewPipe looks up anew what plays each time you turn the phone, leave the app or come back, to go over
+from a video to its sound alone, or back. A film stood still for 2 to 16 seconds then, and when you
+were back within a few seconds it began at its beginning.
+
+- *Nobody looks:* only its picture is switched off (`FilmPlay.reloads`). What is loaded plays first.
+  Once that is less than a minute, small pieces come: 360p at most, and the smallest on mobile data;
+  the sound is the same in all of them.
+- *You are back:* the picture is there at once, as the player keeps what it needs for that. Better
+  pieces take the place of the small ones, from eight seconds after where you are (`FilmTrack`).
+- *Its own file, or a size you picked,* goes on the same way at home. On mobile data only its sound
+  is loaded from the moment you leave.
+- *Before it plays* the player doesn't know its tracks yet: then its sound alone is looked up, as
+  before, but it starts as soon as eight seconds of that are here (thirty until now), and the place
+  isn't lost any more. (NewPipe makes "at the beginning" of any place while it doesn't know a video's
+  length. That is mended for all videos.)
+- *What comes next in the queue* is looked up with its picture when you look, and as its sound alone
+  when you don't, and once more when that changes.
+
+`home-test/away.py` does all of that with the APK on an emulator, and measures how long the film
+stands still (GitHub runs it).
 
 To see the rules at work without a server: `bash backend/test/run.sh` (`FilmTest`: films over
 made-up connections; with `table` it prints them all). `home-test/films.sh` plays a film with the APK
@@ -430,8 +453,8 @@ song brings along that isn't sound comes after them:
 `home-test/songs.py` times all of that with the APK on an emulator, over connections of 2.5 and 0.8
 Mbit/s and one like the Wi-Fi at home (GitHub runs it; `--measure` prints what was loaded when).
 
-**Smart Play** (Settings → Home media, on by default) is for a size you pick yourself (and films in
-the background): it downloads ahead of the player into a cache
+**Smart Play** (Settings → Home media, on by default) is for a size you pick yourself (and the sound
+alone of a film in the background): it downloads ahead of the player into a cache
 on the phone (up to 30% of free space, 1–8 GB); the player reads only what is downloaded (its reads
 wait for the download, so nothing is fetched twice). Like the web app, it **pauses** the player
 until the download will stay ahead to the end, says how long, and presses play itself: with r =
@@ -469,7 +492,7 @@ it, and Tailscale is one: with Tailscale *and* mobile data on during an outage, 
 off (the app says so).
 
 Tests: `home-test/run.sh` (which way is taken, with made-up servers on a computer),
-`home-test/films.sh` and `home-test/songs.py` (above) and
+`home-test/films.sh`, `home-test/away.py` and `home-test/songs.py` (above) and
 `home-test/phone.sh` (the APK on an emulator whose internet is cut by its firewall, with a film and
 a queue of songs; GitHub runs them all).
 
@@ -514,6 +537,7 @@ what its player can play) is `backend/src/main/java/npd/HomeMedia.java`.
 | `extractor/archive/` | Internet Archive: the extractor service (copied in the same way) |
 | `app/src/main/…/homemedia/` | Home Media's settings screen, sign-in, films in Auto, songs, Smart Play, saving (and its bars) and the move/add menus |
 | `home-test/films.sh` | plays films in Auto with the APK on an emulator, over a connection that is slow, slower, fast and gone, one film after the other (CI runs it) |
+| `home-test/away.py` | a film goes on in full screen, in the background and when you are back, with the APK on an emulator (CI runs it) |
 | `home-test/songs.py` | how soon a song is heard, with the APK on an emulator over slow connections (CI runs it) |
 | `app/src/main/…/shuffle/` | Smart shuffle on the phone: buttons, player, history (the order: `../sync/java/npd/shuffle/SmartOrder.java`, shared with the Mac) |
 | `shuffle-test/run.sh` | checks Smart shuffle's order on a computer (CI runs it too) |

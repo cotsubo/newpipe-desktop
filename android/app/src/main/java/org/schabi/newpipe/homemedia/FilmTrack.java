@@ -32,6 +32,12 @@ import java.util.Map;
  * play. ExoPlayer asks before each piece; while one is on its way (it can still be left for a
  * smaller one); and when one has come (what is loaded ahead may be replaced by something better).
  *
+ * <p>In the background a film goes on as it is, with its picture switched off (NewPipe's Player,
+ * useVideoAndSubtitles): to look up and load its sound alone would take seconds of silence, and
+ * coming back as long again. ExoPlayer still asks here for its pieces. So it plays what it has
+ * first, which is all there when you look again soon, and then small ones: only their sound
+ * counts. When you are back, better ones take the place of those that haven't played.</p>
+ *
  * <p>Lives on ExoPlayer's playback thread. Pieces and qualities are numbered as in
  * {@link HomeFilm}: the list ExoPlayer gets is in that order.</p>
  */
@@ -44,6 +50,12 @@ public final class FilmTrack extends BaseTrackSelection {
     private static final long MOST_BYTES = Math.min(64L << 20,
             Runtime.getRuntime().maxMemory() / 4);
     private static final long LEAST_US = 10_000_000;
+    /** While nobody looks, that goes down further before it loads on. */
+    private static final long UNSEEN_AGAIN_US = 60_000_000;
+    /** … and this size: the smallest one with the sound that a film has in the background. */
+    private static final int UNSEEN_LINES = 360;
+    /** So much of the small ones (seconds) stays when you are back: until better ones are here. */
+    private static final double STAYS = 8;
     /** While a piece loads, it is looked at this often. */
     private static final long LOOK_MS = 200;
 
@@ -70,6 +82,10 @@ public final class FilmTrack extends BaseTrackSelection {
     private boolean whole;                 // loaded to its end
     private boolean full;                  // … or as far as there is room
     private boolean begun;
+    private boolean off;                   // its picture is switched off: nobody looks
+    private volatile boolean unseen;       // … and the pieces are chosen for that
+    private boolean small;                 // … and some of those are loaded
+    private boolean back;                  // you are, and better ones are to take their place
 
     private FilmTrack(final HomeFilm.Asked asked, final String address,
                       final MediaPeriodId period, final ExoTrackSelection.Definition from) {
@@ -126,10 +142,37 @@ public final class FilmTrack extends BaseTrackSelection {
         return same;
     }
 
-    /** No bigger than this phone can show; nor, on mobile data, than your limit there. */
+    /**
+     * No bigger than this phone can show; nor, on mobile data, than your limit there. While
+     * nobody looks, a small one, and the smallest there is where it costs money.
+     */
     private int most() {
         final int limit = FilmPlay.most(film.id());
-        return limit > 0 ? Math.min(limit, best) : best;
+        final int seen = limit > 0 ? Math.min(limit, best) : best;
+        return !unseen ? seen : SmartPlay.metered() ? 1 : Math.min(seen, UNSEEN_LINES);
+    }
+
+    /** ExoPlayer has its picture now. (Or had it, and went through its tracks once more.) */
+    @Override
+    public void enable() {
+        off = false;
+    }
+
+    /** … and now it hasn't: the app is in the background, unless {@link #enable} follows. */
+    @Override
+    public void disable() {
+        off = true;
+    }
+
+    /** Before a size is chosen: whether anybody looks, which may have changed since the last. */
+    private void look() {
+        if (unseen != off) {
+            unseen = off;
+            back = !off && small;
+            showing.atMost(most());
+            Log.i(TAG, off ? "nobody looks: small pieces, once what is loaded runs low"
+                    : "you look again");
+        }
     }
 
     /** The phone went over to another network, where another limit may count. */
@@ -189,12 +232,18 @@ public final class FilmTrack extends BaseTrackSelection {
 
     /**
      * Whether to load on. Once there is no more room, it waits until some has played: the phone's
-     * radio can rest then.
+     * radio can rest then. It waits as well from when you leave the app, with a minute loaded:
+     * those pieces are as good as they were, if you are back soon. And when you are, until it was
+     * looked through what came meanwhile ({@link #evaluateQueueSize}): the next piece may be one
+     * of those.
      */
     public boolean mayLoad(final long aheadUs, final long bytes) {
-        full = aheadUs >= (full ? AGAIN_US : MOST_US)
+        if (off != unseen) {
+            full = off;
+        }
+        full = aheadUs >= (!full ? MOST_US : off ? UNSEEN_AGAIN_US : AGAIN_US)
                 || bytes >= (full ? MOST_BYTES * 3 / 4 : MOST_BYTES);
-        return !full || aheadUs < LEAST_US;
+        return !full && (off || !unseen || length < 2) || aheadUs < LEAST_US;
     }
 
     /** Whether there is enough of it to begin, or to go on after a stop. */
@@ -252,10 +301,13 @@ public final class FilmTrack extends BaseTrackSelection {
                                     @NonNull final List<? extends MediaChunk> queue,
                                     @NonNull final MediaChunkIterator[] iterators) {
         final int was = selected;
+        look();
+        small = unseen || small && !queue.isEmpty();
         if (queue.isEmpty()) {                          // at the start, or after a jump
             final int n = film.pieceAt((positionUs + aheadUs) / 1e6);
             whole = false;
             better = -1;
+            back = false;
             showing.has(showing.quality(), 0, false, speed);
             select(showing.from(n), C.SELECTION_REASON_INITIAL);
             log(n, 0, " (from here)");
@@ -271,6 +323,10 @@ public final class FilmTrack extends BaseTrackSelection {
         }
         final double ahead = Math.max(0, aheadUs) / 1e6;
         showing.has(qualityOf(last), ahead, FilmPlay.moves(), speed);
+        if (back) {
+            back = small = false;
+            goesOn(showing.jump(), last);
+        }
         if (better >= 0) {
             if (n < betterUntil) {
                 showing.comes(n, better);
@@ -306,26 +362,38 @@ public final class FilmTrack extends BaseTrackSelection {
         return true;
     }
 
-    /** A piece has come: how many of those that are loaded stay, now that a better size comes. */
+    /** The next piece comes in that quality, if it is better than the last one that is loaded. */
+    private void goesOn(final int quality, final MediaChunk last) {
+        if (quality < qualityOf(last)) {
+            better = quality;
+            betterUntil = (int) last.chunkIndex + 2;
+        }
+    }
+
+    /**
+     * A piece has come: how many of those that are loaded stay, now that a better size comes.
+     * When you are back in the app, that is what the film would begin in now.
+     */
     @Override
     public int evaluateQueueSize(final long positionUs,
                                  @NonNull final List<? extends MediaChunk> queue) {
+        look();
         final int size = queue.size();
         final MediaChunk last = size == 0 ? null : queue.get(size - 1);
-        if (last == null || better >= 0 || last.chunkIndex == cameLast
-                || !last.isLoadCompleted()) {
+        if (last == null || !last.isLoadCompleted()
+                || !back && (better >= 0 || unseen || last.chunkIndex == cameLast)) {
             return size;
         }
         cameLast = last.chunkIndex;
         final int n = (int) last.chunkIndex + 1;
-        if (n >= film.pieces()) {
+        if (n >= film.pieces() && !back) {
             return size;
         }
         final int on = qualityOf(last);
         final double ahead = Math.max(0, last.endTimeUs - positionUs) / 1e6;
         showing.has(on, ahead, FilmPlay.moves(), speed);
-        final int to = showing.next(n);
-        final double keep = showing.keep(on);
+        final int to = back ? showing.jump() : showing.next(n);
+        final double keep = back ? STAYS : showing.keep(on);
         int stay = size;
         while (stay > 1 && keep < ahead && qualityOf(queue.get(stay - 1)) > to
                 && queue.get(stay - 1).startTimeUs >= positionUs + keep * 1e6) {
@@ -334,7 +402,11 @@ public final class FilmTrack extends BaseTrackSelection {
         if (stay < size) {
             better = to;
             betterUntil = n;
+        } else if (back && n < film.pieces()) {
+            goesOn(to, last);
         }
+        small &= !back;
+        back = false;
         return stay;
     }
 

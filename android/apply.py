@@ -233,6 +233,7 @@ def main():
     add_music(np, edit)
     load_queue_ahead(np, edit)
     play_films_in_auto(np, edit)
+    keep_films_playing(np, edit)
     start_songs_at_once(np, edit)
     explain_refused_vpn(np, edit)
     fit_menus(np, edit)
@@ -687,8 +688,7 @@ def add_home_media_to_app(np, edit, p):
          "        simpleExoPlayer.addListener(this);\n",
          "        simpleExoPlayer.addListener(this);\n"
          "        // NewPipe Sync: Smart Play for Home Media, and its films in Auto. They may ask for\n"
-         "        // the video to be looked up anew, to go on from where it is. (setRecovery() loses\n"
-         "        // the place while the player doesn't know the video's length.)\n"
+         "        // the video to be looked up anew, to go on from where it is.\n"
          "        org.schabi.newpipe.homemedia.SmartPlay.attach(simpleExoPlayer, () -> {\n"
          "            if (playQueue != null && !exoPlayerIsNull()) {\n"
          "                setRecovery(playQueue.getIndex(),\n"
@@ -1226,14 +1226,6 @@ def play_films_in_auto(np, edit):
          "                SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY)\n"
          "                == SourceType.VIDEO_WITH_AUDIO_OR_AUDIO_ONLY)) {\n")
     edit(player,
-         "        // The content's source is a video with separated audio or a video with audio -> the video\n"
-         "        // and its fetch may be disabled\n",
-         f"        if ({film}SmartPlay.hasSoundAlone(streamInfo)) {{\n"
-         "            return true;        // NewPipe Sync: from its sound to its picture, or back\n"
-         "        }\n\n"
-         "        // The content's source is a video with separated audio or a video with audio -> the video\n"
-         "        // and its fetch may be disabled\n")
-    edit(player,
          "        trackSelector = new DefaultTrackSelector(context, PlayerHelper.getQualitySelector());\n",
          "        // NewPipe Sync: a film's pieces come in the size its connection carries\n"
          "        trackSelector = new DefaultTrackSelector(context,\n"
@@ -1308,6 +1300,9 @@ def play_films_in_auto(np, edit):
     edit(load,
          "        super.onTracksSelected(timeline, period, renderers, groups, chosen);\n",
          f"        film = {film}FilmTrack.in(chosen);\n"
+         "        if (film == null) {             // (nobody looks: it goes on without its picture)\n"
+         f"            film = {film}FilmTrack.at(timeline, period);\n"
+         "        }\n"
          "        super.onTracksSelected(timeline, period, renderers, groups, chosen);\n")
     edit(load,
          "        // NewPipe Sync: sound loads further, into the next songs of the queue\n",
@@ -1363,6 +1358,101 @@ def play_films_in_auto(np, edit):
          "        // NewPipe Sync: a film opened from the history, say\n"
          f"        {film}FilmPlay.opened(info.getServiceId());\n"
          "        setInitialData(info.getServiceId(), info.getOriginalUrl(), info.getName(), playQueue);\n")
+
+
+def keep_films_playing(np, edit):
+    """A video from Home Media plays on when you go to full screen or back, leave the app, or open
+    it again (android/app/.../homemedia: FilmPlay.reloads, FilmTrack). NewPipe looked it up anew
+    each time, to go over from its picture to its sound alone, or back: it stood still for seconds,
+    and when that came twice within a few seconds, it began from its beginning."""
+    java = "app/src/main/java/org/schabi/newpipe/player/"
+    film = "org.schabi.newpipe.homemedia."
+    player = java + "Player.java"
+    # when that is needed after all
+    edit(player,
+         "        if (videoRendererIndex == RENDERER_UNAVAILABLE && !isStreamTypeAudio) {\n",
+         f"        if ({film}SmartPlay.hasSoundAlone(streamInfo)) {{\n"
+         "            // NewPipe Sync: a video from Home Media goes on as it is, if it can\n"
+         f"            return {film}FilmPlay.reloads(!isAudioOnly,\n"
+         "                    getSelectedVideoStream().orElse(null),\n"
+         "                    videoRendererIndex != RENDERER_UNAVAILABLE);\n"
+         "        }\n\n"
+         "        if (videoRendererIndex == RENDERER_UNAVAILABLE && !isStreamTypeAudio) {\n")
+    # when it isn't, the place that was noted for it is none to come back to
+    edit(player,
+         "            if (playQueueManagerReloadingNeeded(sourceType, info, getVideoRendererIndex())) {\n"
+         "                reloadPlayQueueManager();\n"
+         "            }\n",
+         "            if (playQueueManagerReloadingNeeded(sourceType, info, getVideoRendererIndex())) {\n"
+         "                reloadPlayQueueManager();\n"
+         f"            }} else if (hasTimeline && {film}SmartPlay.hasSoundAlone(info)) {{\n"
+         "                // NewPipe Sync: it goes on. (Noting its place has the queue look at what\n"
+         "                // comes next: MediaSourceManager.) \"Previous\" is to begin at its start.\n"
+         "                playQueue.unsetRecovery(playQueue.getIndex());\n"
+         "                if (videoAndSubtitlesEnabled && currentState == STATE_PLAYING) {\n"
+         "                    // (a pause in the notification had brought its controls up)\n"
+         "                    UIs.get(VideoPlayerUi.class).filter(ui -> !ui.isSomePopupMenuVisible())\n"
+         "                            .ifPresent(ui -> ui.hideControls(\n"
+         "                                    VideoPlayerUi.DEFAULT_CONTROLS_DURATION,\n"
+         "                                    VideoPlayerUi.DEFAULT_CONTROLS_HIDE_TIME));\n"
+         "                }\n"
+         "            }\n")
+    # the place, also before the player knows how long the video is: any video, not only ours
+    edit(player,
+         "        // No checks due to https://github.com/TeamNewPipe/NewPipe/pull/7195#issuecomment-962624380\n",
+         "        // NewPipe Sync: while the player doesn't know yet how long a video is, what follows\n"
+         "        // makes \"at its beginning\" of any place. (Something live has no place to keep.)\n"
+         "        if (duration == C.TIME_UNSET && windowPos > 0 && playQueue.getItem() != null\n"
+         "                && !StreamTypeUtil.isLiveStream(playQueue.getItem().getStreamType())\n"
+         "                && !simpleExoPlayer.getCurrentTimeline().isEmpty()\n"
+         "                && simpleExoPlayer.getCurrentMediaItemIndex() == queuePos) {\n"
+         "            setRecovery(queuePos, windowPos);\n"
+         "            return;\n"
+         "        }\n\n"
+         "        // No checks due to https://github.com/TeamNewPipe/NewPipe/pull/7195#issuecomment-962624380\n")
+    # the "Background" button
+    edit(player,
+         "        if (oldPlayerType != playerType && playQueue != null) {\n",
+         "        if (oldPlayerType != playerType && playQueue != null && audioPlayerSelected()\n"
+         "                && currentItem != null && currentItem == playQueue.getItem()\n"
+         "                && !exoPlayerIsNull() && !simpleExoPlayer.getCurrentTimeline().isEmpty()\n"
+         f"                && getCurrentStreamInfo().filter({film}SmartPlay\n"
+         "                        ::hasSoundAlone).isPresent()) {\n"
+         "            // NewPipe Sync: a video from Home Media goes on in the background\n"
+         "            useVideoAndSubtitles(false);\n"
+         "        } else if (oldPlayerType != playerType && playQueue != null) {\n")
+    edit(player,
+         "            simpleExoPlayer.seekTo(playQueue.getIndex(), newQueue.getItem().getRecoveryPosition());\n",
+         f"            if (!{film}FilmPlay.isAt(simpleExoPlayer,\n"
+         "                    newQueue.getItem())) {      // (NewPipe Sync: it is there already)\n"
+         "                simpleExoPlayer.seekTo(playQueue.getIndex(),\n"
+         "                        newQueue.getItem().getRecoveryPosition());\n"
+         "            }\n")
+    # its picture comes back at once when what it began with is still there: the player keeps that,
+    # from the last whole picture on
+    edit(java + "helper/LoadController.java",
+         "    public void disablePreloadingOfCurrentTrack() {\n",
+         "    @Override\n"
+         "    public boolean retainBackBufferFromKeyframe() {\n"
+         "        return true;        // NewPipe Sync: a picture that is switched on again needs it\n"
+         "    }\n\n"
+         "    public void disablePreloadingOfCurrentTrack() {\n")
+    # what comes next in the queue was looked up with its picture, or without: as you look or not
+    queue = java + "playback/MediaSourceManager.java"
+    edit(queue,
+         "        return mediaSource != null && mediaSource.shouldBeReplacedWith(item,\n"
+         "                index != playQueue.getIndex());\n",
+         "        return mediaSource != null && (mediaSource.shouldBeReplacedWith(item,\n"
+         "                index != playQueue.getIndex())\n"
+         "                // NewPipe Sync: a video from Home Media comes with its picture if you look\n"
+         "                || index != playQueue.getIndex()\n"
+         f"                && {film}FilmPlay.isOfOtherKind(mediaSource,\n"
+         "                        playbackListener));\n")
+    edit(queue,
+         "        if (!currentSource.shouldBeReplacedWith(currentItem, true)) {\n",
+         "        if (!currentSource.shouldBeReplacedWith(currentItem, true)     // (NewPipe Sync)\n"
+         f"                && !{film}FilmPlay.lacksPicture(currentSource,\n"
+         "                        playbackListener)) {\n")
 
 
 def start_songs_at_once(np, edit):

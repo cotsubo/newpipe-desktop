@@ -3,6 +3,8 @@
 Two films in a queue, and something happens just when the app is opened again, over and over:
 
     python3 android/try/race.py <signed apk> next     "next" 0.25 to 0.6 s after the app is there
+    python3 android/try/race.py <signed apk> busy     the same on a phone that has a lot to do: the player
+                                                      is busy with its decoder for longer then
     python3 android/try/race.py <signed apk> end      the first film ends 0.5 s after to 0.1 s before that
 
 NewPipe looks up anew what comes next 0.4 s after you are back. Says for each round how it went.
@@ -19,10 +21,12 @@ HOW, MINUTES = sys.argv[2], 8.5
 del sys.argv[2:]
 from away import *           # noqa
 from away import OPEN, APK, LONG, SHORT, HOME, STOPPED
-from emulator import screen
+from emulator import find
 
 BACK = OPEN.replace("start -W", "start")
 ROUNDS = []
+# for three seconds
+LOAD = "for i in 1 2 3 4 5 6 7 8; do timeout 3 sh -c 'while :; do :; done' & done; wait"
 
 
 def wall():
@@ -45,6 +49,9 @@ def back_and(press, wait):
     threading.Timer(12, log_of.kill).start()
     time.sleep(0.3)
     try:
+        if HOW == "busy":
+            subprocess.Popen(["adb", "shell", LOAD], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.4)
         subprocess.run(["adb", "shell", BACK], check=True)
         for line in log_of.stdout:
             if "moved to foreground" in line:
@@ -57,21 +64,19 @@ def back_and(press, wait):
 
 
 def near_the_end():
-    """Jumps to about 0:32 of the 40 seconds."""
+    """Jumps to about 0:31 of the 40 seconds. (Paused: then the player's buttons stay on the screen.)"""
     for _ in range(4):
-        shell(f"input tap {FILM_AT}")
-        time.sleep(0.3)
-        m = re.search(r'resource-id="[^"]*playbackSeekBar"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
-        if m:
-            a, b, c, d = map(int, m.groups())
-            shell(f"input tap {a + (c - a) * 78 // 100} {(b + d) // 2}")
-            time.sleep(1)
-            if session() and session()["at"] > 25:
+        if not plays(SHORT):
+            shell("cmd media_session dispatch play")
+            until(10, lambda: plays(SHORT))
+        shell("cmd media_session dispatch pause")
+        time.sleep(1.5)
+        at = find(view="playbackSeekBar")
+        if at:
+            shell(f"input tap 650 {at[1]}; sleep 1; cmd media_session dispatch play")
+            if until(10, lambda: plays(SHORT) and session()["at"] > 25):
                 return True
     return False
-
-
-FILM_AT = "540 300"
 
 
 def rounds():
@@ -96,7 +101,7 @@ def rounds():
         time.sleep(2.5)          # (… once more: only its sound is needed now)
         up, day = wall()
         asked_at = time.time()
-        if HOW == "next":
+        if HOW != "end":
             back_and(True, 0.13 + 0.37 * part)
             pressed = said("MediaSessionService:D", "KEYCODE_MEDIA_NEXT", day)
             there = said("MainActivity:D", "moved to foreground", day)
@@ -112,8 +117,8 @@ def rounds():
             back_and(False, 0)
             there = said("MainActivity:D", "moved to foreground", day)
             when = f"the film ends {1000 * (ends - there):.0f} ms after the app is there"
-        now = until(20, lambda: shown() and plays(LONG))
-        ok = bool(now) and now["at"] >= (STOPPED - 10 if HOW == "next" else 0)
+        now = until(30, lambda: shown() and plays(LONG))
+        ok = bool(now) and now["at"] >= (0 if HOW == "end" else STOPPED - 10)
         ROUNDS.append(ok)
         log(f"round {n}: {'ok' if ok else 'WRONG'}: {when}; {now or session()}")
         if not ok:

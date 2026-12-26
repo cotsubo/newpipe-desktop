@@ -1,0 +1,107 @@
+name: Try (films going on)
+on:
+  push:
+    branches: [try-film-keeps-playing]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Get NewPipe
+        run: |
+          TAG=$(sed -n 's/^newpipe_tag=//p' android/upstream.properties)
+          git clone --depth 1 --branch "$TAG" https://github.com/TeamNewPipe/NewPipe.git android/build/NewPipe
+      - name: Add sync
+        id: apply
+        run: |
+          set -o pipefail
+          python3 android/apply.py android/build/NewPipe | tee -a "$GITHUB_OUTPUT"
+      - name: Build
+        working-directory: android/build/NewPipe
+        run: >
+          ./gradlew assembleRelease --stacktrace
+          -DpackageSuffix=.sync
+          -DversionCodeOverride=${{ steps.apply.outputs.version_code }}
+          -DversionNameSuffix=${{ steps.apply.outputs.version_suffix }}
+      - run: |
+          mkdir out
+          mv android/build/NewPipe/app/build/outputs/apk/release/*.apk out/new-unsigned.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: try-apk
+          path: out/
+          retention-days: 3
+  new:
+    needs: apk
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: away, script: python3 android/home-test/away.py apk/test.apk}
+          - {test: films, script: bash android/home-test/films.sh apk/test.apk}
+    steps: &emulator
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v8
+        if: github.job == 'new'
+        with:
+          name: try-apk
+          path: apk
+      - uses: actions/download-artifact@v8
+        if: github.job == 'old'
+        with:
+          name: NewPipeSync-0.29.3-sync.29-unsigned
+          run-id: 51860410204
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Sign for the test
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.jks" -storepass testtest -alias test \
+            -keyalg RSA -keysize 2048 -validity 2 -dname CN=test
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/test.jks" --ks-pass pass:testtest \
+            --out apk/test.apk apk/*-unsigned.apk
+          "$BT/aapt2" dump badging apk/test.apk | head -1
+      - name: Let the emulator use the processor's virtualization
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
+          disable-animations: true
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell am force-stop com.google.android.apps.nexuslauncher
+            mkdir -p shots && OUT=shots ${{ matrix.script }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ matrix.test }}-screens
+          path: shots/
+          if-no-files-found: ignore
+          retention-days: 3
+  old:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: away, script: python3 android/home-test/away.py apk/test.apk}
+    steps: *emulator

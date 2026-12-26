@@ -69,9 +69,10 @@ def until(seconds, ask):
 def told():
     """What the app's log says about films since this was asked last."""
     for line in run("adb", "logcat", "-d", "-v", "time", "-s", "FilmPlay:V", "SmartPlay:V", check=False).splitlines():
-        if line not in TOLD and "beginning of" not in line:
+        what = line.split(": ", 1)[-1]
+        if line not in TOLD and "beginning of" not in line and not what.startswith(("\t", "Caused by")):
             TOLD.add(line)
-            print(f"   | {line[6:18]} {line.split(': ', 1)[-1][:130]}", flush=True)
+            print(f"   | {line[6:18]} {what[:130]}", flush=True)
 
 
 def asked():

@@ -314,11 +314,11 @@ async function localNetworkState(st) {
   const before = LAN.refused;
   LAN.refused = refused;
   if (!refused) LAN.hide(false);              // a later no is worth saying again
-  if (refused !== before) {
-    try { await post('home/refused', { refused }); } catch { /* the engine is gone: the page says so elsewhere */ }
-    for (const box of document.querySelectorAll('.lan-row')) box.draw();
-  }
   drawNetBar();
+  if (refused !== before) {
+    for (const box of document.querySelectorAll('.lan-row')) box.draw();
+    try { await post('home/refused', { refused }); } catch { /* the engine is gone: the page says so elsewhere */ }
+  }
   if (before && !refused) {
     toast('NewPipe can use your home network now.', 5000);
     if (NET.out) checkInternet();
@@ -3793,6 +3793,7 @@ async function boot() {
   watchFeed();
   if (!location.hash) history.replaceState(null, '', '#/feed');
   render();
+  if (HM.signedIn) await askLocalNetwork();     // first: it may be why the server can't be found
   checkInternet();
   askIfUpdateReady();
   // the engine asks GitHub a minute after it starts, then twice a day

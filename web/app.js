@@ -240,9 +240,10 @@ function netState(st) {
         ? { label: 'Go back to where you were', run: () => go(from) } : null);
     }
   }
-  drawNetBar(st);
+  drawNetBar();
   searchPlaceholder();
   leaveInternetPage();
+  if (HM.signedIn && !LAN.asked) askLocalNetwork();
 }
 
 const needsHomeOnly = (hash) => /^#\/(home|saves)/.test(hash) || /^#\/(watch|playlist)/.test(hash) && serviceOf(pageUrl(hash)) === 'home'
@@ -271,15 +272,71 @@ function leaveInternetPage() {
   toast('The internet is out. This is Home Media, over your home network.', 6000);
 }
 
-function drawNetBar(st) {
+function drawNetBar() {
   const bar = $('#net-bar');
-  bar.hidden = !NET.out;
-  if (!NET.out) return;
+  const refused = LAN.refused && HM.signedIn && !NET.home;
+  bar.hidden = !NET.out && !(refused && !LAN.hidden());
+  if (bar.hidden) return;
+  if (refused) {
+    bar.replaceChildren(h('span', { text: NET.out
+      ? 'The internet is out, and macOS is keeping NewPipe off your home network. Turn NewPipe on under Local Network and Home Media plays again.'
+      : 'macOS is keeping NewPipe off your home network, so Home Media can’t play when the internet is out. Turn NewPipe on under Local Network.' }),
+    h('button', { class: 'link', type: 'button', onclick: openLocalNetwork }, 'Open System Settings'),
+    ...(NET.out ? [] : [h('button', { class: 'link quiet', type: 'button', title: 'Settings → Home Media keeps saying it', onclick: () => { LAN.hide(true); drawNetBar(); } }, 'Hide')]));
+    return;
+  }
   const [text, href, label] = NET.home
     ? ['The internet is out. Home Media still plays, over your home network.', '#/home', 'Home Media']
-    : st.signedIn ? ['The internet is out, and your home media server can’t be found on this network.', null, null]
+    : HM.signedIn ? ['The internet is out, and your home media server can’t be found on this network.', null, null]
       : ['The internet is out. Sign in to Home Media to play from your own server over the home network.', '#/home', 'Sign in'];
   bar.replaceChildren(h('span', { text }), ...(href ? [h('a', { href, text: label })] : []));
+}
+
+// macOS asks once whether NewPipe may use the home network. After a no, the server at home can't be
+// reached even though this Mac is on its Wi-Fi: Home Media then plays only by a way through the
+// internet (or not at all), which nobody notices until the internet is out. Only the Mac window can
+// ask macOS (LocalNetwork.swift); it says so again when that changes.
+const LAN = {
+  refused: false, asked: false,
+  hidden: () => localStorage.getItem('npdLocalNetworkHidden') === '1',
+  hide: (on) => (on ? localStorage.setItem('npdLocalNetworkHidden', '1') : localStorage.removeItem('npdLocalNetworkHidden')),
+};
+
+/** Asks macOS (the first time ever, macOS asks you). Only when something here uses the home network. */
+async function askLocalNetwork() {
+  if (S.platform !== 'mac' || !macShell) return;
+  LAN.asked = true;
+  try { await localNetworkState(await mac('localNetwork')); } catch { /* an older Mac app */ }
+}
+
+async function localNetworkState(st) {
+  const refused = !!(st && st.blocked);
+  const before = LAN.refused;
+  LAN.refused = refused;
+  if (!refused) LAN.hide(false);              // a later no is worth saying again
+  if (refused !== before) {
+    try { await post('home/refused', { refused }); } catch { /* the engine is gone: the page says so elsewhere */ }
+    for (const box of document.querySelectorAll('.lan-row')) box.draw();
+  }
+  drawNetBar();
+  if (before && !refused) {
+    toast('NewPipe can use your home network now.', 5000);
+    if (NET.out) checkInternet();
+  }
+}
+window.npdMacLocalNetwork = (st) => { if (LAN.asked) localNetworkState(st); };
+
+const openLocalNetwork = () => mac('openLocalNetwork').catch((e) => toast(e.message || String(e)));
+
+/** A row for Settings that is there only while macOS refuses, and goes when it doesn't. */
+function localNetworkRow(row, text) {
+  const box = h('div', { class: 'lan-row' });
+  box.draw = () => box.replaceChildren(...(LAN.refused ? [row('macOS is keeping NewPipe off your home network',
+    text + ' Turn NewPipe on in System Settings, under Privacy & Security → Local Network.',
+    h('button', { class: 'btn red', onclick: openLocalNetwork }, 'Open System Settings'))] : []));
+  box.draw();
+  if (!LAN.asked) askLocalNetwork();
+  return box;
 }
 
 // ==================================================================== formatting
@@ -2402,8 +2459,10 @@ function homeMediaSection(row) {
   box.append(body);
   const draw = (st) => {
     HM = st;
+    drawNetBar();
     const rows = [];
     if (st.signedIn) {
+      rows.push(localNetworkRow(row, 'Home Media can’t reach your server there, so it doesn’t play when the internet is out.'));
       rows.push(row('Signed in' + (st.user ? ` as ${st.user}` : ''), 'Your movies, shows, courses and music from the family’s Jellyfin server, as NewPipe Sync shows them on the phone. Where you stop is kept on the server, so the TV and the phone pick up there.',
         h('button', { class: 'btn ghost', onclick: async () => {
           if (!await confirmBox('Sign out of Home Media?', `${Here()} stops showing Home Media until you sign in again.`, 'Sign out', true)) return;
@@ -3294,6 +3353,7 @@ function phoneSyncSection(row) {
     const rows = [row('Sync with NewPipe Sync on your phone',
       `Subscriptions, playlists and saved playlists stay the same on the phone and here, both ways: add, remove or rearrange on either. The music player’s memory goes along: what played and the genres you chose count on both. The phone syncs over your home Wi-Fi while NewPipe is open on ${here()}.`, on)];
     if (st.error) rows.push(h('div', { class: 'set-row' }, h('div', { class: 'l' }, h('div', { class: 'd', text: st.error }))));
+    if (st.enabled) rows.push(localNetworkRow(row, 'Your phone can’t find this Mac when its address changes.'));
     if (st.enabled) {
       rows.push(row('Pair a phone', 'Shows a code to scan with the phone’s camera. NewPipe Sync is the Android app: NewPipe with sync added.',
         h('button', { class: 'btn red', onclick: () => pairPhoneDialog(draw) }, 'Pair a phone…')));

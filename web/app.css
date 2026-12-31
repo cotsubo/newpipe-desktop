@@ -65,7 +65,10 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   background: var(--surface); border-bottom: 1px solid var(--border); font-size: 13px;
 }
 #net-bar[hidden] { display: none; }
-#net-bar a { color: var(--accent); font-weight: 600; }
+#net-bar a, #net-bar .link { color: var(--accent); font: inherit; font-weight: 600; white-space: nowrap; }
+#net-bar .link { background: none; border: 0; padding: 0; cursor: pointer; }
+#net-bar .link:hover { text-decoration: underline; }
+#net-bar .link.quiet { color: var(--muted); font-weight: 400; }
 #main { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; }
 #view { padding: 20px 24px 80px; max-width: 1800px; margin: 0 auto; }
 

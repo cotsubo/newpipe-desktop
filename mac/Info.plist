@@ -19,8 +19,9 @@
   <key>NSHumanReadableCopyright</key><string>Unofficial app built on NewPipe Extractor. GNU GPL v3.</string>
   <!-- where the app looks for new versions (GitHub's newest published release) -->
   <key>NPDUpdateFeed</key><string>https://api.github.com/repos/cotsubo/newpipe-desktop/releases/latest</string>
-  <!-- phone sync: the Mac announces itself on the home network so NewPipe Sync on the phone finds it -->
-  <key>NSLocalNetworkUsageDescription</key><string>NewPipe lets NewPipe Sync on your phone find this Mac on your home network, to keep your subscriptions and playlists the same on both.</string>
+  <!-- macOS shows this when it asks whether NewPipe may use the home network: for Home Media, and for
+       phone sync (the Mac announces itself there so NewPipe Sync on the phone finds it) -->
+  <key>NSLocalNetworkUsageDescription</key><string>Home Media plays from your own server over your home network, even when the internet is out. NewPipe Sync on your phone also finds this Mac there, to keep your subscriptions and playlists the same on both.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_npdsync._tcp</string>

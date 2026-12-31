@@ -69,6 +69,11 @@ final class HomeMedia {
     private String code;
     private long codeAt;
     private volatile boolean kiosksKnown;
+    /** macOS keeps this app off the home network, says the window ({@link #refused(boolean)}). */
+    private volatile boolean refused;
+    static final String REFUSED = "macOS is keeping NewPipe off your home network. Turn NewPipe on in "
+            + "System Settings, under Privacy & Security > Local Network, then try again. (Away from "
+            + "home, turn on Tailscale.)";
     private final Object questions = new Object();
     private Question question;            // the last one
 
@@ -102,6 +107,11 @@ final class HomeMedia {
             @Override
             public void found(final String base) {
                 foundAt(base);
+            }
+
+            @Override
+            public String obstacle() {
+                return refused ? REFUSED : null;
             }
         });
         configure();
@@ -252,6 +262,23 @@ final class HomeMedia {
             return true;
         } catch (final ExtractionException e) {
             return false;
+        }
+    }
+
+    /**
+     * Whether macOS refuses NewPipe the home network (its Local Network switch). Only the window can
+     * ask macOS; to the engine it looks as if the server weren't there.
+     */
+    void refused(final boolean now) {
+        if (refused == now) {
+            return;
+        }
+        refused = now;
+        System.err.println(now ? "home network: macOS refuses it to NewPipe (Privacy & Security > Local Network)"
+                : "home network: macOS allows it to NewPipe again");
+        if (!now) {
+            HomeMediaConfig.networkChanged();       // what was looked for in vain may be there
+            background.execute(this::refreshKiosks);
         }
     }
 

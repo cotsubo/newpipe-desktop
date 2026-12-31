@@ -654,6 +654,10 @@ final class Server {
             case "/api/open" -> openExternal(r);
             case "/api/download/options" -> ok(r, downloads.options(r.need("url")));
             case "/api/online" -> online(r);
+            case "/api/home/refused" -> {
+                home.refused(r.json().getBoolean("refused", false));
+                ok(r, obj("ok", true));
+            }
             case "/api/home" -> ok(r, home.status());
             case "/api/home/address" -> ok(r, home.setAddress(r.json().getString("address", "")));
             case "/api/home/code" -> ok(r, home.startCode());

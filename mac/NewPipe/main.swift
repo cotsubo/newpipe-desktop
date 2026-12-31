@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var engineOutput = Data()
     /// Phone sync's Bonjour announcement (while the engine's sync service is running).
     var syncService: NetService?
+    var syncAnnounced = ""
+    let localNetwork = LocalNetwork()
     var baseURL: URL?
     var pendingLinks: [String] = []
     var quitting = false
@@ -57,10 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         updater = Updater(version: appVersion, logURL: dataDir.appendingPathComponent("update.log"))
         updater.onEvent = { [weak self] event in self?.showUpdateNews(event) }
         updater.onStateChange = { [weak self] in self?.updateStateChanged() }
+        localNetwork.onChange = { [weak self] blocked in self?.localNetworkChanged(blocked) }
         buildMenu()
         buildWindow()
         startEngine()
         updater.start()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        localNetwork.checkAgain()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -111,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             config.preferences.isElementFullscreenEnabled = true
         }
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        // the Settings page asks the window about updates through this
+        // the pages ask the window about updates and the home network through this
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "npdMac")
 
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: config)
@@ -338,11 +345,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             replyHandler(nil, nil)
             restartToUpdate()
             return
+        case "localNetwork":
+            localNetwork.watch()
+            localNetwork.check { blocked in replyHandler(["blocked": blocked ?? false], nil) }
+            return
+        case "openLocalNetwork":
+            // the list itself where this macOS has a link to it, else Privacy & Security
+            if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork") {
+                NSWorkspace.shared.open(url)
+            }
+            replyHandler(nil, nil)
+            return
         default:
             replyHandler(nil, "unknown action")
             return
         }
         replyHandler(updateState, nil)
+    }
+
+    // MARK: the home network
+
+    /// macOS refuses NewPipe the home network, or doesn't any more (LocalNetwork.swift).
+    private func localNetworkChanged(_ blocked: Bool) {
+        if !blocked && syncService != nil { announceSync(syncAnnounced) }   // the first one was refused
+        if baseURL != nil { runJS("window.npdMacLocalNetwork && npdMacLocalNetwork(\(json(["blocked": blocked])))") }
     }
 
     func flushLinks() {
@@ -505,6 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func announceSync(_ what: String) {
         syncService?.stop()
         syncService = nil
+        syncAnnounced = what
         let parts = what.split(separator: " ", maxSplits: 2).map(String.init)
         guard parts.count >= 2, let port = Int32(parts[0]) else { return }
         let name = parts.count > 2 ? parts[2] : (Host.current().localizedName ?? "Mac")

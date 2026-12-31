@@ -45,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash packaging/mac/build-mac.sh
+      # how the window finds out whether macOS lets it onto the home network
+      - run: swiftc -o /tmp/lan mac/NewPipe/LocalNetwork.swift mac/test/main.swift && /tmp/lan
       - name: Check the built app
         run: |
           APP=build/mac/NewPipe.app

@@ -983,8 +983,8 @@ small: a `Double` case and a way to tell a Long from an Int in `loadJsonPrefs`.
 app has opened the database yet. NewPipe's own pages open it. But when Android has stopped the app
 in the background, it later starts it anew right in the screen it was left in, the settings too.
 Export database then showed an error and left an empty file, unless a sync had already run (there
-is none without Wi-Fi). From sync.24 the export opens the database itself. Not reported to
-TeamNewPipe either.
+is none without Wi-Fi). From sync.24 the export opened the database itself; NewPipe 0.29.4 does it
+in its own way (its #14048), so our fix is gone.
 
 Tests: `backup-test/run.sh` on a computer, with NewPipe's own JSON library: NewPipe's way of
 importing loses the decimals and the fix keeps every setting's kind; what goes into the file

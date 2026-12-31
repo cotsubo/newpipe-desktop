@@ -22,9 +22,9 @@ import java.util.concurrent.TimeUnit;
  */
 final class Upstream {
     /** The NewPipe Extractor this app is built with (backend/build.gradle.kts). */
-    static final String EXTRACTOR = "v0.27.2";
+    static final String EXTRACTOR = "v0.27.3";
     /** The NewPipe release NewPipe Sync is built on (android/upstream.properties). */
-    static final String NEWPIPE = "v0.29.3";
+    static final String NEWPIPE = "v0.29.4";
 
     private static final String API = "https://api.github.com/repos/TeamNewPipe/";
     private static final long EVERY_MS = 12 * 3600_000L;
